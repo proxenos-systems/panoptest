@@ -17,6 +17,9 @@ impl Scratch {
     /// Scratch under the system temp dir — for tests that must NOT sit
     /// inside this repository (e.g. registry discovery walking upward would
     /// otherwise find panoptest's own panoptest.toml).
+    // This module is compiled per test binary; not every binary uses every
+    // helper.
+    #[allow(dead_code)]
     pub fn outside_repo(name: &str) -> Self {
         Self::at(std::env::temp_dir(), name)
     }
