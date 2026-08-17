@@ -4,6 +4,34 @@ All notable changes to panoptest are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## [0.2.0] — 2026-08-16
+
+- Named fail-fast verification gates: `[gate.<name>] suites = [...]`,
+  `panoptest check <gate>`, derived parameter unions, linked parent/child run
+  records, group-aware listing/retention, and compact per-member reports.
+  The self-hosting `integrity` gate makes a focused mutation sweep of
+  `src/verdict.rs` a first-class Linux CI check.
+- Hardened structural evidence: nextest counts must match its exact
+  0/4/100 exit vocabulary; recognized `cargo nextest run` commands receive
+  a per-run isolated config, store, profile, and JUnit report; cargo-mutants
+  exit 3 now resolves to `InstrumentError(mutant_timeout)`.
+- Hardened the run store with collision-checked sortable ids, strict run-id
+  confinement, atomic `meta.json` replacement, and immutable
+  `violations.jsonl` sidecars. Status metadata carries at most five
+  violation items/2 KiB; explicit CLI views hydrate the complete list.
+  Config and run-record `schema = 1` are intentionally redefined in place;
+  pre-0.2 stored runs are not migrated.
+- Output retrieval now reads logs incrementally instead of loading whole
+  files. JSON views are state-aware for running, finished, and interrupted
+  runs; interrupted records receive an explicit synthetic instrument-error
+  verdict.
+- MCP expands to eight tools with `list_gates`, `start_gate`, and bounded
+  `get_violations` pagination (10 items/4 KiB by default; hard caps of
+  50 items/8 KiB). `run_status` uses the complete state-aware record shape
+  in every state.
+- New dependency: `atomic-write-file` for durable replacement of run
+  metadata.
+
 ## [0.1.0] — 2026-08-16
 
 - M3 — the MCP facade: `panoptest mcp` serves stdio MCP with the five

@@ -6,7 +6,7 @@
 
 use std::process::Command;
 
-use panoptest::store::{RunRecord, Store};
+use panoptest::store::{RunRecord, RunTarget, Store};
 use panoptest::verdict::{Counts, Evidence, Verdict, VerdictKind};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -114,10 +114,13 @@ fn seed_run(store: &Store, id: &str, finished: bool, started: OffsetDateTime) {
         .write_record(&RunRecord {
             schema: 1,
             run_id: id.to_string(),
-            suite: "seeded".to_string(),
-            argv: vec!["true".to_string()],
-            cwd: ".".to_string(),
-            env_names: Vec::new(),
+            parent_run_id: None,
+            target: RunTarget::Suite {
+                name: "seeded".to_string(),
+                argv: vec!["true".to_string()],
+                cwd: ".".to_string(),
+                env_names: Vec::new(),
+            },
             started: started.format(&Rfc3339).unwrap(),
             finished: finished.then(panoptest::store::now_rfc3339),
             duration_secs: finished.then_some(0.1),
@@ -127,6 +130,7 @@ fn seed_run(store: &Store, id: &str, finished: bool, started: OffsetDateTime) {
                 reason: None,
                 evidence: Evidence::Strong,
                 counts: Counts::default(),
+                violations_total: 0,
                 violations: Vec::new(),
             }),
         })
@@ -141,7 +145,7 @@ fn store_prune_never_deletes_live_runs() {
     let scratch = Scratch::new("store-prune");
     let store = Store::open(scratch.path());
     let now = OffsetDateTime::now_utc();
-    let id = |hour: u32| format!("20260101-{hour:02}0000Z-1");
+    let id = |hour: u32| format!("20260101-{hour:02}0000Z-1-000001");
 
     // Oldest first: hour 00 = a stale unfinished run (dead, prunable);
     // hour 01 = a fresh unfinished run (possibly live, protected);
@@ -179,8 +183,8 @@ fn runs_lists_stored_runs_newest_first() {
     std::fs::write(scratch.path().join("panoptest.toml"), "schema = 1\n").unwrap();
     let store = Store::open(scratch.path());
     let now = OffsetDateTime::now_utc();
-    seed_run(&store, "20260101-010000Z-1", true, now);
-    seed_run(&store, "20260101-020000Z-1", false, now);
+    seed_run(&store, "20260101-010000Z-1-000001", true, now);
+    seed_run(&store, "20260101-020000Z-1-000001", false, now);
 
     let out = bin()
         .arg("runs")
@@ -190,7 +194,7 @@ fn runs_lists_stored_runs_newest_first() {
     assert_eq!(out.status.code(), Some(0));
     let text = String::from_utf8_lossy(&out.stdout);
     let first = text.lines().next().unwrap();
-    assert!(first.starts_with("20260101-020000Z-1"), "{text}");
+    assert!(first.starts_with("20260101-020000Z-1-000001"), "{text}");
     assert!(first.contains("running"), "{text}");
     assert!(text.contains("MET"), "{text}");
 }
@@ -247,6 +251,55 @@ fn run_generic_failing_cmd_is_violated() {
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(json["verdict"]["kind"], "violated");
     assert_eq!(json["verdict"]["evidence"], "weak");
+}
+
+#[test]
+fn check_runs_members_in_order_and_stops_at_first_failure() {
+    let scratch = Scratch::new("check-fail-fast");
+    write_registry(
+        scratch.path(),
+        r#"
+[suite.first]
+cmd = ["cargo", "--version"]
+parser = "generic"
+
+[suite.stop]
+cmd = ["cargo", "--panoptest-no-such-flag"]
+parser = "generic"
+
+[suite.never]
+cmd = ["cargo", "--version"]
+parser = "generic"
+
+[gate.verify]
+suites = ["first", "stop", "never"]
+"#,
+    );
+    let out = bin()
+        .args(["check", "verify", "--json"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["state"], "finished");
+    assert_eq!(json["target"]["kind"], "gate");
+    assert_eq!(json["verdict"]["kind"], "violated");
+    let members = json["target"]["members"].as_array().unwrap();
+    assert_eq!(members[0]["state"], "finished");
+    assert_eq!(members[0]["verdict"]["kind"], "met");
+    assert_eq!(members[1]["state"], "finished");
+    assert_eq!(members[1]["verdict"]["kind"], "violated");
+    assert_eq!(members[2]["state"], "pending");
+    assert!(members[2]["run_id"].is_null());
+    for member in &members[..2] {
+        assert!(member["run_id"].as_str().unwrap().len() > 20);
+    }
 }
 
 #[test]
@@ -318,7 +371,7 @@ fn run_json_and_show_json_are_byte_identical() {
 }
 
 fn id_shaped(line: &str) -> bool {
-    regex::Regex::new(r"^\d{8}-\d{6}Z-\d+$")
+    regex::Regex::new(r"^\d{8}-\d{6}Z-\d+-\d{6,}$")
         .unwrap()
         .is_match(line)
 }
@@ -556,7 +609,7 @@ fn show_unknown_run_exits_1() {
     let scratch = Scratch::new("show-unknown");
     write_registry(scratch.path(), "");
     let out = bin()
-        .args(["show", "20990101-000000Z-1"])
+        .args(["show", "20990101-000000Z-1-000001"])
         .current_dir(scratch.path())
         .output()
         .unwrap();

@@ -155,7 +155,10 @@ env = { PANOPTEST_FIXTURE_BASELINE_RED = "1" }
     assert_eq!(code, Some(0));
     assert_eq!(json["verdict"]["kind"], "met");
     // Env-override NAMES (never values) land in the record.
-    assert_eq!(json["env_names"][0], "PANOPTEST_FIXTURE_BASELINE_RED");
+    assert_eq!(
+        json["target"]["env_names"][0],
+        "PANOPTEST_FIXTURE_BASELINE_RED"
+    );
 }
 
 /// Honesty test 3 e2e: a red baseline says nothing about mutants — real

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The MCP stdio facade (M3): a thin supervisor over the CLI and the run
-//! store. The five tools are frozen in docs/kickoff-v0.md. `start_run`
+//! The MCP stdio facade: a thin supervisor over the CLI and the run store.
+//! `start_run` and `start_gate`
 //! spawns the panoptest binary itself, so the CLI and the facade share one
 //! execution path and the runner owns every meta write; verdict JSON is
 //! single-sourced from `report::render_json`, byte-identical to the CLI's
@@ -43,6 +43,10 @@ const ID_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long error paths wait for a failing CLI child to exit.
 const EXIT_TIMEOUT: Duration = Duration::from_secs(10);
+const VIOLATIONS_DEFAULT_ITEMS: usize = 10;
+const VIOLATIONS_MAX_ITEMS: usize = 50;
+const VIOLATIONS_DEFAULT_BYTES: usize = 4 * 1024;
+const VIOLATIONS_MAX_BYTES: usize = 8 * 1024;
 
 /// One suite as `list_suites` reports it — the frozen shape.
 #[derive(Serialize, JsonSchema)]
@@ -50,6 +54,14 @@ struct SuiteInfo {
     name: String,
     parser: String,
     expect: String,
+    params: Vec<String>,
+    description: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct GateInfo {
+    name: String,
+    suites: Vec<String>,
     params: Vec<String>,
     description: Option<String>,
 }
@@ -66,6 +78,15 @@ struct StartRunRequest {
 #[derive(Serialize, JsonSchema)]
 struct StartRunResponse {
     run_id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct StartGateRequest {
+    /// Name of a gate registered in panoptest.toml
+    gate: String,
+    /// Gate parameters, forwarded only to member suites that declare them
+    #[serde(default)]
+    params: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -100,6 +121,26 @@ struct OutputResponse {
     /// Size of the whole source stream before selection — what you are NOT
     /// seeing.
     total_bytes: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct GetViolationsRequest {
+    run_id: String,
+    /// Zero-based item offset (default 0)
+    offset: Option<u64>,
+    /// Item limit (default 10; hard cap 50)
+    limit: Option<u64>,
+    /// Violation payload byte cap (default 4096; hard cap 8192)
+    max_bytes: Option<u64>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct ViolationsResponse {
+    items: Vec<String>,
+    total: u64,
+    next_offset: Option<u64>,
+    /// True when an individual entry had to be shortened to honor max_bytes.
+    truncated: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -180,6 +221,78 @@ impl PanoptestMcp {
             None => Observed::Foreign,
         }
     }
+
+    async fn start_cli(
+        &self,
+        subcommand: &str,
+        name: &str,
+        params: &BTreeMap<String, String>,
+    ) -> Result<Json<StartRunResponse>, ErrorData> {
+        let exe = std::env::current_exe().map_err(|e| {
+            ErrorData::internal_error(format!("cannot locate the panoptest binary: {e}"), None)
+        })?;
+        let mut cmd = Command::new(exe);
+        cmd.arg(subcommand).arg(name);
+        for (key, value) in params {
+            cmd.arg("--param").arg(format!("{key}={value}"));
+        }
+        cmd.arg("--json")
+            .arg("--print-run-id")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().map_err(|e| {
+            ErrorData::internal_error(format!("cannot spawn the runner: {e}"), None)
+        })?;
+        let stderr = child.stderr.take().expect("stderr was piped");
+        let mut lines = tokio::io::BufReader::new(stderr).lines();
+
+        match tokio::time::timeout(ID_HANDSHAKE_TIMEOUT, lines.next_line()).await {
+            Ok(Ok(Some(line))) if id_shaped(&line) => {
+                tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+                self.children
+                    .lock()
+                    .expect("child table poisoned")
+                    .insert(line.clone(), Supervised::Running(Box::new(child)));
+                Ok(Json(StartRunResponse { run_id: line }))
+            }
+            Ok(Ok(first)) => {
+                let mut message = first.unwrap_or_default();
+                while message.len() < 8192 {
+                    match tokio::time::timeout(EXIT_TIMEOUT, lines.next_line()).await {
+                        Ok(Ok(Some(line))) => {
+                            if !message.is_empty() {
+                                message.push('\n');
+                            }
+                            message.push_str(&line);
+                        }
+                        _ => break,
+                    }
+                }
+                let _ = tokio::time::timeout(EXIT_TIMEOUT, child.wait()).await;
+                if message.is_empty() {
+                    message = "the runner exited without releasing a run id".to_string();
+                }
+                Err(invalid(message))
+            }
+            Ok(Err(e)) => {
+                let _ = child.start_kill();
+                let _ = tokio::time::timeout(EXIT_TIMEOUT, child.wait()).await;
+                Err(ErrorData::internal_error(
+                    format!("cannot read the runner's stderr: {e}"),
+                    None,
+                ))
+            }
+            Err(_) => {
+                let _ = child.start_kill();
+                let _ = tokio::time::timeout(EXIT_TIMEOUT, child.wait()).await;
+                Err(ErrorData::internal_error(
+                    "timed out waiting for the runner to release a run id",
+                    None,
+                ))
+            }
+        }
+    }
 }
 
 /// The finish stamp is the record's own: stamped and verdict-bearing means
@@ -192,42 +305,23 @@ fn finished_or_interrupted(record: &RunRecord) -> RunState {
     }
 }
 
-/// The `run_status` result. Structured content is `{state, record?}`;
-/// the text content carries the EXACT `report::render_json` bytes — the
-/// single serialization `run --json` and `show --json` print (honesty
-/// test 10). A running record has no verdict to show, so its text is a
-/// one-liner and the structured side carries only `{state, started}` —
-/// mirroring the CLI's refusal to present a verdict-less run as one.
+/// The `run_status` result. Every state carries the same complete run-view
+/// shape; running records are verdict-less and interrupted records receive
+/// the report layer's synthetic instrument-error verdict.
 fn status_result(state: RunState, record: &RunRecord) -> CallToolResult {
     let state_str = match state {
         RunState::Finished => "finished",
         RunState::Running => "running",
         RunState::Interrupted => "interrupted",
     };
-    match state {
-        RunState::Running => {
-            let mut result = CallToolResult::structured(json!({
-                "state": state_str,
-                "started": record.started,
-            }));
-            result.content = vec![ContentBlock::text(format!(
-                "run {}: running (started {})",
-                record.run_id, record.started
-            ))];
-            result
-        }
-        RunState::Finished | RunState::Interrupted => {
-            let canonical = report::render_json(record);
-            let parsed: Value =
-                serde_json::from_str(&canonical).expect("render_json emits valid JSON");
-            let mut result = CallToolResult::structured(json!({
-                "state": state_str,
-                "record": parsed,
-            }));
-            result.content = vec![ContentBlock::text(canonical)];
-            result
-        }
-    }
+    let canonical = report::render_json(record, state);
+    let parsed: Value = serde_json::from_str(&canonical).expect("render_json emits valid JSON");
+    let mut result = CallToolResult::structured(json!({
+        "state": state_str,
+        "record": parsed,
+    }));
+    result.content = vec![ContentBlock::text(canonical)];
+    result
 }
 
 /// Kill a supervised CLI child and its tool's process group, then reap.
@@ -283,8 +377,10 @@ async fn kill_run(mut child: Child, tool_pid_path: &std::path::Path) {
 
 fn id_shaped(line: &str) -> bool {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
-    RE.get_or_init(|| regex::Regex::new(r"^\d{8}-\d{6}Z-\d+$").expect("a valid literal regex"))
-        .is_match(line)
+    RE.get_or_init(|| {
+        regex::Regex::new(r"^\d{8}-\d{6}Z-\d+-\d{6,}$").expect("a valid literal regex")
+    })
+    .is_match(line)
 }
 
 #[tool_router]
@@ -301,80 +397,15 @@ impl PanoptestMcp {
         &self,
         Parameters(req): Parameters<StartRunRequest>,
     ) -> Result<Json<StartRunResponse>, ErrorData> {
-        // The CLI child IS the runner (one execution path, frozen rule);
-        // spawning ourselves by exact path keeps the versions coherent.
-        let exe = std::env::current_exe().map_err(|e| {
-            ErrorData::internal_error(format!("cannot locate the panoptest binary: {e}"), None)
-        })?;
-        let mut cmd = Command::new(exe);
-        cmd.arg("run").arg(&req.suite);
-        for (key, value) in &req.params {
-            cmd.arg("--param").arg(format!("{key}={value}"));
-        }
-        cmd.arg("--json")
-            .arg("--print-run-id")
-            .stdin(Stdio::null())
-            // The record is read from the store, never from the pipe — a
-            // nulled stdout removes half the pipe-deadlock surface.
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
-        let mut child = cmd.spawn().map_err(|e| {
-            ErrorData::internal_error(format!("cannot spawn the runner: {e}"), None)
-        })?;
-        let stderr = child.stderr.take().expect("stderr was piped");
-        let mut lines = tokio::io::BufReader::new(stderr).lines();
+        self.start_cli("run", &req.suite, &req.params).await
+    }
 
-        // The first stderr line is the id, released only once the started
-        // record exists. Anything else — a diagnostic, EOF, or silence —
-        // means the CLI is failing before any id: relay its stderr.
-        match tokio::time::timeout(ID_HANDSHAKE_TIMEOUT, lines.next_line()).await {
-            Ok(Ok(Some(line))) if id_shaped(&line) => {
-                // Keep draining stderr to EOF so the CLI can never block on
-                // a full pipe.
-                tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
-                self.children
-                    .lock()
-                    .expect("child table poisoned")
-                    .insert(line.clone(), Supervised::Running(Box::new(child)));
-                Ok(Json(StartRunResponse { run_id: line }))
-            }
-            Ok(Ok(first)) => {
-                let mut message = first.unwrap_or_default();
-                // Bounded tail of whatever else the CLI had to say.
-                while message.len() < 8192 {
-                    match tokio::time::timeout(EXIT_TIMEOUT, lines.next_line()).await {
-                        Ok(Ok(Some(line))) => {
-                            if !message.is_empty() {
-                                message.push('\n');
-                            }
-                            message.push_str(&line);
-                        }
-                        _ => break,
-                    }
-                }
-                let _ = tokio::time::timeout(EXIT_TIMEOUT, child.wait()).await;
-                if message.is_empty() {
-                    message = "the runner exited without releasing a run id".to_string();
-                }
-                Err(invalid(message))
-            }
-            Ok(Err(e)) => {
-                let _ = child.start_kill();
-                let _ = tokio::time::timeout(EXIT_TIMEOUT, child.wait()).await;
-                Err(ErrorData::internal_error(
-                    format!("cannot read the runner's stderr: {e}"),
-                    None,
-                ))
-            }
-            Err(_) => {
-                let _ = child.start_kill();
-                let _ = tokio::time::timeout(EXIT_TIMEOUT, child.wait()).await;
-                Err(ErrorData::internal_error(
-                    "timed out waiting for the runner to release a run id",
-                    None,
-                ))
-            }
-        }
+    #[tool(description = "Start a named gate; returns {run_id} immediately while it runs")]
+    async fn start_gate(
+        &self,
+        Parameters(req): Parameters<StartGateRequest>,
+    ) -> Result<Json<StartRunResponse>, ErrorData> {
+        self.start_cli("check", &req.gate, &req.params).await
     }
 
     #[tool(
@@ -436,12 +467,16 @@ impl PanoptestMcp {
             .map_err(|e| invalid(format!("bad grep regex: {e}")))?;
         let selection = output::Selection {
             grep,
-            head: req.head.map(|n| n as usize),
-            tail: req.tail.map(|n| n as usize),
+            head: req
+                .head
+                .map(|value| usize::try_from(value).unwrap_or(usize::MAX)),
+            tail: req
+                .tail
+                .map(|value| usize::try_from(value).unwrap_or(usize::MAX)),
             // The frozen caps: requested-or-default, never past the hard cap.
             max_bytes: Some(
                 req.max_bytes
-                    .map(|n| n as usize)
+                    .map(|value| usize::try_from(value).unwrap_or(usize::MAX))
                     .unwrap_or(MCP_DEFAULT_MAX_BYTES)
                     .min(MCP_HARD_CAP_BYTES),
             ),
@@ -461,6 +496,44 @@ impl PanoptestMcp {
             text: excerpt.text,
             truncated: excerpt.truncated,
             total_bytes: excerpt.total_bytes as u64,
+        }))
+    }
+
+    #[tool(
+        description = "Page through a run's immutable violations (default 10 items/4096 bytes; \
+                       hard caps 50 items/8192 bytes)"
+    )]
+    async fn get_violations(
+        &self,
+        Parameters(req): Parameters<GetViolationsRequest>,
+    ) -> Result<Json<ViolationsResponse>, ErrorData> {
+        let registry = load_registry()?;
+        let root = registry.root.clone();
+        let run_id = req.run_id.clone();
+        let offset = req.offset.unwrap_or(0);
+        let limit = req
+            .limit
+            .map(|value| usize::try_from(value).unwrap_or(usize::MAX))
+            .unwrap_or(VIOLATIONS_DEFAULT_ITEMS)
+            .clamp(1, VIOLATIONS_MAX_ITEMS);
+        let max_bytes = req
+            .max_bytes
+            .map(|value| usize::try_from(value).unwrap_or(usize::MAX))
+            .unwrap_or(VIOLATIONS_DEFAULT_BYTES)
+            .clamp(1, VIOLATIONS_MAX_BYTES);
+        let page = tokio::task::spawn_blocking(move || {
+            Store::open(&root).read_violations_page(&run_id, offset, limit, max_bytes)
+        })
+        .await
+        .map_err(|e| {
+            ErrorData::internal_error(format!("the violation read task failed: {e}"), None)
+        })?
+        .map_err(|e| invalid(e.to_string()))?;
+        Ok(Json(ViolationsResponse {
+            items: page.items,
+            total: page.total,
+            next_offset: page.next_offset,
+            truncated: page.truncated,
         }))
     }
 
@@ -520,6 +593,23 @@ impl PanoptestMcp {
                     expect: s.expect.as_str().to_string(),
                     params: s.params.clone(),
                     description: s.description.clone(),
+                })
+                .collect(),
+        ))
+    }
+
+    #[tool(description = "List the named gates registered in panoptest.toml")]
+    async fn list_gates(&self) -> Result<Json<Vec<GateInfo>>, ErrorData> {
+        let registry = load_registry()?;
+        Ok(Json(
+            registry
+                .gates
+                .values()
+                .map(|gate| GateInfo {
+                    name: gate.name.clone(),
+                    suites: gate.suites.clone(),
+                    params: gate.params.clone(),
+                    description: gate.description.clone(),
                 })
                 .collect(),
         ))

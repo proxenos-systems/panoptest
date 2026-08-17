@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The cargo-nextest parser: junit-first, summary-line fallback.
 //!
-//! Junit-first: if the consuming repo's nextest profile writes a junit
-//! report, read it — but only when a pre-spawn snapshot proves THIS run
-//! (re)wrote the file. A stale report parsed as this run's result is the
-//! founding lie; on any doubt the parser falls back to the summary line,
-//! which is still strong evidence. Capture-pinned facts (fixtures README):
+//! JUnit-first: a recognized `cargo nextest run` invocation is augmented
+//! with a tool config and store directory unique to this panoptest run.
+//! Unknown wrappers retain the snapshot-based configured-JUnit lookup; on
+//! any doubt the parser falls back to the summary line, which is still
+//! strong evidence. Capture-pinned facts (fixtures README):
 //! the summary lands on stderr, its failed clause is omitted when zero, a
 //! Summary line and a junit report are produced even at zero selected, and
 //! output may carry ANSI escapes.
@@ -19,6 +19,7 @@ use std::time::SystemTime;
 use regex::Regex;
 
 use super::{ParseOutcome, TestEvidenceSource};
+use crate::store::INTERNAL_NEXTEST_PROFILE_ENV;
 use crate::verdict::{Reason, TestCounts};
 
 /// The summary line is terminal; never slurp a whole log to find it.
@@ -30,6 +31,8 @@ pub struct Prep {
     /// `(mtime, len)` of the junit file before the run, if it existed.
     snapshot: Option<(SystemTime, u64)>,
 }
+
+const ISOLATED_PROFILE: &str = "panoptest_isolated";
 
 fn file_sig(path: &Path) -> Option<(SystemTime, u64)> {
     let meta = std::fs::metadata(path).ok()?;
@@ -55,6 +58,8 @@ fn profile(argv: &[String], suite_env: &BTreeMap<String, String>) -> String {
     suite_env
         .get("NEXTEST_PROFILE")
         .cloned()
+        .or_else(|| suite_env.get(INTERNAL_NEXTEST_PROFILE_ENV).cloned())
+        .or_else(|| std::env::var(INTERNAL_NEXTEST_PROFILE_ENV).ok())
         .or_else(|| std::env::var("NEXTEST_PROFILE").ok())
         .unwrap_or_else(|| "default".to_string())
 }
@@ -97,13 +102,102 @@ fn locate_junit(
     Some(target.join("nextest").join(&profile).join(junit_rel))
 }
 
-pub fn prepare(cwd: &Path, argv: &[String], suite_env: &BTreeMap<String, String>) -> Prep {
+fn remove_owned_options(argv: &mut Vec<String>, cwd: &Path) -> (PathBuf, bool) {
+    let mut kept = Vec::with_capacity(argv.len());
+    let mut config_path = cwd.join(".config").join("nextest.toml");
+    let mut explicit_config = false;
+    let mut index = 0;
+    while index < argv.len() {
+        let arg = &argv[index];
+        if arg == "--" {
+            kept.extend_from_slice(&argv[index..]);
+            break;
+        } else if arg == "--config-file" {
+            if let Some(value) = argv.get(index + 1) {
+                config_path = PathBuf::from(value);
+                explicit_config = true;
+            }
+            index += 2;
+        } else if let Some(value) = arg.strip_prefix("--config-file=") {
+            config_path = PathBuf::from(value);
+            explicit_config = true;
+            index += 1;
+        } else if matches!(arg.as_str(), "-P" | "--profile") {
+            index += 2;
+        } else if arg.starts_with("-P=") || arg.starts_with("--profile=") {
+            index += 1;
+        } else {
+            kept.push(arg.clone());
+            index += 1;
+        }
+    }
+    *argv = kept;
+    let config_path = if config_path.is_absolute() {
+        config_path
+    } else {
+        cwd.join(config_path)
+    };
+    (config_path, explicit_config)
+}
+
+pub fn prepare(
+    run_dir: &Path,
+    cwd: &Path,
+    argv: &mut Vec<String>,
+    suite_env: &mut BTreeMap<String, String>,
+) -> Result<Prep, String> {
+    if argv.first().is_some_and(|arg| arg == "cargo")
+        && argv.get(1).is_some_and(|arg| arg == "nextest")
+        && argv.get(2).is_some_and(|arg| arg == "run")
+    {
+        let inherited = profile(argv, suite_env);
+        suite_env.insert(INTERNAL_NEXTEST_PROFILE_ENV.to_string(), inherited.clone());
+        let (user_config, explicit_user_config) = remove_owned_options(argv, cwd);
+        let config_path = run_dir.join("nextest-tool.toml");
+        let store_dir = run_dir.join("artifacts").join("nextest");
+        let inherited = toml::Value::String(inherited).to_string();
+        let store_dir_toml =
+            toml::Value::String(store_dir.to_string_lossy().into_owned()).to_string();
+        let config = format!(
+            "[store]\ndir = {store_dir_toml}\n\
+             [profile.{ISOLATED_PROFILE}]\ninherits = {inherited}\n\
+             [profile.{ISOLATED_PROFILE}.junit]\npath = \"junit.xml\"\n"
+        );
+        std::fs::write(&config_path, config)
+            .map_err(|e| format!("cannot write isolated nextest config: {e}"))?;
+        if explicit_user_config || user_config.is_file() {
+            argv.splice(
+                3..3,
+                [
+                    "--tool-config-file".to_string(),
+                    format!("panoptest-user:{}", user_config.to_string_lossy()),
+                ],
+            );
+        }
+        let insert_at = argv
+            .iter()
+            .position(|arg| arg == "--")
+            .unwrap_or(argv.len());
+        argv.splice(
+            insert_at..insert_at,
+            [
+                "--config-file".to_string(),
+                config_path.to_string_lossy().into_owned(),
+                "--profile".to_string(),
+                ISOLATED_PROFILE.to_string(),
+            ],
+        );
+        return Ok(Prep {
+            junit_path: Some(store_dir.join(ISOLATED_PROFILE).join("junit.xml")),
+            snapshot: None,
+        });
+    }
     let junit_path = locate_junit(cwd, argv, suite_env);
     let snapshot = junit_path.as_deref().and_then(file_sig);
-    Prep {
+    Ok(Prep {
         junit_path,
         snapshot,
-    }
+    })
 }
 
 pub fn parse(prep: &Prep, run_dir: &Path) -> ParseOutcome {
@@ -372,35 +466,32 @@ mod tests {
         assert_eq!(profile(&argv(&["cargo", "nextest", "run"]), &env), "ci");
     }
 
-    /// The whole junit-first path THROUGH prepare(): a consumer repo with a
-    /// junit-configured nextest profile gets its freshly (re)written report
-    /// parsed. (The staleness test below constructs Prep by hand; this one
-    /// proves locate_junit + prepare actually wire up — the gap that let a
-    /// silent fallback-to-summary ship unnoticed.)
+    /// The whole isolated-JUnit path through prepare.
     #[test]
     fn prepare_locates_and_parse_uses_a_fresh_junit() {
         let cwd =
             std::env::temp_dir().join(format!("panoptest-nextest-locate-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&cwd);
-        let junit_dir = cwd.join("target/nextest/default");
         std::fs::create_dir_all(cwd.join(".config")).unwrap();
-        std::fs::create_dir_all(&junit_dir).unwrap();
         std::fs::write(
             cwd.join(".config/nextest.toml"),
             "# junit on\n[profile.default.junit]\npath = \"junit.xml\"\n",
         )
         .unwrap();
 
-        let argv: Vec<String> = ["cargo", "nextest", "run", "--locked"]
+        let mut argv: Vec<String> = ["cargo", "nextest", "run", "--locked"]
             .iter()
             .map(|s| s.to_string())
             .collect();
-        let prep = prepare(&cwd, &argv, &BTreeMap::new());
-        // The "run" writes the junit report after prepare snapshotted.
+        let run_dir = cwd.join("rundir");
+        std::fs::create_dir_all(run_dir.join("artifacts")).unwrap();
+        let mut env = BTreeMap::new();
+        let prep = prepare(&run_dir, &cwd, &mut argv, &mut env).unwrap();
+        let junit_dir = run_dir.join("artifacts/nextest/panoptest_isolated");
+        std::fs::create_dir_all(&junit_dir).unwrap();
+        // The simulated run writes the parser-owned report.
         std::fs::write(junit_dir.join("junit.xml"), fixture("junit-fail.xml")).unwrap();
 
-        let run_dir = cwd.join("rundir");
-        std::fs::create_dir_all(&run_dir).unwrap();
         // No stderr.log at all: only the junit path can serve this parse.
         match parse(&prep, &run_dir) {
             ParseOutcome::Tests { counts, source, .. } => {
@@ -410,6 +501,38 @@ mod tests {
             other => panic!("junit-first did not fire: {other:?}"),
         }
         let _ = std::fs::remove_dir_all(&cwd);
+    }
+
+    #[test]
+    fn isolated_options_land_before_the_test_argument_separator() {
+        let cwd =
+            std::env::temp_dir().join(format!("panoptest-nextest-argv-{}", std::process::id()));
+        let run_dir = cwd.join("run");
+        std::fs::create_dir_all(run_dir.join("artifacts")).unwrap();
+        let mut argv = [
+            "cargo",
+            "nextest",
+            "run",
+            "-P",
+            "quick",
+            "-E",
+            "all()",
+            "--",
+            "--profile",
+            "test-argument",
+        ]
+        .iter()
+        .map(|arg| arg.to_string())
+        .collect();
+        let mut env = BTreeMap::new();
+        prepare(&run_dir, &cwd, &mut argv, &mut env).unwrap();
+        let separator = argv.iter().position(|arg| arg == "--").unwrap();
+        let profile = argv.iter().position(|arg| arg == "--profile").unwrap();
+        assert!(profile < separator, "{argv:?}");
+        assert_eq!(&argv[separator + 1..], ["--profile", "test-argument"]);
+        let config = std::fs::read_to_string(run_dir.join("nextest-tool.toml")).unwrap();
+        assert!(config.contains("inherits = \"quick\""), "{config}");
+        let _ = std::fs::remove_dir_all(cwd);
     }
 
     /// The staleness guard: an untouched junit file is never parsed as this

@@ -10,7 +10,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use panoptest::store::{RunRecord, Store};
+use panoptest::store::{RunRecord, RunTarget, Store};
 use panoptest::verdict::{Counts, Evidence, Verdict, VerdictKind};
 use serde_json::{Value, json};
 
@@ -143,8 +143,7 @@ fn mcp_initialize_names_the_server_and_lists_tools() {
     let mut client = McpClient::spawn(scratch.path());
     assert_eq!(client.init["result"]["serverInfo"]["name"], "panoptest");
 
-    // EXACTLY the frozen five — an accidental sixth tool (or a rename) is
-    // a contract change and fails here.
+    // Pin the complete v0.2 tool vocabulary.
     let tools = client.request("tools/list", json!({}));
     let mut names: Vec<&str> = tools["result"]["tools"]
         .as_array()
@@ -158,11 +157,14 @@ fn mcp_initialize_names_the_server_and_lists_tools() {
         [
             "cancel_run",
             "get_output",
+            "get_violations",
+            "list_gates",
             "list_suites",
             "run_status",
+            "start_gate",
             "start_run"
         ],
-        "the tool set is frozen"
+        "the advertised tool set drifted"
     );
 
     // A clean client disconnect is exit 0 (EXPECTATION_MET), never an error.
@@ -211,6 +213,35 @@ fn mcp_list_suites_returns_the_frozen_shape() {
         }),
         "{response}"
     );
+}
+
+#[test]
+fn mcp_lists_and_starts_named_gates() {
+    let scratch = Scratch::new("mcp-gates");
+    write_registry(
+        scratch.path(),
+        "[suite.ok]\ncmd = [\"cargo\", \"--version\"]\nparser = \"generic\"\n\
+         [gate.verify]\nsuites = [\"ok\"]\ndescription = \"required checks\"\n",
+    );
+    let mut client = McpClient::spawn(scratch.path());
+    let listed = client.call_tool("list_gates", json!({}));
+    assert_eq!(
+        listed["result"]["structuredContent"][0],
+        json!({
+            "name": "verify",
+            "suites": ["ok"],
+            "params": [],
+            "description": "required checks"
+        })
+    );
+    let started = client.call_tool("start_gate", json!({"gate": "verify"}));
+    let run_id = started["result"]["structuredContent"]["run_id"]
+        .as_str()
+        .unwrap();
+    let done = poll_until_state(&mut client, run_id, "finished");
+    let record = &done["result"]["structuredContent"]["record"];
+    assert_eq!(record["target"]["kind"], "gate");
+    assert_eq!(record["verdict"]["kind"], "met");
 }
 
 fn cli() -> Command {
@@ -306,7 +337,11 @@ fn mcp_run_status_running_then_finished() {
     let status = client.call_tool("run_status", json!({"run_id": run_id}));
     let body = &status["result"]["structuredContent"];
     assert_eq!(body["state"], "running", "{status}");
-    assert!(body["record"].is_null(), "a running run carries no record");
+    assert_eq!(body["record"]["state"], "running");
+    assert!(
+        body["record"]["verdict"].is_null(),
+        "a running run carries no verdict"
+    );
     let done = poll_until_state(&mut client, &run_id, "finished");
     assert_eq!(
         done["result"]["structuredContent"]["record"]["verdict"]["kind"], "met",
@@ -395,10 +430,13 @@ fn seed_finished_run(root: &std::path::Path, id: &str, stdout: &str) {
         .write_record(&RunRecord {
             schema: 1,
             run_id: id.to_string(),
-            suite: "seeded".to_string(),
-            argv: vec!["true".to_string()],
-            cwd: ".".to_string(),
-            env_names: Vec::new(),
+            parent_run_id: None,
+            target: RunTarget::Suite {
+                name: "seeded".to_string(),
+                argv: vec!["true".to_string()],
+                cwd: ".".to_string(),
+                env_names: Vec::new(),
+            },
             started: panoptest::store::now_rfc3339(),
             finished: Some(panoptest::store::now_rfc3339()),
             duration_secs: Some(0.1),
@@ -408,6 +446,7 @@ fn seed_finished_run(root: &std::path::Path, id: &str, stdout: &str) {
                 reason: None,
                 evidence: Evidence::Weak,
                 counts: Counts::default(),
+                violations_total: 0,
                 violations: Vec::new(),
             }),
         })
@@ -422,7 +461,7 @@ fn seed_finished_run(root: &std::path::Path, id: &str, stdout: &str) {
 fn mcp_get_output_clamps_both_caps() {
     let scratch = Scratch::new("mcp-output-caps");
     write_registry(scratch.path(), "");
-    let id = "20260101-000000Z-1";
+    let id = "20260101-000000Z-1-000001";
     let big = "x".repeat(19_999) + "\n";
     seed_finished_run(scratch.path(), id, &big);
     let mut client = McpClient::spawn(scratch.path());
@@ -443,12 +482,48 @@ fn mcp_get_output_clamps_both_caps() {
     assert_eq!(body["truncated"], true, "{default}");
 }
 
+#[test]
+fn mcp_violation_pages_are_item_and_byte_bounded() {
+    let scratch = Scratch::new("mcp-violation-pages");
+    write_registry(scratch.path(), "");
+    let id = "20260101-000000Z-7-000001";
+    seed_finished_run(scratch.path(), id, "");
+    let store = Store::open(scratch.path());
+    let mut record = store.read_record(id).unwrap();
+    let violations: Vec<String> = (0..75)
+        .map(|index| format!("violation-{index:03}-{}", "x".repeat(100)))
+        .collect();
+    let verdict = record.verdict.as_mut().unwrap();
+    verdict.kind = VerdictKind::Violated;
+    verdict.violations_total = violations.len() as u64;
+    verdict.violations = violations.clone();
+    store.write_record(&record).unwrap();
+
+    let mut client = McpClient::spawn(scratch.path());
+    let first = client.call_tool(
+        "get_violations",
+        json!({"run_id": id, "limit": 999, "max_bytes": 999_999}),
+    );
+    let body = &first["result"]["structuredContent"];
+    assert_eq!(body["items"].as_array().unwrap().len(), 50);
+    assert_eq!(body["total"], 75);
+    assert_eq!(body["next_offset"], 50);
+    let second = client.call_tool("get_violations", json!({"run_id": id, "offset": 50}));
+    assert_eq!(
+        second["result"]["structuredContent"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        10
+    );
+}
+
 /// The traversal guard holds over the wire, not just in the CLI.
 #[test]
 fn mcp_get_output_traversal_refused_over_the_wire() {
     let scratch = Scratch::new("mcp-output-traversal");
     write_registry(scratch.path(), "");
-    let id = "20260101-000000Z-2";
+    let id = "20260101-000000Z-2-000001";
     seed_finished_run(scratch.path(), id, "hello\n");
     let mut client = McpClient::spawn(scratch.path());
     for bad in ["../meta.json", "/etc/hosts", "a/../../meta.json"] {
@@ -469,7 +544,7 @@ fn mcp_get_output_traversal_refused_over_the_wire() {
 fn mcp_get_output_validation_matches_the_cli() {
     let scratch = Scratch::new("mcp-output-validation");
     write_registry(scratch.path(), "");
-    let id = "20260101-000000Z-3";
+    let id = "20260101-000000Z-3-000001";
     seed_finished_run(scratch.path(), id, "hello\n");
     let mut client = McpClient::spawn(scratch.path());
     for (label, args) in [
@@ -481,7 +556,10 @@ fn mcp_get_output_validation_matches_the_cli() {
         ("path sans artifact", json!({"run_id": id, "path": "x"})),
         ("bad grep", json!({"run_id": id, "grep": "("})),
         ("unknown stream", json!({"run_id": id, "stream": "nope"})),
-        ("unknown run", json!({"run_id": "20990101-000000Z-9"})),
+        (
+            "unknown run",
+            json!({"run_id": "20990101-000000Z-9-000001"}),
+        ),
     ] {
         let response = client.call_tool("get_output", args);
         assert!(
@@ -498,7 +576,7 @@ fn mcp_get_output_validation_matches_the_cli() {
 fn mcp_cancel_foreign_or_unknown_run_is_refused() {
     let scratch = Scratch::new("mcp-cancel-foreign");
     write_registry(scratch.path(), "");
-    let id = "20260101-000000Z-4";
+    let id = "20260101-000000Z-4-000001";
     seed_finished_run(scratch.path(), id, "");
     let mut client = McpClient::spawn(scratch.path());
     let response = client.call_tool("cancel_run", json!({"run_id": id}));
@@ -508,7 +586,7 @@ fn mcp_cancel_foreign_or_unknown_run_is_refused() {
         "{response}"
     );
 
-    let unknown = client.call_tool("cancel_run", json!({"run_id": "20990101-000000Z-9"}));
+    let unknown = client.call_tool("cancel_run", json!({"run_id": "20990101-000000Z-9-000001"}));
     assert!(unknown["error"]["message"].is_string(), "{unknown}");
 }
 

@@ -43,27 +43,28 @@ pub enum ParseOutcome {
     Broken(Reason),
 }
 
-/// Per-parser state captured BEFORE the child is spawned (the mutants
-/// parser injects its artifact redirection into the env; the nextest parser
-/// snapshots the junit file for the staleness guard).
+/// Per-parser state captured before the child is spawned. Mutants redirects
+/// its artifact directory; recognized nextest invocations receive an
+/// isolated per-run JUnit configuration.
 pub enum Prepared {
     Generic,
     Nextest(nextest::Prep),
     Mutants(mutants::Prep),
 }
 
-/// Pre-spawn hook: the nextest parser snapshots the junit file for its
-/// staleness guard; the mutants parser injects the artifact redirect.
+/// Pre-spawn hook for parser-owned artifact isolation.
 pub fn prepare(
     kind: ParserKind,
     run_dir: &Path,
     cwd: &Path,
-    argv: &[String],
+    argv: &mut Vec<String>,
     env: &mut BTreeMap<String, String>,
 ) -> Result<Prepared, String> {
     match kind {
         ParserKind::Generic => Ok(Prepared::Generic),
-        ParserKind::Nextest => Ok(Prepared::Nextest(nextest::prepare(cwd, argv, env))),
+        ParserKind::Nextest => Ok(Prepared::Nextest(nextest::prepare(
+            run_dir, cwd, argv, env,
+        )?)),
         ParserKind::Mutants => Ok(Prepared::Mutants(mutants::prepare(run_dir, env))),
     }
 }

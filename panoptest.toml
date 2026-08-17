@@ -27,3 +27,11 @@ parser = "mutants"
 expect = "all-caught"
 timeout = "45m"
 description = "scoped mutation sweep of panoptest itself (local use)"
+
+[gate.verify]
+suites = ["self-tests", "self-e2e"]
+description = "the complete non-mutation verification battery"
+
+[gate.integrity]
+suites = ["self-tests", "self-e2e", "self-mutants"]
+description = "verification plus the focused mutation contract used on Linux CI"

@@ -37,3 +37,17 @@ jobs:
       # and pwsh-vs-bash differences.
       - run: cargo run --locked -- run self-tests
       - run: cargo run --locked -- runs
+
+  mutation-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.137,cargo-mutants@27.1.0
+      # Mutation testing is a named, first-class required workflow rather
+      # than an occasional ad-hoc command. Keep the scope focused enough for
+      # PR latency while exercising the verdict decision engine itself.
+      - run: cargo run --locked -- check integrity --param file=src/verdict.rs
