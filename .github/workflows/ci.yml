@@ -17,6 +17,23 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      # Prebuilt binaries on all three OSes. The cargo-mutants pin is the
+      # documented tested version (tests/fixtures/mutants/README.md); bump
+      # both together with a fixture-recapture pass.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.137,cargo-mutants@27.1.0
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      # The full suite, e2e honesty tests included — the tools are present,
+      # so no skip path exists (PANOPTEST_ALLOW_MISSING_TOOLS is never set
+      # here).
+      - run: cargo nextest run --locked
+      # nextest does not run doctests.
+      - run: cargo test --doc --locked
+      # Self-hosting: the built panoptest orchestrates its own suite and
+      # round-trips the run store. `cargo run --` sidesteps .exe pathing
+      # and pwsh-vs-bash differences.
+      - run: cargo run --locked -- run self-tests
+      - run: cargo run --locked -- runs
