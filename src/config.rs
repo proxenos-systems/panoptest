@@ -246,8 +246,22 @@ fn validate_suite(name: &str, raw: RawSuite) -> Result<Suite, ConfigError> {
         .transpose()
         .map_err(|msg| suite_err(name, msg))?;
     let cwd = raw.cwd.unwrap_or_else(|| ".".to_string());
-    if Path::new(&cwd).is_absolute() {
-        return Err(suite_err(name, "cwd must be repo-root-relative"));
+    // Refuse by component kind, not `is_absolute()`: on Windows a rooted
+    // path like `/tmp` is NOT absolute (only drive-relative), yet still
+    // escapes the repo root — as would a drive prefix or a `..`.
+    let escapes = Path::new(&cwd).components().any(|c| {
+        matches!(
+            c,
+            std::path::Component::Prefix(_)
+                | std::path::Component::RootDir
+                | std::path::Component::ParentDir
+        )
+    });
+    if escapes {
+        return Err(suite_err(
+            name,
+            "cwd must be repo-root-relative (no absolute or rooted paths, drive prefixes, or ..)",
+        ));
     }
     // Param declarations and uses must match exactly, both directions.
     let mut declared: Vec<String> = Vec::new();
@@ -377,9 +391,33 @@ mod tests {
     }
 
     #[test]
-    fn absolute_cwd_is_refused() {
-        let err = one_suite("cmd = [\"x\"]\nparser = \"generic\"\ncwd = \"/tmp\"").unwrap_err();
-        assert!(err.to_string().contains("repo-root-relative"));
+    fn escaping_cwd_is_refused() {
+        // `/tmp` is rooted-but-not-absolute on Windows and absolute on
+        // Unix; both must refuse (the Windows CI matrix caught exactly
+        // this gap in an `is_absolute()`-based check).
+        for bad in ["/tmp", "..", "../sibling", "a/../.."] {
+            let err = one_suite(&format!(
+                "cmd = [\"x\"]\nparser = \"generic\"\ncwd = \"{bad}\""
+            ))
+            .unwrap_err();
+            assert!(err.to_string().contains("repo-root-relative"), "{bad}");
+        }
+        #[cfg(windows)]
+        {
+            let err =
+                one_suite("cmd = [\"x\"]\nparser = \"generic\"\ncwd = \"C:\\\\tmp\"").unwrap_err();
+            assert!(err.to_string().contains("repo-root-relative"));
+        }
+        // Plain relative dirs (including the default `.`) stay allowed.
+        for ok in [".", "crate", "sub/dir", "./crate"] {
+            assert!(
+                one_suite(&format!(
+                    "cmd = [\"x\"]\nparser = \"generic\"\ncwd = \"{ok}\""
+                ))
+                .is_ok(),
+                "{ok}"
+            );
+        }
     }
 
     #[test]
