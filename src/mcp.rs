@@ -132,7 +132,8 @@ fn load_registry() -> Result<config::Registry, ErrorData> {
 /// running for up to an hour — exactly the dishonesty the frozen
 /// `run_status` clause forbids.
 enum Supervised {
-    Running(Child),
+    // Boxed: a tokio Child is ~272 bytes on Windows, dwarfing `Done`.
+    Running(Box<Child>),
     Done,
 }
 
@@ -334,7 +335,7 @@ impl PanoptestMcp {
                 self.children
                     .lock()
                     .expect("child table poisoned")
-                    .insert(line.clone(), Supervised::Running(child));
+                    .insert(line.clone(), Supervised::Running(Box::new(child)));
                 Ok(Json(StartRunResponse { run_id: line }))
             }
             Ok(Ok(first)) => {
@@ -480,7 +481,7 @@ impl PanoptestMcp {
             match children.get_mut(&req.run_id) {
                 Some(entry @ Supervised::Running(_)) => {
                     match std::mem::replace(entry, Supervised::Done) {
-                        Supervised::Running(child) => child,
+                        Supervised::Running(child) => *child,
                         Supervised::Done => unreachable!("matched Running above"),
                     }
                 }
