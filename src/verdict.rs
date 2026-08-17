@@ -6,7 +6,10 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::config::Expect;
 use crate::exit;
+use crate::parsers::ParseOutcome;
+use crate::runner::RawResult;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -116,6 +119,138 @@ impl Verdict {
     }
 }
 
+fn make(
+    kind: VerdictKind,
+    reason: Option<Reason>,
+    evidence: Evidence,
+    counts: Counts,
+    violations: Vec<String>,
+) -> Verdict {
+    Verdict {
+        kind,
+        reason,
+        evidence,
+        counts,
+        violations,
+    }
+}
+
+fn broken(reason: Reason, evidence: Evidence, counts: Counts) -> Verdict {
+    make(
+        VerdictKind::InstrumentError,
+        Some(reason),
+        evidence,
+        counts,
+        Vec::new(),
+    )
+}
+
+/// The frozen expectation semantics (docs/kickoff-v0.md, "FROZEN — verdicts
+/// and exit codes"): map what the parser proved and what the process did
+/// onto a three-valued verdict. Disagreement between counts and the tool's
+/// own exit code is an instrument error, never resolved by trusting one side.
+pub fn decide(expect: Expect, outcome: &ParseOutcome, raw: &RawResult) -> Verdict {
+    let evidence = match outcome {
+        ParseOutcome::Weak => Evidence::Weak,
+        _ => Evidence::Strong,
+    };
+    // The cap short-circuit: a killed run's artifacts may be half-written,
+    // so no parse outcome can override it. (The pipeline already skips the
+    // parser on timeout; this guard makes the engine safe on its own.)
+    if raw.timed_out {
+        return broken(Reason::Timeout, evidence, Counts::default());
+    }
+    match (expect, outcome) {
+        (_, ParseOutcome::Broken(reason)) => broken(*reason, evidence, Counts::default()),
+
+        (Expect::Pass, ParseOutcome::Tests { counts, failed, .. }) => {
+            let c = Counts {
+                tests: Some(*counts),
+                mutants: None,
+            };
+            if counts.run == 0 {
+                broken(Reason::ZeroSelected, evidence, c)
+            } else if counts.failed > 0 {
+                make(VerdictKind::Violated, None, evidence, c, failed.clone())
+            } else if raw.tool_exit == Some(0) {
+                make(VerdictKind::Met, None, evidence, c, Vec::new())
+            } else {
+                // 0 failures counted but the tool did not exit 0: the
+                // instrument contradicts itself.
+                broken(Reason::ToolError, evidence, c)
+            }
+        }
+
+        (Expect::Fail, ParseOutcome::Tests { counts, .. }) => {
+            let c = Counts {
+                tests: Some(*counts),
+                mutants: None,
+            };
+            if counts.run == 0 {
+                // The discriminate contract's founding hazard: a filter that
+                // matched nothing must never read as anything but an
+                // instrument error.
+                broken(Reason::ZeroSelected, evidence, c)
+            } else if raw.tool_exit.is_none() {
+                broken(Reason::ToolError, evidence, c)
+            } else if counts.failed >= 1 {
+                make(VerdictKind::Met, None, evidence, c, Vec::new())
+            } else {
+                make(VerdictKind::Violated, None, evidence, c, Vec::new())
+            }
+        }
+
+        (Expect::AllCaught, ParseOutcome::Mutants { counts, missed }) => {
+            let c = Counts {
+                tests: None,
+                mutants: Some(*counts),
+            };
+            if counts.generated == 0 {
+                return broken(Reason::ZeroMutants, evidence, c);
+            }
+            // The tool's exit and the artifact counts must agree: 2 means
+            // missed mutants, 0/3 mean none (3 = timeouts, which count as
+            // caught — a mutant that hangs the suite did not survive).
+            match raw.tool_exit {
+                Some(2) if counts.missed > 0 => {
+                    make(VerdictKind::Violated, None, evidence, c, missed.clone())
+                }
+                Some(0) | Some(3) if counts.missed == 0 => {
+                    make(VerdictKind::Met, None, evidence, c, Vec::new())
+                }
+                _ => broken(Reason::ToolError, evidence, c),
+            }
+        }
+
+        (Expect::Pass, ParseOutcome::Weak) => match raw.tool_exit {
+            Some(0) => make(
+                VerdictKind::Met,
+                None,
+                evidence,
+                Counts::default(),
+                Vec::new(),
+            ),
+            Some(_) => make(
+                VerdictKind::Violated,
+                None,
+                evidence,
+                Counts::default(),
+                Vec::new(),
+            ),
+            None => broken(Reason::ToolError, evidence, Counts::default()),
+        },
+
+        // Refused at config load (expect=fail x generic, all-caught x
+        // non-mutants, mutants x non-all-caught). Reaching one means the
+        // instrument itself is broken — never guess a verdict.
+        (Expect::Fail | Expect::AllCaught, ParseOutcome::Weak)
+        | (_, ParseOutcome::Mutants { .. })
+        | (Expect::AllCaught, ParseOutcome::Tests { .. }) => {
+            broken(Reason::ToolError, evidence, Counts::default())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,5 +282,253 @@ mod tests {
         assert_eq!(v(VerdictKind::Met).exit_code(), 0);
         assert_eq!(v(VerdictKind::Violated).exit_code(), 2);
         assert_eq!(v(VerdictKind::InstrumentError).exit_code(), 4);
+    }
+
+    // ---- the decide() table -------------------------------------------------
+
+    use crate::parsers::TestEvidenceSource;
+
+    fn raw(tool_exit: Option<i32>, timed_out: bool) -> RawResult {
+        RawResult {
+            tool_exit,
+            timed_out,
+            duration_secs: 1.0,
+        }
+    }
+
+    fn tests_outcome(run: u64, failed: u64, names: &[&str]) -> ParseOutcome {
+        ParseOutcome::Tests {
+            counts: TestCounts {
+                run,
+                passed: run - failed,
+                failed,
+                skipped: 0,
+            },
+            failed: names.iter().map(|s| s.to_string()).collect(),
+            source: TestEvidenceSource::Junit,
+        }
+    }
+
+    fn mutants_outcome(caught: u64, missed: u64, unviable: u64, timeout: u64) -> ParseOutcome {
+        ParseOutcome::Mutants {
+            counts: MutantCounts {
+                generated: caught + missed + unviable + timeout,
+                caught,
+                missed,
+                unviable,
+                timeout,
+            },
+            missed: (0..missed)
+                .map(|i| format!("src/lib.rs:{i}: mutant"))
+                .collect(),
+        }
+    }
+
+    fn kind_reason(v: &Verdict) -> (VerdictKind, Option<Reason>) {
+        (v.kind, v.reason)
+    }
+
+    /// Honesty test 1 (unit): zero executed is an instrument error under
+    /// BOTH expectations — never Met, never Violated. The founding
+    /// regression: nextest exits non-zero on "0 tests run", byte-identical
+    /// to a failure for anything checking only the exit code.
+    #[test]
+    fn zero_executed_is_instrument_error_under_both_expects() {
+        for expect in [Expect::Pass, Expect::Fail] {
+            let v = decide(expect, &tests_outcome(0, 0, &[]), &raw(Some(4), false));
+            assert_eq!(
+                kind_reason(&v),
+                (VerdictKind::InstrumentError, Some(Reason::ZeroSelected)),
+                "{expect:?}"
+            );
+        }
+    }
+
+    /// Honesty test 2 (unit): a passing suite under expect="fail" is a
+    /// VIOLATED contract (the instrument worked; the expectation did not
+    /// hold) — distinct from an instrument error.
+    #[test]
+    fn expect_fail_on_passing_run_is_violated() {
+        let v = decide(
+            Expect::Fail,
+            &tests_outcome(10, 0, &[]),
+            &raw(Some(0), false),
+        );
+        assert_eq!(kind_reason(&v), (VerdictKind::Violated, None));
+        assert_eq!(v.evidence, Evidence::Strong);
+    }
+
+    #[test]
+    fn expect_fail_with_observed_failure_is_met() {
+        let v = decide(
+            Expect::Fail,
+            &tests_outcome(10, 2, &[]),
+            &raw(Some(100), false),
+        );
+        assert_eq!(kind_reason(&v), (VerdictKind::Met, None));
+    }
+
+    #[test]
+    fn expect_pass_table() {
+        // Failures => Violated, carrying the names.
+        let v = decide(
+            Expect::Pass,
+            &tests_outcome(10, 2, &["a::b", "c::d"]),
+            &raw(Some(100), false),
+        );
+        assert_eq!(kind_reason(&v), (VerdictKind::Violated, None));
+        assert_eq!(v.violations, vec!["a::b", "c::d"]);
+        // Clean run => Met.
+        let v = decide(
+            Expect::Pass,
+            &tests_outcome(10, 0, &[]),
+            &raw(Some(0), false),
+        );
+        assert_eq!(kind_reason(&v), (VerdictKind::Met, None));
+        // Counts say clean but the tool did not exit 0: self-contradiction.
+        let v = decide(
+            Expect::Pass,
+            &tests_outcome(10, 0, &[]),
+            &raw(Some(100), false),
+        );
+        assert_eq!(
+            kind_reason(&v),
+            (VerdictKind::InstrumentError, Some(Reason::ToolError))
+        );
+    }
+
+    /// A timed-out run measured nothing, no matter how green its
+    /// half-written artifacts look.
+    #[test]
+    fn timeout_overrides_any_parse_outcome() {
+        let v = decide(Expect::Pass, &tests_outcome(10, 0, &[]), &raw(None, true));
+        assert_eq!(
+            kind_reason(&v),
+            (VerdictKind::InstrumentError, Some(Reason::Timeout))
+        );
+        let v = decide(
+            Expect::AllCaught,
+            &mutants_outcome(5, 0, 0, 0),
+            &raw(None, true),
+        );
+        assert_eq!(
+            kind_reason(&v),
+            (VerdictKind::InstrumentError, Some(Reason::Timeout))
+        );
+    }
+
+    /// Honesty test 4 (unit): zero mutants generated is an instrument error
+    /// even though the tool itself exits 0.
+    #[test]
+    fn zero_mutants_is_instrument_error_despite_tool_exit_0() {
+        let v = decide(
+            Expect::AllCaught,
+            &mutants_outcome(0, 0, 0, 0),
+            &raw(Some(0), false),
+        );
+        assert_eq!(
+            kind_reason(&v),
+            (VerdictKind::InstrumentError, Some(Reason::ZeroMutants))
+        );
+    }
+
+    #[test]
+    fn all_caught_table() {
+        // Missed mutants + tool exit 2 => Violated with the missed lines.
+        let v = decide(
+            Expect::AllCaught,
+            &mutants_outcome(3, 2, 1, 0),
+            &raw(Some(2), false),
+        );
+        assert_eq!(kind_reason(&v), (VerdictKind::Violated, None));
+        assert_eq!(v.violations.len(), 2);
+        // All caught => Met; unviable never affects the verdict.
+        let v = decide(
+            Expect::AllCaught,
+            &mutants_outcome(5, 0, 2, 0),
+            &raw(Some(0), false),
+        );
+        assert_eq!(kind_reason(&v), (VerdictKind::Met, None));
+        // Timeout-killed mutants count as detected (tool exit 3).
+        let v = decide(
+            Expect::AllCaught,
+            &mutants_outcome(4, 0, 0, 2),
+            &raw(Some(3), false),
+        );
+        assert_eq!(kind_reason(&v), (VerdictKind::Met, None));
+    }
+
+    /// Counts and the tool's own exit code must agree; disagreement is never
+    /// resolved by trusting one side.
+    #[test]
+    fn all_caught_count_exit_disagreement_is_instrument_error() {
+        let cases: [(ParseOutcome, Option<i32>); 4] = [
+            (mutants_outcome(5, 0, 0, 0), Some(2)), // exit says missed, counts say none
+            (mutants_outcome(3, 2, 0, 0), Some(0)), // exit says clean, counts say missed
+            (mutants_outcome(5, 0, 0, 0), None),    // killed by a signal
+            (mutants_outcome(5, 0, 0, 0), Some(4)), // baseline-red exit with counts present
+        ];
+        for (outcome, exit) in cases {
+            let v = decide(Expect::AllCaught, &outcome, &raw(exit, false));
+            assert_eq!(
+                kind_reason(&v),
+                (VerdictKind::InstrumentError, Some(Reason::ToolError)),
+                "{exit:?}"
+            );
+        }
+    }
+
+    /// Honesty test 6 (unit half): generic-parser verdicts carry weak
+    /// evidence, all three ways.
+    #[test]
+    fn weak_outcomes_carry_weak_evidence() {
+        let v = decide(Expect::Pass, &ParseOutcome::Weak, &raw(Some(0), false));
+        assert_eq!((v.kind, v.evidence), (VerdictKind::Met, Evidence::Weak));
+        let v = decide(Expect::Pass, &ParseOutcome::Weak, &raw(Some(1), false));
+        assert_eq!(
+            (v.kind, v.evidence),
+            (VerdictKind::Violated, Evidence::Weak)
+        );
+        let v = decide(Expect::Pass, &ParseOutcome::Weak, &raw(None, false));
+        assert_eq!(
+            (kind_reason(&v), v.evidence),
+            (
+                (VerdictKind::InstrumentError, Some(Reason::ToolError)),
+                Evidence::Weak
+            )
+        );
+    }
+
+    #[test]
+    fn broken_outcome_carries_its_reason() {
+        let v = decide(
+            Expect::AllCaught,
+            &ParseOutcome::Broken(Reason::BaselineFailed),
+            &raw(Some(4), false),
+        );
+        assert_eq!(
+            kind_reason(&v),
+            (VerdictKind::InstrumentError, Some(Reason::BaselineFailed))
+        );
+    }
+
+    /// Combinations the config loader refuses can only be reached through a
+    /// bug; they must resolve to an instrument error, never a guess.
+    #[test]
+    fn load_refused_combinations_are_instrument_errors_defensively() {
+        let v = decide(Expect::Fail, &ParseOutcome::Weak, &raw(Some(1), false));
+        assert_eq!(v.kind, VerdictKind::InstrumentError);
+        let v = decide(
+            Expect::Pass,
+            &mutants_outcome(3, 0, 0, 0),
+            &raw(Some(0), false),
+        );
+        assert_eq!(v.kind, VerdictKind::InstrumentError);
+        let v = decide(
+            Expect::AllCaught,
+            &tests_outcome(3, 0, &[]),
+            &raw(Some(0), false),
+        );
+        assert_eq!(v.kind, VerdictKind::InstrumentError);
     }
 }

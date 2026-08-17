@@ -12,6 +12,7 @@
 pub mod cli;
 pub mod config;
 pub mod exit;
+pub mod parsers;
 pub mod runner;
 pub mod store;
 pub mod template;
