@@ -34,6 +34,8 @@ pub enum Reason {
     BadDiff,
     /// The wall-clock cap elapsed and the tool was killed.
     Timeout,
+    /// cargo-mutants reported one or more timeout-classified mutants.
+    MutantTimeout,
     /// The tool could not be started at all.
     SpawnFailed,
     /// The tool ran but its output could not be understood.
@@ -42,6 +44,8 @@ pub enum Reason {
     ToolError,
     /// The run ended without a verdict being recorded (read-time state).
     Interrupted,
+    /// A member of a gate ended in an instrument error.
+    MemberInstrumentError,
 }
 
 impl Reason {
@@ -52,10 +56,12 @@ impl Reason {
             Reason::BaselineFailed => "baseline_failed",
             Reason::BadDiff => "bad_diff",
             Reason::Timeout => "timeout",
+            Reason::MutantTimeout => "mutant_timeout",
             Reason::SpawnFailed => "spawn_failed",
             Reason::UnparseableOutput => "unparseable_output",
             Reason::ToolError => "tool_error",
             Reason::Interrupted => "interrupted",
+            Reason::MemberInstrumentError => "member_instrument_error",
         }
     }
 }
@@ -103,9 +109,18 @@ pub struct Verdict {
     pub evidence: Evidence,
     #[serde(default)]
     pub counts: Counts,
-    /// The bounded violation list: missed-mutant lines or failed test names.
+    /// Number of entries in the immutable `violations.jsonl` sidecar.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub violations_total: u64,
+    /// In-memory violation details. The store writes the full list to the
+    /// sidecar, bounds the `meta.json` preview, and hydrates explicit full
+    /// views from the sidecar.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub violations: Vec<String>,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 impl Verdict {
@@ -131,6 +146,7 @@ fn make(
         reason,
         evidence,
         counts,
+        violations_total: violations.len() as u64,
         violations,
     }
 }
@@ -168,16 +184,15 @@ pub fn decide(expect: Expect, outcome: &ParseOutcome, raw: &RawResult) -> Verdic
                 tests: Some(*counts),
                 mutants: None,
             };
-            if counts.run == 0 {
+            if !nextest_exit_agrees(*counts, raw.tool_exit) {
+                broken(Reason::ToolError, evidence, c)
+            } else if counts.run == 0 {
                 broken(Reason::ZeroSelected, evidence, c)
             } else if counts.failed > 0 {
                 make(VerdictKind::Violated, None, evidence, c, failed.clone())
-            } else if raw.tool_exit == Some(0) {
-                make(VerdictKind::Met, None, evidence, c, Vec::new())
             } else {
-                // 0 failures counted but the tool did not exit 0: the
-                // instrument contradicts itself.
-                broken(Reason::ToolError, evidence, c)
+                // Agreement already proved the clean run exited 0.
+                make(VerdictKind::Met, None, evidence, c, Vec::new())
             }
         }
 
@@ -186,13 +201,13 @@ pub fn decide(expect: Expect, outcome: &ParseOutcome, raw: &RawResult) -> Verdic
                 tests: Some(*counts),
                 mutants: None,
             };
-            if counts.run == 0 {
+            if !nextest_exit_agrees(*counts, raw.tool_exit) {
+                broken(Reason::ToolError, evidence, c)
+            } else if counts.run == 0 {
                 // The discriminate contract's founding hazard: a filter that
                 // matched nothing must never read as anything but an
                 // instrument error.
                 broken(Reason::ZeroSelected, evidence, c)
-            } else if raw.tool_exit.is_none() {
-                broken(Reason::ToolError, evidence, c)
             } else if counts.failed >= 1 {
                 make(VerdictKind::Met, None, evidence, c, Vec::new())
             } else {
@@ -208,14 +223,15 @@ pub fn decide(expect: Expect, outcome: &ParseOutcome, raw: &RawResult) -> Verdic
             if counts.generated == 0 {
                 return broken(Reason::ZeroMutants, evidence, c);
             }
-            // The tool's exit and the artifact counts must agree: 2 means
-            // missed mutants, 0/3 mean none (3 = timeouts, which count as
-            // caught — a mutant that hangs the suite did not survive).
+            // The tool's exit and artifact counts must agree: 2 means
+            // missed mutants, 3 means incomplete timeout evidence, and 0
+            // means neither class was observed.
             match raw.tool_exit {
                 Some(2) if counts.missed > 0 => {
                     make(VerdictKind::Violated, None, evidence, c, missed.clone())
                 }
-                Some(0) | Some(3) if counts.missed == 0 => {
+                Some(3) if counts.timeout > 0 => broken(Reason::MutantTimeout, evidence, c),
+                Some(0) if counts.missed == 0 && counts.timeout == 0 => {
                     make(VerdictKind::Met, None, evidence, c, Vec::new())
                 }
                 _ => broken(Reason::ToolError, evidence, c),
@@ -251,6 +267,18 @@ pub fn decide(expect: Expect, outcome: &ParseOutcome, raw: &RawResult) -> Verdic
     }
 }
 
+/// The nextest parser is the only producer of `Tests` evidence in schema 1.
+/// Validate its documented process exit against the structural counts before
+/// either expectation is allowed to interpret the result.
+fn nextest_exit_agrees(counts: TestCounts, tool_exit: Option<i32>) -> bool {
+    match tool_exit {
+        Some(0) => counts.failed == 0,
+        Some(4) => counts.run == 0 && counts.failed == 0,
+        Some(100) => counts.run > 0 && counts.failed > 0,
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -277,11 +305,14 @@ mod tests {
             reason: None,
             evidence: Evidence::Strong,
             counts: Counts::default(),
+            violations_total: 0,
             violations: Vec::new(),
         };
         assert_eq!(v(VerdictKind::Met).exit_code(), 0);
         assert_eq!(v(VerdictKind::Violated).exit_code(), 2);
         assert_eq!(v(VerdictKind::InstrumentError).exit_code(), 4);
+        let json = serde_json::to_value(v(VerdictKind::Met)).unwrap();
+        assert!(json.get("violations_total").is_none());
     }
 
     // ---- the decide() table -------------------------------------------------
@@ -397,6 +428,39 @@ mod tests {
         );
     }
 
+    #[test]
+    fn nextest_counts_must_match_its_exact_exit_vocabulary() {
+        let structurally_impossible = ParseOutcome::Tests {
+            counts: TestCounts {
+                run: 0,
+                passed: 0,
+                failed: 1,
+                skipped: 0,
+            },
+            failed: vec!["impossible".to_string()],
+            source: TestEvidenceSource::Junit,
+        };
+        for (outcome, tool_exit) in [
+            (tests_outcome(10, 0, &[]), Some(4)),
+            (tests_outcome(10, 1, &["failed"]), Some(1)),
+            (tests_outcome(10, 1, &["failed"]), Some(0)),
+            (tests_outcome(0, 0, &[]), Some(100)),
+            (structurally_impossible, Some(100)),
+            (tests_outcome(10, 0, &[]), None),
+        ] {
+            let verdict = decide(Expect::Pass, &outcome, &raw(tool_exit, false));
+            assert_eq!(
+                kind_reason(&verdict),
+                (VerdictKind::InstrumentError, Some(Reason::ToolError)),
+                "exit {tool_exit:?}"
+            );
+        }
+        for exit in [Some(0), Some(4)] {
+            let verdict = decide(Expect::Pass, &tests_outcome(0, 0, &[]), &raw(exit, false));
+            assert_eq!(verdict.reason, Some(Reason::ZeroSelected));
+        }
+    }
+
     /// A timed-out run measured nothing, no matter how green its
     /// half-written artifacts look.
     #[test]
@@ -449,24 +513,28 @@ mod tests {
             &raw(Some(0), false),
         );
         assert_eq!(kind_reason(&v), (VerdictKind::Met, None));
-        // Timeout-killed mutants count as detected (tool exit 3).
+        // Timeout-classified mutants make the measurement incomplete.
         let v = decide(
             Expect::AllCaught,
             &mutants_outcome(4, 0, 0, 2),
             &raw(Some(3), false),
         );
-        assert_eq!(kind_reason(&v), (VerdictKind::Met, None));
+        assert_eq!(
+            kind_reason(&v),
+            (VerdictKind::InstrumentError, Some(Reason::MutantTimeout))
+        );
     }
 
     /// Counts and the tool's own exit code must agree; disagreement is never
     /// resolved by trusting one side.
     #[test]
     fn all_caught_count_exit_disagreement_is_instrument_error() {
-        let cases: [(ParseOutcome, Option<i32>); 4] = [
+        let cases: [(ParseOutcome, Option<i32>); 5] = [
             (mutants_outcome(5, 0, 0, 0), Some(2)), // exit says missed, counts say none
             (mutants_outcome(3, 2, 0, 0), Some(0)), // exit says clean, counts say missed
             (mutants_outcome(5, 0, 0, 0), None),    // killed by a signal
             (mutants_outcome(5, 0, 0, 0), Some(4)), // baseline-red exit with counts present
+            (mutants_outcome(5, 0, 0, 0), Some(3)), // timeout exit without timeout counts
         ];
         for (outcome, exit) in cases {
             let v = decide(Expect::AllCaught, &outcome, &raw(exit, false));

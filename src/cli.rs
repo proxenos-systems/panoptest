@@ -4,14 +4,18 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
+use std::time::Instant;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use time::OffsetDateTime;
 
 use crate::parsers::{self, ParseOutcome};
 use crate::runner::{self, RawResult, RunSpec};
-use crate::store::{RunRecord, RunState, Store, env_names, now_rfc3339};
-use crate::verdict::{Reason, decide};
+use crate::store::{
+    GateMemberRecord, GateMemberState, RunRecord, RunState, RunTarget, Store, env_names,
+    now_rfc3339,
+};
+use crate::verdict::{Counts, Evidence, Reason, Verdict, VerdictKind, decide};
 use crate::{config, exit, report, template};
 
 #[derive(Parser)]
@@ -34,6 +38,8 @@ pub enum Cmd {
     List,
     /// Run a suite and print a compact verdict
     Run(RunArgs),
+    /// Run a named verification gate
+    Check(CheckArgs),
     /// List recent runs
     Runs,
     /// Show a stored run's verdict
@@ -56,6 +62,21 @@ pub struct RunArgs {
     pub json: bool,
     /// Print the run id to stderr as soon as the run record exists (for
     /// supervisors that need the id before the run finishes)
+    #[arg(long)]
+    pub print_run_id: bool,
+}
+
+#[derive(Args)]
+pub struct CheckArgs {
+    /// Name of a gate registered in panoptest.toml
+    pub gate: String,
+    /// Gate parameter, repeatable (forwarded only to declaring suites)
+    #[arg(long = "param", value_name = "K=V")]
+    pub params: Vec<String>,
+    /// Emit the full gate record as JSON
+    #[arg(long)]
+    pub json: bool,
+    /// Print the gate run id to stderr once its started record exists
     #[arg(long)]
     pub print_run_id: bool,
 }
@@ -116,6 +137,7 @@ pub fn dispatch(cli: Cli) -> u8 {
         Cmd::Init => cmd_init().map(|()| exit::EXPECTATION_MET),
         Cmd::List => cmd_list().map(|()| exit::EXPECTATION_MET),
         Cmd::Run(args) => cmd_run(args),
+        Cmd::Check(args) => cmd_check(args),
         Cmd::Runs => cmd_runs().map(|()| exit::EXPECTATION_MET),
         Cmd::Show(args) => cmd_show(args),
         Cmd::Output(args) => cmd_output(args).map(|()| exit::EXPECTATION_MET),
@@ -152,6 +174,9 @@ schema = 1
 # expect = \"pass\"           # pass | fail | all-caught     (default: pass)
 # timeout = \"15m\"           # optional wall-clock cap
 # description = \"the full test suite\"
+#
+# [gate.verify]
+# suites = [\"tests\", \"mutants\"]
 ";
 
 const GITIGNORE_LINE: &str = "/.panoptest/";
@@ -197,7 +222,7 @@ fn append_gitignore_line(path: &Path) -> std::io::Result<bool> {
 fn cmd_runs() -> Result<(), String> {
     let registry = load_registry()?;
     let store = Store::open(&registry.root);
-    let ids = store.list().map_err(|e| e.to_string())?;
+    let ids = store.list_roots().map_err(|e| e.to_string())?;
     if ids.is_empty() {
         println!("no stored runs");
         return Ok(());
@@ -219,7 +244,25 @@ fn cmd_runs() -> Result<(), String> {
                     .duration_secs
                     .map(|s| format!("  {}", report::format_duration(s)))
                     .unwrap_or_default();
-                println!("{id}  {}  {state}{duration}", record.suite);
+                println!(
+                    "{id}  {} {}  {state}{duration}",
+                    record.target_kind(),
+                    record.target_name()
+                );
+                if let RunTarget::Gate { members, .. } = &record.target {
+                    for member in members {
+                        println!(
+                            "  {:11} {}{}",
+                            format!("{:?}", member.state).to_lowercase(),
+                            member.suite,
+                            member
+                                .run_id
+                                .as_deref()
+                                .map(|id| format!("  {id}"))
+                                .unwrap_or_default()
+                        );
+                    }
+                }
             }
             Err(_) => println!("{id}  (unreadable meta.json)"),
         }
@@ -227,21 +270,47 @@ fn cmd_runs() -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_run(args: RunArgs) -> Result<u8, String> {
-    let registry = load_registry()?;
-    let suite = registry.suite(&args.suite).map_err(|e| e.to_string())?;
+fn parse_params(
+    pairs: &[String],
+    owner_kind: &str,
+    owner_name: &str,
+    declared: &[String],
+) -> Result<BTreeMap<String, String>, String> {
     let mut given = BTreeMap::new();
-    for pair in &args.params {
+    for pair in pairs {
         let Some((key, value)) = pair.split_once('=') else {
             return Err(format!("--param `{pair}` must be NAME=VALUE"));
         };
-        if !suite.params.iter().any(|p| p == key) {
-            return Err(format!("suite `{}` declares no param `{key}`", suite.name));
+        if !declared.iter().any(|p| p == key) {
+            return Err(format!(
+                "{owner_kind} `{owner_name}` declares no param `{key}`"
+            ));
         }
-        given.insert(key.to_string(), value.to_string());
+        if given.insert(key.to_string(), value.to_string()).is_some() {
+            return Err(format!("--param `{key}` was provided more than once"));
+        }
     }
-    let argv =
-        template::render_argv(&suite.cmd, &suite.params, &given).map_err(|e| e.to_string())?;
+    for name in declared {
+        if !given.contains_key(name) {
+            return Err(format!(
+                "{owner_kind} `{owner_name}` needs --param {name}=VALUE"
+            ));
+        }
+    }
+    Ok(given)
+}
+
+fn execute_suite(
+    registry: &config::Registry,
+    suite_name: &str,
+    given: &BTreeMap<String, String>,
+    parent_run_id: Option<String>,
+    pid_mirror: Option<&Path>,
+    print_run_id: bool,
+) -> Result<RunRecord, String> {
+    let suite = registry.suite(suite_name).map_err(|e| e.to_string())?;
+    let mut argv =
+        template::render_argv(&suite.cmd, &suite.params, given).map_err(|e| e.to_string())?;
     let cwd = registry.root.join(&suite.cwd);
     if !cwd.is_dir() {
         return Err(format!(
@@ -251,22 +320,26 @@ fn cmd_run(args: RunArgs) -> Result<u8, String> {
     }
 
     let store = Store::open(&registry.root);
-    let run_id = Store::new_run_id();
-    let run_dir = store.create_run_dir(&run_id).map_err(|e| e.to_string())?;
-    store.prune(registry.retention_runs, &run_id);
+    let (run_id, run_dir) = store.allocate_run_dir().map_err(|e| e.to_string())?;
+    if parent_run_id.is_none() {
+        store.prune(registry.retention_runs, &run_id);
+    }
 
     let mut env = suite.env.clone();
-    let prepared = parsers::prepare(suite.parser, &run_dir, &cwd, &argv, &mut env)?;
+    let prepared = parsers::prepare(suite.parser, &run_dir, &cwd, &mut argv, &mut env)?;
 
     // The started record lands before the spawn: a crash mid-run still
     // leaves an inspectable dir that reads as running/interrupted.
     let mut record = RunRecord {
         schema: 1,
         run_id: run_id.clone(),
-        suite: suite.name.clone(),
-        argv: argv.clone(),
-        cwd: suite.cwd.clone(),
-        env_names: env_names(&env),
+        parent_run_id,
+        target: RunTarget::Suite {
+            name: suite.name.clone(),
+            argv: argv.clone(),
+            cwd: suite.cwd.clone(),
+            env_names: env_names(&env),
+        },
         started: now_rfc3339(),
         finished: None,
         duration_secs: None,
@@ -280,7 +353,7 @@ fn cmd_run(args: RunArgs) -> Result<u8, String> {
     // failure before this point exits without releasing an id. From here
     // on, every path writes a finished record. Stderr is unbuffered, so
     // the line is flushed by construction; stdout stays pure verdict data.
-    if args.print_run_id {
+    if print_run_id {
         eprintln!("{run_id}");
     }
 
@@ -290,7 +363,7 @@ fn cmd_run(args: RunArgs) -> Result<u8, String> {
         env,
         timeout: suite.timeout,
     };
-    let (raw, outcome) = match runner::execute(&spec, &run_dir) {
+    let (raw, outcome) = match runner::execute_with_pid_mirror(&spec, &run_dir, pid_mirror) {
         // A timed-out run's artifacts may be half-written: the parser never
         // sees them.
         Ok(raw) if raw.timed_out => (raw, ParseOutcome::Broken(Reason::Timeout)),
@@ -318,9 +391,166 @@ fn cmd_run(args: RunArgs) -> Result<u8, String> {
     record.duration_secs = Some(raw.duration_secs);
     record.tool_exit = raw.tool_exit;
     store.write_record(&record).map_err(|e| e.to_string())?;
+    Ok(record)
+}
+
+fn cmd_run(args: RunArgs) -> Result<u8, String> {
+    let registry = load_registry()?;
+    let suite = registry.suite(&args.suite).map_err(|e| e.to_string())?;
+    let given = parse_params(&args.params, "suite", &suite.name, &suite.params)?;
+    let record = execute_suite(
+        &registry,
+        &suite.name,
+        &given,
+        None,
+        None,
+        args.print_run_id,
+    )?;
 
     if args.json {
-        println!("{}", report::render_json(&record));
+        println!("{}", report::render_json(&record, RunState::Finished));
+    } else {
+        print!("{}", report::render_compact(&record));
+    }
+    Ok(record.verdict.as_ref().expect("just set").exit_code())
+}
+
+fn cmd_check(args: CheckArgs) -> Result<u8, String> {
+    let registry = load_registry()?;
+    let gate = registry
+        .gate(&args.gate)
+        .map_err(|e| e.to_string())?
+        .clone();
+    let given = parse_params(&args.params, "gate", &gate.name, &gate.params)?;
+    for suite_name in &gate.suites {
+        let suite = registry.suite(suite_name).map_err(|e| e.to_string())?;
+        let cwd = registry.root.join(&suite.cwd);
+        if !cwd.is_dir() {
+            return Err(format!(
+                "suite `{}`: cwd `{}` does not exist under the repo root",
+                suite.name, suite.cwd
+            ));
+        }
+    }
+
+    let store = Store::open(&registry.root);
+    let (run_id, _run_dir) = store.allocate_run_dir().map_err(|e| e.to_string())?;
+    store.prune(registry.retention_runs, &run_id);
+    let started_at = Instant::now();
+    let members = gate
+        .suites
+        .iter()
+        .map(|suite| GateMemberRecord {
+            suite: suite.clone(),
+            run_id: None,
+            state: GateMemberState::Pending,
+            duration_secs: None,
+            tool_exit: None,
+            verdict: None,
+        })
+        .collect();
+    let mut record = RunRecord {
+        schema: 1,
+        run_id: run_id.clone(),
+        parent_run_id: None,
+        target: RunTarget::Gate {
+            name: gate.name.clone(),
+            members,
+        },
+        started: now_rfc3339(),
+        finished: None,
+        duration_secs: None,
+        tool_exit: None,
+        verdict: None,
+    };
+    store.write_record(&record).map_err(|e| e.to_string())?;
+    if args.print_run_id {
+        eprintln!("{run_id}");
+    }
+
+    for index in 0..gate.suites.len() {
+        if let RunTarget::Gate { members, .. } = &mut record.target {
+            members[index].state = GateMemberState::Running;
+        }
+        store.write_record(&record).map_err(|e| e.to_string())?;
+
+        let suite = registry
+            .suite(&gate.suites[index])
+            .map_err(|e| e.to_string())?;
+        let suite_params = suite
+            .params
+            .iter()
+            .map(|key| (key.clone(), given[key].clone()))
+            .collect();
+        let child = execute_suite(
+            &registry,
+            &suite.name,
+            &suite_params,
+            Some(run_id.clone()),
+            Some(&store.tool_pid_path(&run_id)),
+            false,
+        )?;
+        let failed = child
+            .verdict
+            .as_ref()
+            .is_some_and(|verdict| verdict.kind != VerdictKind::Met);
+        if let RunTarget::Gate { members, .. } = &mut record.target {
+            let member = &mut members[index];
+            member.run_id = Some(child.run_id.clone());
+            member.state = GateMemberState::Finished;
+            member.duration_secs = child.duration_secs;
+            member.tool_exit = child.tool_exit;
+            member.verdict = child.verdict.clone();
+        }
+        store.write_record(&record).map_err(|e| e.to_string())?;
+        if failed {
+            break;
+        }
+    }
+
+    let RunTarget::Gate { members, .. } = &record.target else {
+        unreachable!("gate record has a gate target")
+    };
+    let evidence = if members
+        .iter()
+        .filter_map(|member| member.verdict.as_ref())
+        .any(|verdict| verdict.evidence == Evidence::Weak)
+    {
+        Evidence::Weak
+    } else {
+        Evidence::Strong
+    };
+    let failed_member = members.iter().find_map(|member| {
+        member
+            .verdict
+            .as_ref()
+            .filter(|verdict| verdict.kind != VerdictKind::Met)
+            .map(|verdict| (member.suite.clone(), verdict.kind))
+    });
+    let (kind, reason, violations) = match failed_member {
+        Some((suite, VerdictKind::Violated)) => (VerdictKind::Violated, None, vec![suite]),
+        Some((_, VerdictKind::InstrumentError)) => (
+            VerdictKind::InstrumentError,
+            Some(Reason::MemberInstrumentError),
+            Vec::new(),
+        ),
+        Some((_, VerdictKind::Met)) => unreachable!(),
+        None => (VerdictKind::Met, None, Vec::new()),
+    };
+    record.verdict = Some(Verdict {
+        kind,
+        reason,
+        evidence,
+        counts: Counts::default(),
+        violations_total: violations.len() as u64,
+        violations,
+    });
+    record.finished = Some(now_rfc3339());
+    record.duration_secs = Some(started_at.elapsed().as_secs_f64());
+    store.write_record(&record).map_err(|e| e.to_string())?;
+
+    if args.json {
+        println!("{}", report::render_json(&record, RunState::Finished));
     } else {
         print!("{}", report::render_compact(&record));
     }
@@ -330,11 +560,14 @@ fn cmd_run(args: RunArgs) -> Result<u8, String> {
 fn cmd_show(args: ShowArgs) -> Result<u8, String> {
     let registry = load_registry()?;
     let store = Store::open(&registry.root);
-    let record = store.read_record(&args.run_id).map_err(|e| e.to_string())?;
-    match record.state(OffsetDateTime::now_utc()) {
+    let record = store
+        .read_record_full(&args.run_id)
+        .map_err(|e| e.to_string())?;
+    let state = record.state(OffsetDateTime::now_utc());
+    match state {
         RunState::Finished => {
             if args.json {
-                println!("{}", report::render_json(&record));
+                println!("{}", report::render_json(&record, state));
             } else {
                 print!("{}", report::render_compact(&record));
             }
@@ -345,15 +578,19 @@ fn cmd_show(args: ShowArgs) -> Result<u8, String> {
                 .exit_code())
         }
         RunState::Running => {
-            eprintln!(
-                "panoptest: run {} is still running (started {}); no verdict yet",
-                record.run_id, record.started
-            );
+            if args.json {
+                println!("{}", report::render_json(&record, state));
+            } else {
+                eprintln!(
+                    "panoptest: run {} is still running (started {}); no verdict yet",
+                    record.run_id, record.started
+                );
+            }
             Ok(exit::USAGE_ERROR)
         }
         RunState::Interrupted => {
             if args.json {
-                println!("{}", report::render_json(&record));
+                println!("{}", report::render_json(&record, state));
             } else {
                 println!(
                     "run {}: INSTRUMENT ERROR (interrupted) — the run ended without a verdict",
@@ -375,9 +612,15 @@ fn cmd_output(args: OutputArgs) -> Result<(), String> {
             .map(regex::Regex::new)
             .transpose()
             .map_err(|e| format!("bad --grep regex: {e}"))?,
-        head: args.head.map(|n| n as usize),
-        tail: args.tail.map(|n| n as usize),
-        max_bytes: args.max_bytes.map(|n| n as usize),
+        head: args
+            .head
+            .map(|value| usize::try_from(value).unwrap_or(usize::MAX)),
+        tail: args
+            .tail
+            .map(|value| usize::try_from(value).unwrap_or(usize::MAX)),
+        max_bytes: args
+            .max_bytes
+            .map(|value| usize::try_from(value).unwrap_or(usize::MAX)),
     };
     let excerpt = crate::output::read_excerpt(
         &store,
@@ -400,7 +643,7 @@ fn cmd_output(args: OutputArgs) -> Result<(), String> {
 
 fn cmd_list() -> Result<(), String> {
     let registry = load_registry()?;
-    if registry.suites.is_empty() {
+    if registry.suites.is_empty() && registry.gates.is_empty() {
         println!(
             "no suites registered in {}",
             registry.root.join("panoptest.toml").display()
@@ -419,6 +662,26 @@ fn cmd_list() -> Result<(), String> {
             let _ = write!(line, "  params: {}", suite.params.join(", "));
         }
         if let Some(desc) = &suite.description {
+            let _ = write!(line, "  — {desc}");
+        }
+        println!("{line}");
+    }
+    let gate_width = registry
+        .gates
+        .keys()
+        .map(|name| name.len())
+        .max()
+        .unwrap_or(0);
+    for gate in registry.gates.values() {
+        let mut line = format!(
+            "{:gate_width$}  gate  suites: {}",
+            gate.name,
+            gate.suites.join(", ")
+        );
+        if !gate.params.is_empty() {
+            let _ = write!(line, "  params: {}", gate.params.join(", "));
+        }
+        if let Some(desc) = &gate.description {
             let _ = write!(line, "  — {desc}");
         }
         println!("{line}");

@@ -144,6 +144,17 @@ fn kill_tree(child: &mut Child) {
 /// Run the spec to completion (or the cap), streaming stdio into
 /// `<run_dir>/stdout.log` and `<run_dir>/stderr.log`.
 pub fn execute(spec: &RunSpec, run_dir: &Path) -> Result<RawResult, RunnerError> {
+    execute_with_pid_mirror(spec, run_dir, None)
+}
+
+/// Execute while also mirroring the active tool pid into a supervising gate
+/// directory. The mirror lets an out-of-process MCP cancellation reach the
+/// current gate member without coupling the runner to gate records.
+pub fn execute_with_pid_mirror(
+    spec: &RunSpec,
+    run_dir: &Path,
+    pid_mirror: Option<&Path>,
+) -> Result<RawResult, RunnerError> {
     let stdout_path = run_dir.join("stdout.log");
     let stdout = File::create(&stdout_path).map_err(|e| RunnerError::Io(stdout_path, e))?;
     let stderr_path = run_dir.join("stderr.log");
@@ -172,7 +183,11 @@ pub fn execute(spec: &RunSpec, run_dir: &Path) -> Result<RawResult, RunnerError>
 
     // Best-effort: only an out-of-process cancel depends on this file; the
     // in-process kills below hold the child handle directly.
-    let _ = std::fs::write(run_dir.join(TOOL_PID_FILE), format!("{}\n", child.id()));
+    let pid = format!("{}\n", child.id());
+    let _ = std::fs::write(run_dir.join(TOOL_PID_FILE), &pid);
+    if let Some(path) = pid_mirror {
+        let _ = std::fs::write(path, &pid);
+    }
 
     loop {
         if let Some(status) = child.try_wait().map_err(RunnerError::Wait)? {

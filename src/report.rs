@@ -7,8 +7,8 @@
 
 use std::fmt::Write as _;
 
-use crate::store::RunRecord;
-use crate::verdict::{Counts, Evidence, Verdict, VerdictKind};
+use crate::store::{RunRecord, RunState, RunTarget};
+use crate::verdict::{Counts, Evidence, Reason, Verdict, VerdictKind};
 
 /// Printed violation lines are bounded; the full list stays in the store.
 pub const MAX_VIOLATION_LINES: usize = 20;
@@ -19,17 +19,51 @@ pub fn run_dir_rel(run_id: &str) -> String {
     format!(".panoptest/runs/{run_id}")
 }
 
-/// The canonical JSON verdict object: the full record plus the derived
-/// `run_dir`. Pretty-printed; do not introduce a second serialization.
-pub fn render_json(record: &RunRecord) -> String {
+/// The canonical JSON run view: the record plus derived state and run dir.
+/// Interrupted runs receive an explicit synthetic instrument-error verdict;
+/// running runs remain verdict-less.
+pub fn render_json(record: &RunRecord, state: RunState) -> String {
     let mut value = serde_json::to_value(record).expect("RunRecord serialization cannot fail");
-    value
+    let object = value
         .as_object_mut()
-        .expect("RunRecord serializes to an object")
-        .insert(
-            "run_dir".to_string(),
-            serde_json::Value::String(run_dir_rel(&record.run_id)),
+        .expect("RunRecord serializes to an object");
+    object.insert(
+        "state".to_string(),
+        serde_json::Value::String(
+            match state {
+                RunState::Finished => "finished",
+                RunState::Running => "running",
+                RunState::Interrupted => "interrupted",
+            }
+            .to_string(),
+        ),
+    );
+    object.insert(
+        "run_dir".to_string(),
+        serde_json::Value::String(run_dir_rel(&record.run_id)),
+    );
+    if state == RunState::Interrupted {
+        object.insert(
+            "verdict".to_string(),
+            serde_json::json!({
+                "kind": "instrument_error",
+                "reason": Reason::Interrupted.as_str(),
+                "evidence": "strong",
+                "counts": {}
+            }),
         );
+        if let Some(members) = object
+            .get_mut("target")
+            .and_then(|target| target.get_mut("members"))
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            for member in members {
+                if member.get("state").and_then(|state| state.as_str()) == Some("running") {
+                    member["state"] = serde_json::Value::String("interrupted".to_string());
+                }
+            }
+        }
+    }
     serde_json::to_string_pretty(&value).expect("JSON serialization cannot fail")
 }
 
@@ -99,10 +133,30 @@ pub fn render_compact(record: &RunRecord) -> String {
     };
     let _ = writeln!(
         out,
-        "suite {}: {label} ({qualifier}){trailer}",
-        record.suite
+        "{} {}: {label} ({qualifier}){trailer}",
+        record.target_kind(),
+        record.target_name()
     );
     let _ = writeln!(out, "{}", counts_line(&verdict.counts));
+    if let RunTarget::Gate { members, .. } = &record.target {
+        for member in members {
+            let status = match &member.verdict {
+                Some(verdict) => verdict_label(verdict),
+                None => format!("{:?}", member.state).to_lowercase(),
+            };
+            let _ = writeln!(
+                out,
+                "member {}: {}{}",
+                member.suite,
+                status,
+                member
+                    .run_id
+                    .as_deref()
+                    .map(|id| format!(" (run {id})"))
+                    .unwrap_or_default()
+            );
+        }
+    }
     let prefix = if verdict.counts.mutants.is_some() {
         "missed"
     } else {
@@ -111,11 +165,11 @@ pub fn render_compact(record: &RunRecord) -> String {
     for line in verdict.violations.iter().take(MAX_VIOLATION_LINES) {
         let _ = writeln!(out, "{prefix}: {line}");
     }
-    if verdict.violations.len() > MAX_VIOLATION_LINES {
+    if verdict.violations_total as usize > MAX_VIOLATION_LINES {
         let _ = writeln!(
             out,
             "+{} more: panoptest show {} --json",
-            verdict.violations.len() - MAX_VIOLATION_LINES,
+            verdict.violations_total as usize - MAX_VIOLATION_LINES,
             record.run_id
         );
     }
@@ -132,11 +186,14 @@ mod tests {
     fn record(verdict: Verdict) -> RunRecord {
         RunRecord {
             schema: 1,
-            run_id: "20260816-120000Z-1".to_string(),
-            suite: "demo".to_string(),
-            argv: vec!["cargo".to_string(), "test".to_string()],
-            cwd: ".".to_string(),
-            env_names: Vec::new(),
+            run_id: "20260816-120000Z-1-000001".to_string(),
+            parent_run_id: None,
+            target: RunTarget::Suite {
+                name: "demo".to_string(),
+                argv: vec!["cargo".to_string(), "test".to_string()],
+                cwd: ".".to_string(),
+                env_names: Vec::new(),
+            },
             started: "2026-08-16T12:00:00Z".to_string(),
             finished: Some("2026-08-16T12:00:12Z".to_string()),
             duration_secs: Some(12.3),
@@ -159,6 +216,7 @@ mod tests {
                 }),
                 mutants: None,
             },
+            violations_total: violations.len() as u64,
             violations,
         }
     }
@@ -173,8 +231,11 @@ mod tests {
             "suite demo: MET (strong evidence, 12.3s, tool exit 0)"
         );
         assert_eq!(lines[1], "tests: 128 run, 128 passed, 0 failed, 5 skipped");
-        assert_eq!(lines[2], "run 20260816-120000Z-1");
-        assert_eq!(lines[3], "full output: .panoptest/runs/20260816-120000Z-1/");
+        assert_eq!(lines[2], "run 20260816-120000Z-1-000001");
+        assert_eq!(
+            lines[3],
+            "full output: .panoptest/runs/20260816-120000Z-1-000001/"
+        );
     }
 
     #[test]
@@ -197,7 +258,7 @@ mod tests {
             MAX_VIOLATION_LINES
         );
         assert!(
-            text.contains("+5 more: panoptest show 20260816-120000Z-1 --json"),
+            text.contains("+5 more: panoptest show 20260816-120000Z-1-000001 --json"),
             "{text}"
         );
     }
@@ -222,12 +283,32 @@ mod tests {
 
     #[test]
     fn json_carries_the_forward_slashed_run_dir() {
-        let text = render_json(&record(verdict(VerdictKind::Met, Vec::new())));
+        let text = render_json(
+            &record(verdict(VerdictKind::Met, Vec::new())),
+            RunState::Finished,
+        );
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(
             value["run_dir"],
-            ".panoptest/runs/20260816-120000Z-1".to_string()
+            ".panoptest/runs/20260816-120000Z-1-000001".to_string()
         );
         assert_eq!(value["verdict"]["kind"], "met");
+    }
+
+    #[test]
+    fn json_represents_running_and_interrupted_states_explicitly() {
+        let mut record = record(verdict(VerdictKind::Met, Vec::new()));
+        record.finished = None;
+        record.verdict = None;
+        let running: serde_json::Value =
+            serde_json::from_str(&render_json(&record, RunState::Running)).unwrap();
+        assert_eq!(running["state"], "running");
+        assert!(running.get("verdict").is_none());
+
+        let interrupted: serde_json::Value =
+            serde_json::from_str(&render_json(&record, RunState::Interrupted)).unwrap();
+        assert_eq!(interrupted["state"], "interrupted");
+        assert_eq!(interrupted["verdict"]["kind"], "instrument_error");
+        assert_eq!(interrupted["verdict"]["reason"], "interrupted");
     }
 }

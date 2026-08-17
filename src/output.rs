@@ -5,6 +5,8 @@
 //! 7). The MCP facade's `get_output` runs on exactly this implementation
 //! ([`read_excerpt`]) with its own default and hard cap.
 
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use regex::Regex;
@@ -98,7 +100,9 @@ pub fn resolve_stream_path(
 
 /// The one bounded-retrieval path both the CLI and the MCP facade run on:
 /// a typed unknown-run error first (it beats ENOENT noise), then
-/// resolution, a lossy read, and the excerpt selection.
+/// resolution, and a streaming lossy read. Large logs are never loaded as
+/// one allocation; non-tail reads stop as soon as their selection and byte
+/// cap are decided.
 pub fn read_excerpt(
     store: &Store,
     run_id: &str,
@@ -108,9 +112,134 @@ pub fn read_excerpt(
 ) -> Result<Excerpt, String> {
     store.read_record(run_id).map_err(|e| e.to_string())?;
     let file = resolve_stream_path(&store.run_dir(run_id), stream, path)?;
-    let bytes =
-        std::fs::read(&file).map_err(|e| format!("cannot read `{}`: {e}", file.display()))?;
-    Ok(excerpt(&String::from_utf8_lossy(&bytes), selection))
+    let input =
+        std::fs::File::open(&file).map_err(|e| format!("cannot read `{}`: {e}", file.display()))?;
+    let total_bytes = input
+        .metadata()
+        .map_err(|e| format!("cannot inspect `{}`: {e}", file.display()))?
+        .len()
+        .try_into()
+        .unwrap_or(usize::MAX);
+    stream_excerpt(BufReader::new(input), total_bytes, selection)
+        .map_err(|e| format!("cannot read `{}`: {e}", file.display()))
+}
+
+fn decoded_line(bytes: &[u8]) -> String {
+    let mut line = String::from_utf8_lossy(bytes).into_owned();
+    if line.ends_with('\n') {
+        line.pop();
+        if line.ends_with('\r') {
+            line.pop();
+        }
+    }
+    line
+}
+
+fn append_line_bounded(text: &mut String, line: &str, cap: Option<usize>) -> bool {
+    let wanted = line.len().saturating_add(1);
+    let Some(cap) = cap else {
+        text.push_str(line);
+        text.push('\n');
+        return false;
+    };
+    let remaining = cap.saturating_sub(text.len());
+    if wanted <= remaining {
+        text.push_str(line);
+        text.push('\n');
+        return false;
+    }
+    if remaining > 0 {
+        let take = floor_char_boundary(line, remaining.min(line.len()));
+        text.push_str(&line[..take]);
+        if take == line.len() && text.len() < cap {
+            text.push('\n');
+        }
+    }
+    true
+}
+
+fn stream_excerpt(
+    mut input: impl BufRead,
+    total_bytes: usize,
+    selection: &Selection,
+) -> std::io::Result<Excerpt> {
+    if let Some(tail) = selection.tail {
+        let mut lines = VecDeque::with_capacity(tail.min(1024));
+        let mut bytes = Vec::new();
+        loop {
+            bytes.clear();
+            if input.read_until(b'\n', &mut bytes)? == 0 {
+                break;
+            }
+            let mut line = decoded_line(&bytes);
+            if selection
+                .grep
+                .as_ref()
+                .is_some_and(|regex| !regex.is_match(&line))
+            {
+                continue;
+            }
+            let original_len = line.len();
+            if let Some(cap) = selection.max_bytes
+                && line.len() > cap
+            {
+                line.truncate(floor_char_boundary(&line, cap));
+            }
+            if tail > 0 {
+                lines.push_back((line, original_len));
+                if lines.len() > tail {
+                    lines.pop_front();
+                }
+            }
+        }
+        let selected_bytes = lines
+            .iter()
+            .map(|(_, original_len)| original_len.saturating_add(1))
+            .sum::<usize>();
+        let mut text = String::new();
+        for (line, _) in lines {
+            if append_line_bounded(&mut text, &line, selection.max_bytes) {
+                break;
+            }
+        }
+        return Ok(Excerpt {
+            text,
+            truncated: selection.max_bytes.is_some_and(|cap| selected_bytes > cap),
+            total_bytes,
+        });
+    }
+
+    let mut text = String::new();
+    let mut selected = 0usize;
+    let mut truncated = false;
+    let mut bytes = Vec::new();
+    loop {
+        bytes.clear();
+        if input.read_until(b'\n', &mut bytes)? == 0 {
+            break;
+        }
+        let line = decoded_line(&bytes);
+        if selection
+            .grep
+            .as_ref()
+            .is_some_and(|regex| !regex.is_match(&line))
+        {
+            continue;
+        }
+        if selection.head.is_some_and(|head| selected >= head) {
+            break;
+        }
+        selected += 1;
+        if append_line_bounded(&mut text, &line, selection.max_bytes) {
+            truncated = true;
+            break;
+        }
+    }
+    Ok(Excerpt {
+        text,
+        truncated,
+        total_bytes,
+    })
 }
 
 /// Select lines (grep, then head|tail), then enforce the byte cap.

@@ -1,6 +1,6 @@
 [package]
 name = "panoptest"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 # Raised 1.85 → 1.88 at M3: the rmcp 3.1.2 floor. Deliberate; changelog'd.
 rust-version = "1.88"
@@ -17,6 +17,7 @@ publish = false
 # The M2 dep shortlist is frozen in docs/kickoff-v0.md; anything beyond it
 # needs a stated reason. anyhow is used only in the binary edge (src/main.rs).
 anyhow = "1"
+atomic-write-file = "0.3"
 clap = { version = "4", features = ["derive"] }
 regex = "1"
 # The MCP facade (M3). Pinned exact per the kickoff rule — the SDK moves

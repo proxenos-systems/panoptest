@@ -7,8 +7,13 @@
 //! interrupted, never as a verdict.
 
 use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
+use atomic_write_file::AtomicWriteFile;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use time::OffsetDateTime;
@@ -23,9 +28,15 @@ pub const LIVE_GRACE_SECS: i64 = 3600;
 /// by the runner right after spawn. An out-of-process supervisor (the MCP
 /// facade's `cancel_run`) reads it to reach the tool's process group.
 pub const TOOL_PID_FILE: &str = "tool.pid";
+pub const VIOLATIONS_FILE: &str = "violations.jsonl";
+pub const INTERNAL_NEXTEST_PROFILE_ENV: &str = "PANOPTEST_INTERNAL_NEXTEST_PROFILE";
+pub const STATUS_PREVIEW_ITEMS: usize = 5;
+pub const STATUS_PREVIEW_BYTES: usize = 2 * 1024;
 
 #[derive(Debug, Error)]
 pub enum StoreError {
+    #[error("invalid run id `{0}`")]
+    InvalidRunId(String),
     #[error("no stored run `{0}` (see `panoptest runs`)")]
     UnknownRun(String),
     #[error("stored run `{0}` has an unreadable meta.json: {1}")]
@@ -34,20 +45,72 @@ pub enum StoreError {
     Io(PathBuf, std::io::Error),
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RunTarget {
+    Suite {
+        name: String,
+        /// The fully templated argv actually spawned, including any
+        /// parser-owned arguments injected before execution.
+        argv: Vec<String>,
+        /// Repo-root-relative working directory of the run.
+        cwd: String,
+        /// Names of env overrides applied over the inherited environment.
+        env_names: Vec<String>,
+    },
+    Gate {
+        name: String,
+        members: Vec<GateMemberRecord>,
+    },
+}
+
+impl RunTarget {
+    pub fn name(&self) -> &str {
+        match self {
+            RunTarget::Suite { name, .. } | RunTarget::Gate { name, .. } => name,
+        }
+    }
+
+    pub fn kind(&self) -> &'static str {
+        match self {
+            RunTarget::Suite { .. } => "suite",
+            RunTarget::Gate { .. } => "gate",
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GateMemberState {
+    Pending,
+    Running,
+    Finished,
+    Interrupted,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GateMemberRecord {
+    pub suite: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    pub state: GateMemberState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_secs: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_exit: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<Verdict>,
+}
+
 /// The on-disk `meta.json` for one run — and the core of the `--json`
 /// verdict object (report adds the derived fields).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RunRecord {
     pub schema: u32,
     pub run_id: String,
-    pub suite: String,
-    /// The fully templated argv actually spawned.
-    pub argv: Vec<String>,
-    /// Repo-root-relative working directory of the run.
-    pub cwd: String,
-    /// Names of env overrides applied over the inherited environment.
-    /// Values never land in the store.
-    pub env_names: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_run_id: Option<String>,
+    pub target: RunTarget,
     /// RFC 3339 (UTC, `Z`).
     pub started: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -58,6 +121,16 @@ pub struct RunRecord {
     pub tool_exit: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verdict: Option<Verdict>,
+}
+
+impl RunRecord {
+    pub fn target_name(&self) -> &str {
+        self.target.name()
+    }
+
+    pub fn target_kind(&self) -> &'static str {
+        self.target.kind()
+    }
 }
 
 /// Read-time classification of a stored run.
@@ -89,7 +162,10 @@ impl RunRecord {
 
 /// The env-override names recorded in `meta.json`, sorted (BTreeMap order).
 pub fn env_names(env: &BTreeMap<String, String>) -> Vec<String> {
-    env.keys().cloned().collect()
+    env.keys()
+        .filter(|name| name.as_str() != INTERNAL_NEXTEST_PROFILE_ENV)
+        .cloned()
+        .collect()
 }
 
 /// Now, formatted RFC 3339 UTC with the `Z` suffix.
@@ -103,6 +179,28 @@ pub struct Store {
     runs_dir: PathBuf,
 }
 
+pub struct ViolationsPage {
+    pub items: Vec<String>,
+    pub total: u64,
+    pub next_offset: Option<u64>,
+    pub truncated: bool,
+}
+
+static RUN_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+fn run_id_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^\d{8}-\d{6}Z-\d+-\d{6,}$").expect("run id regex is valid"))
+}
+
+pub fn validate_run_id(run_id: &str) -> Result<(), StoreError> {
+    if run_id_re().is_match(run_id) {
+        Ok(())
+    } else {
+        Err(StoreError::InvalidRunId(run_id.to_string()))
+    }
+}
+
 impl Store {
     /// Open the store for the repo rooted at `root` (the panoptest.toml dir).
     pub fn open(root: &Path) -> Store {
@@ -111,12 +209,14 @@ impl Store {
         }
     }
 
-    /// Sortable run id: `YYYYMMDD-HHMMSSZ-<pid>` (UTC). The pid disambiguates
-    /// concurrent starts within one second.
+    /// Sortable run id: `YYYYMMDD-HHMMSSZ-<pid>-<sequence>` (UTC). The fixed
+    /// width process-local sequence makes parent and child runs unique even
+    /// when a gate starts several in the same process and second.
     pub fn new_run_id() -> String {
         let now = OffsetDateTime::now_utc();
+        let sequence = RUN_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         format!(
-            "{:04}{:02}{:02}-{:02}{:02}{:02}Z-{}",
+            "{:04}{:02}{:02}-{:02}{:02}{:02}Z-{}-{sequence:06}",
             now.year(),
             now.month() as u8,
             now.day(),
@@ -128,7 +228,18 @@ impl Store {
     }
 
     pub fn run_dir(&self, run_id: &str) -> PathBuf {
-        self.runs_dir.join(run_id)
+        // Never let a path-like caller value reach Path::join. Operations
+        // that need a typed error call `checked_run_dir`; this public pointer
+        // remains useful to reporters/tests while still being confined.
+        match validate_run_id(run_id) {
+            Ok(()) => self.runs_dir.join(run_id),
+            Err(_) => self.runs_dir.join("__invalid_run_id__"),
+        }
+    }
+
+    fn checked_run_dir(&self, run_id: &str) -> Result<PathBuf, StoreError> {
+        validate_run_id(run_id)?;
+        Ok(self.runs_dir.join(run_id))
     }
 
     /// Where the runner records the tool's pid for this run (may not exist:
@@ -137,31 +248,221 @@ impl Store {
         self.run_dir(run_id).join(TOOL_PID_FILE)
     }
 
-    /// Create `<run-dir>/artifacts/` (and parents).
+    /// Atomically reserve a unique run directory and create its artifacts
+    /// child. Directory creation, not probability, is the final collision
+    /// check.
+    pub fn allocate_run_dir(&self) -> Result<(String, PathBuf), StoreError> {
+        std::fs::create_dir_all(&self.runs_dir)
+            .map_err(|e| StoreError::Io(self.runs_dir.clone(), e))?;
+        for _ in 0..1024 {
+            let run_id = Self::new_run_id();
+            let dir = self.runs_dir.join(&run_id);
+            match std::fs::create_dir(&dir) {
+                Ok(()) => {
+                    let artifacts = dir.join("artifacts");
+                    if let Err(e) = std::fs::create_dir(&artifacts) {
+                        let _ = std::fs::remove_dir(&dir);
+                        return Err(StoreError::Io(artifacts, e));
+                    }
+                    return Ok((run_id, dir));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(StoreError::Io(dir, e)),
+            }
+        }
+        Err(StoreError::Io(
+            self.runs_dir.clone(),
+            std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "could not reserve a unique run id after 1024 attempts",
+            ),
+        ))
+    }
+
+    /// Create a run directory for a caller-supplied valid id. This is useful
+    /// for deterministic fixtures; production runs use `allocate_run_dir`.
     pub fn create_run_dir(&self, run_id: &str) -> Result<PathBuf, StoreError> {
-        let dir = self.run_dir(run_id);
-        let artifacts = dir.join("artifacts");
-        std::fs::create_dir_all(&artifacts).map_err(|e| StoreError::Io(artifacts, e))?;
+        let dir = self.checked_run_dir(run_id)?;
+        std::fs::create_dir_all(dir.join("artifacts"))
+            .map_err(|e| StoreError::Io(dir.clone(), e))?;
         Ok(dir)
     }
 
     pub fn write_record(&self, record: &RunRecord) -> Result<(), StoreError> {
-        let path = self.run_dir(&record.run_id).join("meta.json");
+        let dir = self.checked_run_dir(&record.run_id)?;
+        if let Some(verdict) = &record.verdict
+            && verdict.violations_total == verdict.violations.len() as u64
+        {
+            write_violations(&dir.join(VIOLATIONS_FILE), &verdict.violations)?;
+        }
+        let path = dir.join("meta.json");
+        let mut stored = record.clone();
+        if let Some(verdict) = &mut stored.verdict {
+            bound_preview(&mut verdict.violations);
+        }
+        if let RunTarget::Gate { members, .. } = &mut stored.target {
+            for member in members {
+                if let Some(verdict) = &mut member.verdict {
+                    // Child ids are the retrieval cursor for member detail;
+                    // do not multiply the parent status preview per member.
+                    verdict.violations.clear();
+                }
+            }
+        }
         let json =
-            serde_json::to_string_pretty(record).expect("RunRecord serialization cannot fail");
-        std::fs::write(&path, json).map_err(|e| StoreError::Io(path, e))
+            serde_json::to_string_pretty(&stored).expect("RunRecord serialization cannot fail");
+        atomic_write(&path, json.as_bytes())
     }
 
     pub fn read_record(&self, run_id: &str) -> Result<RunRecord, StoreError> {
-        let dir = self.run_dir(run_id);
+        let dir = self.checked_run_dir(run_id)?;
         if !dir.is_dir() {
             return Err(StoreError::UnknownRun(run_id.to_string()));
         }
         let path = dir.join("meta.json");
         let text = std::fs::read_to_string(&path)
             .map_err(|e| StoreError::Corrupt(run_id.to_string(), e.to_string()))?;
-        serde_json::from_str(&text)
-            .map_err(|e| StoreError::Corrupt(run_id.to_string(), e.to_string()))
+        let record: RunRecord = serde_json::from_str(&text)
+            .map_err(|e| StoreError::Corrupt(run_id.to_string(), e.to_string()))?;
+        if record.schema != 1 {
+            return Err(StoreError::Corrupt(
+                run_id.to_string(),
+                format!(
+                    "unsupported run-record schema {} (expected 1)",
+                    record.schema
+                ),
+            ));
+        }
+        if record.run_id != run_id {
+            return Err(StoreError::Corrupt(
+                run_id.to_string(),
+                format!("record names run id `{}`", record.run_id),
+            ));
+        }
+        Ok(record)
+    }
+
+    /// Read a record and hydrate its full immutable violation list for
+    /// explicit CLI JSON/compact rendering.
+    pub fn read_record_full(&self, run_id: &str) -> Result<RunRecord, StoreError> {
+        let mut record = self.read_record(run_id)?;
+        if let Some(verdict) = &mut record.verdict {
+            verdict.violations = read_all_violations(
+                &self.checked_run_dir(run_id)?.join(VIOLATIONS_FILE),
+                verdict.violations_total,
+                run_id,
+            )?;
+        }
+        if let RunTarget::Gate { members, .. } = &mut record.target {
+            for member in members {
+                if let Some(child_id) = &member.run_id {
+                    let mut child = self.read_record(child_id)?;
+                    if child.parent_run_id.as_deref() != Some(run_id)
+                        || child.target_name() != member.suite
+                    {
+                        return Err(StoreError::Corrupt(
+                            run_id.to_string(),
+                            format!(
+                                "gate member `{}` does not match child `{child_id}`",
+                                member.suite
+                            ),
+                        ));
+                    }
+                    if let Some(verdict) = &mut child.verdict {
+                        verdict.violations = read_all_violations(
+                            &self.checked_run_dir(child_id)?.join(VIOLATIONS_FILE),
+                            verdict.violations_total,
+                            child_id,
+                        )?;
+                    }
+                    member.verdict = child.verdict;
+                }
+            }
+        }
+        Ok(record)
+    }
+
+    /// Read an item- and byte-bounded page directly from the JSONL sidecar.
+    pub fn read_violations_page(
+        &self,
+        run_id: &str,
+        offset: u64,
+        limit: usize,
+        max_bytes: usize,
+    ) -> Result<ViolationsPage, StoreError> {
+        let record = self.read_record(run_id)?;
+        let total = record
+            .verdict
+            .as_ref()
+            .map(|verdict| verdict.violations_total)
+            .unwrap_or(0);
+        if offset > total {
+            return Err(StoreError::Corrupt(
+                run_id.to_string(),
+                format!("violation offset {offset} exceeds total {total}"),
+            ));
+        }
+        if total == 0 || offset == total {
+            return Ok(ViolationsPage {
+                items: Vec::new(),
+                total,
+                next_offset: None,
+                truncated: false,
+            });
+        }
+        let path = self.checked_run_dir(run_id)?.join(VIOLATIONS_FILE);
+        let file = std::fs::File::open(&path)
+            .map_err(|e| StoreError::Corrupt(run_id.to_string(), e.to_string()))?;
+        let mut items = Vec::new();
+        let mut payload_bytes = 0usize;
+        let mut consumed = offset;
+        let mut truncated = false;
+        let skip = usize::try_from(offset).map_err(|_| {
+            StoreError::Corrupt(
+                run_id.to_string(),
+                "violation offset is too large".to_string(),
+            )
+        })?;
+        for line in BufReader::new(file).lines().skip(skip) {
+            if items.len() >= limit {
+                break;
+            }
+            if consumed >= total {
+                return Err(StoreError::Corrupt(
+                    run_id.to_string(),
+                    "violations.jsonl contains more entries than meta.json records".to_string(),
+                ));
+            }
+            let line = line.map_err(|e| StoreError::Corrupt(run_id.to_string(), e.to_string()))?;
+            let mut item: String = serde_json::from_str(&line)
+                .map_err(|e| StoreError::Corrupt(run_id.to_string(), e.to_string()))?;
+            let remaining = max_bytes.saturating_sub(payload_bytes);
+            if item.len() > remaining {
+                truncated = true;
+                if items.is_empty() {
+                    let take = floor_char_boundary(&item, remaining);
+                    item.truncate(take);
+                    items.push(item);
+                    consumed += 1;
+                }
+                break;
+            }
+            payload_bytes += item.len();
+            items.push(item);
+            consumed += 1;
+        }
+        if !truncated && items.len() < limit && consumed < total {
+            return Err(StoreError::Corrupt(
+                run_id.to_string(),
+                "violations.jsonl ended before its recorded total".to_string(),
+            ));
+        }
+        Ok(ViolationsPage {
+            items,
+            total,
+            next_offset: (consumed < total).then_some(consumed),
+            truncated,
+        })
     }
 
     /// Stored run ids, newest first (ids sort chronologically).
@@ -175,9 +476,24 @@ impl Store {
             .filter_map(|e| e.ok())
             .filter(|e| e.path().is_dir())
             .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|id| validate_run_id(id).is_ok())
             .collect();
         ids.sort_unstable_by(|a, b| b.cmp(a));
         Ok(ids)
+    }
+
+    /// Top-level runs only; gate children are displayed and retained through
+    /// their parent.
+    pub fn list_roots(&self) -> Result<Vec<String>, StoreError> {
+        Ok(self
+            .list()?
+            .into_iter()
+            .filter(|id| {
+                self.read_record(id)
+                    .map(|record| record.parent_run_id.is_none())
+                    .unwrap_or(true)
+            })
+            .collect())
     }
 
     /// Prune to the newest `retention` runs. `protect` (the run being
@@ -185,8 +501,17 @@ impl Store {
     /// the live-grace window — it may still be running.
     pub fn prune(&self, retention: u32, protect: &str) {
         let Ok(ids) = self.list() else { return };
+        let roots: Vec<String> = ids
+            .iter()
+            .filter(|id| {
+                self.read_record(id)
+                    .map(|record| record.parent_run_id.is_none())
+                    .unwrap_or(true)
+            })
+            .cloned()
+            .collect();
         let now = OffsetDateTime::now_utc();
-        for id in ids.iter().skip(retention as usize) {
+        for id in roots.iter().skip(retention as usize) {
             if id == protect {
                 continue;
             }
@@ -199,11 +524,92 @@ impl Store {
                 }
             };
             if prunable {
+                for child_id in &ids {
+                    let is_child = self
+                        .read_record(child_id)
+                        .ok()
+                        .and_then(|record| record.parent_run_id)
+                        .as_deref()
+                        == Some(id.as_str());
+                    if is_child {
+                        let _ = std::fs::remove_dir_all(self.run_dir(child_id));
+                    }
+                }
                 // Concurrent pruning may have won the race; nothing to do.
                 let _ = std::fs::remove_dir_all(self.run_dir(id));
             }
         }
     }
+}
+
+fn bound_preview(violations: &mut Vec<String>) {
+    let mut bytes = 0usize;
+    violations.truncate(STATUS_PREVIEW_ITEMS);
+    violations.retain(|item| {
+        let next = bytes.saturating_add(item.len());
+        if next > STATUS_PREVIEW_BYTES {
+            false
+        } else {
+            bytes = next;
+            true
+        }
+    });
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+    let mut file = AtomicWriteFile::options()
+        .open(path)
+        .map_err(|e| StoreError::Io(path.to_path_buf(), e))?;
+    file.write_all(bytes)
+        .map_err(|e| StoreError::Io(path.to_path_buf(), e))?;
+    file.commit()
+        .map_err(|e| StoreError::Io(path.to_path_buf(), e))
+}
+
+fn floor_char_boundary(value: &str, index: usize) -> usize {
+    let mut index = index.min(value.len());
+    while !value.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
+fn write_violations(path: &Path, violations: &[String]) -> Result<(), StoreError> {
+    let mut bytes = Vec::new();
+    for violation in violations {
+        serde_json::to_writer(&mut bytes, violation).expect("String serialization cannot fail");
+        bytes.push(b'\n');
+    }
+    atomic_write(path, &bytes)
+}
+
+fn read_all_violations(
+    path: &Path,
+    expected: u64,
+    run_id: &str,
+) -> Result<Vec<String>, StoreError> {
+    if expected == 0 {
+        return Ok(Vec::new());
+    }
+    let file = std::fs::File::open(path)
+        .map_err(|e| StoreError::Corrupt(run_id.to_string(), e.to_string()))?;
+    let mut violations = Vec::new();
+    for line in BufReader::new(file).lines() {
+        let line = line.map_err(|e| StoreError::Corrupt(run_id.to_string(), e.to_string()))?;
+        let value = serde_json::from_str(&line)
+            .map_err(|e| StoreError::Corrupt(run_id.to_string(), e.to_string()))?;
+        violations.push(value);
+    }
+    if violations.len() as u64 != expected {
+        return Err(StoreError::Corrupt(
+            run_id.to_string(),
+            format!(
+                "violations.jsonl contains {} entries; meta.json records {expected}",
+                violations.len()
+            ),
+        ));
+    }
+    Ok(violations)
 }
 
 fn dir_age_secs(dir: &Path, now: OffsetDateTime) -> Option<i64> {
@@ -221,11 +627,14 @@ mod tests {
     fn record(started: OffsetDateTime, finished: bool) -> RunRecord {
         RunRecord {
             schema: 1,
-            run_id: "id".to_string(),
-            suite: "s".to_string(),
-            argv: vec!["true".to_string()],
-            cwd: ".".to_string(),
-            env_names: Vec::new(),
+            run_id: "20260816-120000Z-1-000001".to_string(),
+            parent_run_id: None,
+            target: RunTarget::Suite {
+                name: "s".to_string(),
+                argv: vec!["true".to_string()],
+                cwd: ".".to_string(),
+                env_names: Vec::new(),
+            },
             started: started.format(&Rfc3339).unwrap(),
             finished: finished.then(now_rfc3339),
             duration_secs: finished.then_some(1.0),
@@ -235,6 +644,7 @@ mod tests {
                 reason: None,
                 evidence: Evidence::Strong,
                 counts: Counts::default(),
+                violations_total: 0,
                 violations: Vec::new(),
             }),
         }
@@ -267,13 +677,62 @@ mod tests {
         let mut env = BTreeMap::new();
         env.insert("Z_TOKEN".to_string(), "hunter2".to_string());
         env.insert("A_FLAG".to_string(), "1".to_string());
+        env.insert(
+            INTERNAL_NEXTEST_PROFILE_ENV.to_string(),
+            "default".to_string(),
+        );
         assert_eq!(env_names(&env), vec!["A_FLAG", "Z_TOKEN"]);
         // The record type has no field that could carry a value; serialize a
         // record and pin that the secret value cannot appear.
         let mut rec = record(OffsetDateTime::now_utc(), true);
-        rec.env_names = env_names(&env);
+        let RunTarget::Suite {
+            env_names: names, ..
+        } = &mut rec.target
+        else {
+            unreachable!()
+        };
+        *names = env_names(&env);
         let json = serde_json::to_string(&rec).unwrap();
         assert!(json.contains("Z_TOKEN"));
         assert!(!json.contains("hunter2"));
+    }
+
+    #[test]
+    fn run_ids_are_confined_and_violation_storage_is_bounded() {
+        let root = std::env::temp_dir().join(format!(
+            "panoptest-store-bounds-{}-{}",
+            std::process::id(),
+            RUN_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        let store = Store::open(&root);
+        assert!(matches!(
+            store.read_record("../escape"),
+            Err(StoreError::InvalidRunId(_))
+        ));
+        assert!(!store.run_dir("../escape").ends_with("escape"));
+
+        let (run_id, _) = store.allocate_run_dir().unwrap();
+        let mut rec = record(OffsetDateTime::now_utc(), true);
+        rec.run_id = run_id.clone();
+        let violations: Vec<String> = (0..12).map(|index| format!("failure-{index}")).collect();
+        let verdict = rec.verdict.as_mut().unwrap();
+        verdict.kind = VerdictKind::Violated;
+        verdict.violations_total = violations.len() as u64;
+        verdict.violations = violations.clone();
+        store.write_record(&rec).unwrap();
+
+        let preview = store.read_record(&run_id).unwrap();
+        assert_eq!(
+            preview.verdict.unwrap().violations.len(),
+            STATUS_PREVIEW_ITEMS
+        );
+        let full = store.read_record_full(&run_id).unwrap();
+        assert_eq!(full.verdict.unwrap().violations, violations);
+        let page = store.read_violations_page(&run_id, 3, 4, 4096).unwrap();
+        assert_eq!(page.items, violations[3..7]);
+        assert_eq!(page.total, 12);
+        assert_eq!(page.next_offset, Some(7));
+        assert!(!page.truncated);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

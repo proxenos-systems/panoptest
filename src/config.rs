@@ -31,6 +31,8 @@ pub enum ConfigError {
     Schema(i64),
     #[error("suite `{suite}`: {msg}")]
     Suite { suite: String, msg: String },
+    #[error("gate `{gate}`: {msg}")]
+    Gate { gate: String, msg: String },
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -82,6 +84,15 @@ pub struct Suite {
     pub description: Option<String>,
 }
 
+#[derive(Clone, Debug)]
+pub struct Gate {
+    pub name: String,
+    pub suites: Vec<String>,
+    /// Stable first-use union of member-suite parameters.
+    pub params: Vec<String>,
+    pub description: Option<String>,
+}
+
 /// The validated registry for one consuming repo.
 #[derive(Debug)]
 pub struct Registry {
@@ -89,6 +100,7 @@ pub struct Registry {
     pub root: PathBuf,
     pub retention_runs: u32,
     pub suites: BTreeMap<String, Suite>,
+    pub gates: BTreeMap<String, Gate>,
 }
 
 impl Registry {
@@ -96,6 +108,13 @@ impl Registry {
         self.suites.get(name).ok_or_else(|| ConfigError::Suite {
             suite: name.to_string(),
             msg: "not registered in panoptest.toml (see `panoptest list`)".to_string(),
+        })
+    }
+
+    pub fn gate(&self, name: &str) -> Result<&Gate, ConfigError> {
+        self.gates.get(name).ok_or_else(|| ConfigError::Gate {
+            gate: name.to_string(),
+            msg: "gate is not registered in panoptest.toml (see `panoptest list`)".to_string(),
         })
     }
 }
@@ -110,6 +129,15 @@ struct RawRegistry {
     retention: RawRetention,
     #[serde(default)]
     suite: BTreeMap<String, RawSuite>,
+    #[serde(default)]
+    gate: BTreeMap<String, RawGate>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawGate {
+    suites: Vec<String>,
+    description: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -153,16 +181,19 @@ pub fn discover_root(start: &Path) -> Result<PathBuf, ConfigError> {
 pub fn load(root: &Path) -> Result<Registry, ConfigError> {
     let path = root.join("panoptest.toml");
     let text = std::fs::read_to_string(&path).map_err(|e| ConfigError::Io(path.clone(), e))?;
-    let (retention_runs, suites) = parse_registry(&text)?;
+    let (retention_runs, suites, gates) = parse_registry(&text)?;
     Ok(Registry {
         root: root.to_path_buf(),
         retention_runs,
         suites,
+        gates,
     })
 }
 
+type ParsedRegistry = (u32, BTreeMap<String, Suite>, BTreeMap<String, Gate>);
+
 /// Parse and validate registry text (the pure core of [`load`]).
-pub fn parse_registry(text: &str) -> Result<(u32, BTreeMap<String, Suite>), ConfigError> {
+pub fn parse_registry(text: &str) -> Result<ParsedRegistry, ConfigError> {
     let raw: RawRegistry = toml::from_str(text).map_err(|e| ConfigError::Parse(e.to_string()))?;
     if raw.schema != 1 {
         return Err(ConfigError::Schema(raw.schema));
@@ -181,12 +212,53 @@ pub fn parse_registry(text: &str) -> Result<(u32, BTreeMap<String, Suite>), Conf
         let suite = validate_suite(&name, raw_suite)?;
         suites.insert(name, suite);
     }
-    Ok((retention_runs, suites))
+    let mut gates = BTreeMap::new();
+    for (name, raw_gate) in raw.gate {
+        if raw_gate.suites.is_empty() {
+            return Err(gate_err(&name, "suites must not be empty"));
+        }
+        let mut members = Vec::new();
+        let mut params = Vec::new();
+        for member in raw_gate.suites {
+            if members.contains(&member) {
+                return Err(gate_err(
+                    &name,
+                    format!("suite `{member}` appears twice in gate"),
+                ));
+            }
+            let suite = suites
+                .get(&member)
+                .ok_or_else(|| gate_err(&name, format!("names unknown suite `{member}`")))?;
+            for param in &suite.params {
+                if !params.contains(param) {
+                    params.push(param.clone());
+                }
+            }
+            members.push(member);
+        }
+        gates.insert(
+            name.clone(),
+            Gate {
+                name,
+                suites: members,
+                params,
+                description: raw_gate.description,
+            },
+        );
+    }
+    Ok((retention_runs, suites, gates))
 }
 
 fn suite_err(suite: &str, msg: impl Into<String>) -> ConfigError {
     ConfigError::Suite {
         suite: suite.to_string(),
+        msg: msg.into(),
+    }
+}
+
+fn gate_err(gate: &str, msg: impl Into<String>) -> ConfigError {
+    ConfigError::Gate {
+        gate: gate.to_string(),
         msg: msg.into(),
     }
 }
@@ -336,7 +408,7 @@ mod tests {
 
     fn one_suite(body: &str) -> Result<Suite, ConfigError> {
         let text = format!("schema = 1\n\n[suite.t]\n{body}\n");
-        parse_registry(&text).map(|(_, mut suites)| suites.remove("t").unwrap())
+        parse_registry(&text).map(|(_, mut suites, _)| suites.remove("t").unwrap())
     }
 
     #[test]
@@ -432,11 +504,42 @@ mod tests {
 
     #[test]
     fn retention_default_and_floor() {
-        let (n, _) = parse_registry("schema = 1\n").unwrap();
+        let (n, _, _) = parse_registry("schema = 1\n").unwrap();
         assert_eq!(n, DEFAULT_RETENTION_RUNS);
-        let (n, _) = parse_registry("schema = 1\n[retention]\nruns = 5\n").unwrap();
+        let (n, _, _) = parse_registry("schema = 1\n[retention]\nruns = 5\n").unwrap();
         assert_eq!(n, 5);
         assert!(parse_registry("schema = 1\n[retention]\nruns = 0\n").is_err());
+    }
+
+    #[test]
+    fn gates_validate_members_and_derive_parameter_union() {
+        let text = r#"
+schema = 1
+[suite.a]
+cmd = ["x", "{package}"]
+params = ["package"]
+parser = "generic"
+[suite.b]
+cmd = ["x", "{feature}", "{package}"]
+params = ["feature", "package"]
+parser = "generic"
+[gate.verify]
+suites = ["a", "b"]
+"#;
+        let (_, _, gates) = parse_registry(text).unwrap();
+        let gate = &gates["verify"];
+        assert_eq!(gate.suites, ["a", "b"]);
+        assert_eq!(gate.params, ["package", "feature"]);
+
+        for bad in [
+            "[gate.bad]\nsuites = []\n",
+            "[gate.bad]\nsuites = [\"missing\"]\n",
+            "[gate.bad]\nsuites = [\"a\", \"a\"]\n",
+        ] {
+            let source =
+                format!("schema = 1\n[suite.a]\ncmd = [\"x\"]\nparser = \"generic\"\n{bad}");
+            assert!(parse_registry(&source).is_err(), "{bad}");
+        }
     }
 
     #[test]
