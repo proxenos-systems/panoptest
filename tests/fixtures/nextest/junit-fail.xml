@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="2" failures="1" errors="0" uuid="49f0a02e-bf2d-40c8-930d-8fff38200a75" timestamp="2026-08-16T19:32:33.892-07:00" time="0.006">
+    <testsuite name="both-colours::kill" tests="2" disabled="0" errors="0" failures="1">
+        <testcase name="second_test_for_plural_summary" classname="both-colours::kill" timestamp="2026-08-16T19:32:33.893-07:00" time="0.006">
+        </testcase>
+        <testcase name="kills_all_mutants" classname="both-colours::kill" timestamp="2026-08-16T19:32:33.893-07:00" time="0.006">
+            <failure message="thread &apos;kills_all_mutants&apos; (38767591) panicked at tests/kill.rs:17:9" type="test failure with exit code 101">thread &apos;kills_all_mutants&apos; (38767591) panicked at tests/kill.rs:17:9:
+forced red baseline (PANOPTEST_FIXTURE_BASELINE_RED)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace</failure>
+            <system-out>
+running 1 test
+test kills_all_mutants ... FAILED
+
+failures:
+
+failures:
+    kills_all_mutants
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+</system-out>
+            <system-err>
+thread &apos;kills_all_mutants&apos; (38767591) panicked at tests/kill.rs:17:9:
+forced red baseline (PANOPTEST_FIXTURE_BASELINE_RED)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+        </testcase>
+    </testsuite>
+</testsuites>

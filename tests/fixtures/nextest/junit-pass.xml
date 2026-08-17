@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="2" failures="0" errors="0" uuid="3f173df4-1cc1-4c43-9a3e-f5cffc750421" timestamp="2026-08-16T19:32:33.812-07:00" time="0.006">
+    <testsuite name="both-colours::kill" tests="2" disabled="0" errors="0" failures="0">
+        <testcase name="second_test_for_plural_summary" classname="both-colours::kill" timestamp="2026-08-16T19:32:33.813-07:00" time="0.006">
+        </testcase>
+        <testcase name="kills_all_mutants" classname="both-colours::kill" timestamp="2026-08-16T19:32:33.813-07:00" time="0.006">
+        </testcase>
+    </testsuite>
+</testsuites>

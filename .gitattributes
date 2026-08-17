@@ -1,0 +1,4 @@
+# Fixture files are byte-exact contract: no EOL conversion, ever (GitHub's
+# Windows runners set core.autocrlf=true, which would rewrite them on
+# checkout and break byte-precise parser tests).
+tests/fixtures/** -text

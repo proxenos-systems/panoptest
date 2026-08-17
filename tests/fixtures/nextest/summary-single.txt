@@ -1,0 +1,7 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+────────────
+ Nextest run ID 68d5223d-1949-4457-ade2-3ed77048793e with nextest profile: default
+    Starting 1 test across 2 binaries (1 test skipped)
+        PASS [   0.005s] (1/1) both-colours::kill kills_all_mutants
+────────────
+     Summary [   0.005s] 1 test run: 1 passed, 1 skipped
