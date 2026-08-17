@@ -10,6 +10,8 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use panoptest::store::{RunRecord, Store};
+use panoptest::verdict::{Counts, Evidence, Verdict, VerdictKind};
 use serde_json::{Value, json};
 
 mod common;
@@ -141,14 +143,27 @@ fn mcp_initialize_names_the_server_and_lists_tools() {
     let mut client = McpClient::spawn(scratch.path());
     assert_eq!(client.init["result"]["serverInfo"]["name"], "panoptest");
 
+    // EXACTLY the frozen five — an accidental sixth tool (or a rename) is
+    // a contract change and fails here.
     let tools = client.request("tools/list", json!({}));
-    let names: Vec<&str> = tools["result"]["tools"]
+    let mut names: Vec<&str> = tools["result"]["tools"]
         .as_array()
         .unwrap()
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert!(names.contains(&"list_suites"), "{names:?}");
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "cancel_run",
+            "get_output",
+            "list_suites",
+            "run_status",
+            "start_run"
+        ],
+        "the tool set is frozen"
+    );
 
     // A clean client disconnect is exit 0 (EXPECTATION_MET), never an error.
     assert_eq!(client.close(), Some(0));
@@ -368,6 +383,252 @@ fn e2e_mcp_and_cli_verdicts_are_byte_identical() {
     // ...and the structured record is that same object.
     let shown: Value = serde_json::from_slice(&show.stdout).unwrap();
     assert_eq!(done["result"]["structuredContent"]["record"], shown);
+}
+
+/// A finished run seeded straight through the store — get_output tests
+/// need no child processes.
+fn seed_finished_run(root: &std::path::Path, id: &str, stdout: &str) {
+    let store = Store::open(root);
+    store.create_run_dir(id).unwrap();
+    std::fs::write(store.run_dir(id).join("stdout.log"), stdout).unwrap();
+    store
+        .write_record(&RunRecord {
+            schema: 1,
+            run_id: id.to_string(),
+            suite: "seeded".to_string(),
+            argv: vec!["true".to_string()],
+            cwd: ".".to_string(),
+            env_names: Vec::new(),
+            started: panoptest::store::now_rfc3339(),
+            finished: Some(panoptest::store::now_rfc3339()),
+            duration_secs: Some(0.1),
+            tool_exit: Some(0),
+            verdict: Some(Verdict {
+                kind: VerdictKind::Met,
+                reason: None,
+                evidence: Evidence::Weak,
+                counts: Counts::default(),
+                violations: Vec::new(),
+            }),
+        })
+        .unwrap();
+}
+
+/// Honesty test 7, the MCP half: the hard cap holds against any request,
+/// the default applies when none is given, and the true total is always
+/// reported. Discriminates against a clamp-free passthrough (which would
+/// return all 20000 bytes) and against a wrong default.
+#[test]
+fn mcp_get_output_clamps_both_caps() {
+    let scratch = Scratch::new("mcp-output-caps");
+    write_registry(scratch.path(), "");
+    let id = "20260101-000000Z-1";
+    let big = "x".repeat(19_999) + "\n";
+    seed_finished_run(scratch.path(), id, &big);
+    let mut client = McpClient::spawn(scratch.path());
+
+    let huge = client.call_tool("get_output", json!({"run_id": id, "max_bytes": 999_999}));
+    let body = &huge["result"]["structuredContent"];
+    let text = body["text"].as_str().unwrap();
+    assert!(text.len() <= 8192, "hard cap breached: {}", text.len());
+    assert_eq!(body["truncated"], true, "{huge}");
+    assert_eq!(body["total_bytes"], 20_000, "{huge}");
+
+    let default = client.call_tool("get_output", json!({"run_id": id}));
+    let body = &default["result"]["structuredContent"];
+    assert!(
+        body["text"].as_str().unwrap().len() <= 4096,
+        "default cap breached"
+    );
+    assert_eq!(body["truncated"], true, "{default}");
+}
+
+/// The traversal guard holds over the wire, not just in the CLI.
+#[test]
+fn mcp_get_output_traversal_refused_over_the_wire() {
+    let scratch = Scratch::new("mcp-output-traversal");
+    write_registry(scratch.path(), "");
+    let id = "20260101-000000Z-2";
+    seed_finished_run(scratch.path(), id, "hello\n");
+    let mut client = McpClient::spawn(scratch.path());
+    for bad in ["../meta.json", "/etc/hosts", "a/../../meta.json"] {
+        let response = client.call_tool(
+            "get_output",
+            json!({"run_id": id, "stream": "artifact", "path": bad}),
+        );
+        assert!(
+            response["error"]["message"].is_string(),
+            "{bad} was not refused: {response}"
+        );
+    }
+}
+
+/// clap enforces these for the CLI; the MCP layer must re-enforce them
+/// itself, and forgetting one is exactly what this test catches.
+#[test]
+fn mcp_get_output_validation_matches_the_cli() {
+    let scratch = Scratch::new("mcp-output-validation");
+    write_registry(scratch.path(), "");
+    let id = "20260101-000000Z-3";
+    seed_finished_run(scratch.path(), id, "hello\n");
+    let mut client = McpClient::spawn(scratch.path());
+    for (label, args) in [
+        ("head+tail", json!({"run_id": id, "head": 1, "tail": 1})),
+        (
+            "artifact sans path",
+            json!({"run_id": id, "stream": "artifact"}),
+        ),
+        ("path sans artifact", json!({"run_id": id, "path": "x"})),
+        ("bad grep", json!({"run_id": id, "grep": "("})),
+        ("unknown stream", json!({"run_id": id, "stream": "nope"})),
+        ("unknown run", json!({"run_id": "20990101-000000Z-9"})),
+    ] {
+        let response = client.call_tool("get_output", args);
+        assert!(
+            response["error"]["message"].is_string(),
+            "{label} was not refused: {response}"
+        );
+    }
+}
+
+/// cancel_run reaches only this server's own children (the frozen "the
+/// child's process group"): a foreign or unknown run is refused, never
+/// guessed at via a possibly recycled tool.pid.
+#[test]
+fn mcp_cancel_foreign_or_unknown_run_is_refused() {
+    let scratch = Scratch::new("mcp-cancel-foreign");
+    write_registry(scratch.path(), "");
+    let id = "20260101-000000Z-4";
+    seed_finished_run(scratch.path(), id, "");
+    let mut client = McpClient::spawn(scratch.path());
+    let response = client.call_tool("cancel_run", json!({"run_id": id}));
+    let message = response["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("not started by this MCP server"),
+        "{response}"
+    );
+
+    let unknown = client.call_tool("cancel_run", json!({"run_id": "20990101-000000Z-9"}));
+    assert!(unknown["error"]["message"].is_string(), "{unknown}");
+}
+
+/// A cancelled run reads as interrupted IMMEDIATELY (the tombstoned table
+/// entry), with no finished record ever written; a second cancel is
+/// refused as already ended.
+#[test]
+fn mcp_cancel_marks_interrupted() {
+    let scratch = Scratch::new("mcp-cancel-interrupted");
+    let sleeper = if cfg!(windows) {
+        "[\"ping\", \"-n\", \"60\", \"127.0.0.1\"]"
+    } else {
+        "[\"sh\", \"-c\", \"sleep 60\"]"
+    };
+    write_registry(
+        scratch.path(),
+        &format!("[suite.slow]\ncmd = {sleeper}\nparser = \"generic\"\n"),
+    );
+    let mut client = McpClient::spawn(scratch.path());
+    let started = client.call_tool("start_run", json!({"suite": "slow"}));
+    let run_id = started["result"]["structuredContent"]["run_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let cancelled = client.call_tool("cancel_run", json!({"run_id": run_id}));
+    assert_eq!(
+        cancelled["result"]["structuredContent"]["result"], "killed",
+        "{cancelled}"
+    );
+    let status = client.call_tool("run_status", json!({"run_id": run_id}));
+    assert_eq!(
+        status["result"]["structuredContent"]["state"], "interrupted",
+        "{status}"
+    );
+    // No verdict was fabricated for the cancelled run.
+    let record = Store::open(scratch.path()).read_record(&run_id).unwrap();
+    assert!(record.finished.is_none(), "a finished record was written");
+
+    let again = client.call_tool("cancel_run", json!({"run_id": run_id}));
+    let message = again["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("already ended"), "{again}");
+}
+
+/// The whole-topology discriminator (unix): cancel kills the CLI, the
+/// tool, and the tool's grandchildren. A direct-child-only kill leaves the
+/// background sleep alive (fails the dead-pid check); killing the tool
+/// before the CLI lets the CLI write a finished record (fails the
+/// interrupted check); removing the table entry instead of tombstoning
+/// drops the run onto the grace heuristic and reports it running (fails
+/// the state check).
+#[cfg(unix)]
+#[test]
+fn e2e_mcp_cancel_kills_the_whole_group() {
+    let scratch = Scratch::new("mcp-cancel-group");
+    write_registry(
+        scratch.path(),
+        "[suite.tree]\ncmd = [\"sh\", \"-c\", \"sleep 60 & echo $!; wait\"]\nparser = \"generic\"\n",
+    );
+    let mut client = McpClient::spawn(scratch.path());
+    let started = client.call_tool("start_run", json!({"suite": "tree"}));
+    let run_id = started["result"]["structuredContent"]["run_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Wait for the tool to exist and print its background child's pid.
+    let store = Store::open(scratch.path());
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let (tool_pid, bg_pid) = loop {
+        let tool = std::fs::read_to_string(store.tool_pid_path(&run_id))
+            .ok()
+            .map(|s| s.trim().to_string());
+        let bg = std::fs::read_to_string(store.run_dir(&run_id).join("stdout.log"))
+            .ok()
+            .map(|s| s.trim().to_string());
+        if let (Some(tool), Some(bg)) = (tool, bg)
+            && !tool.is_empty()
+            && !bg.is_empty()
+        {
+            break (tool, bg);
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the tool never started"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+
+    let cancelled = client.call_tool("cancel_run", json!({"run_id": run_id}));
+    assert_eq!(
+        cancelled["result"]["structuredContent"]["result"], "killed",
+        "{cancelled}"
+    );
+
+    // Everything died: the tool (group leader) and its background child.
+    for pid in [&tool_pid, &bg_pid] {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let alive = Command::new("kill")
+                .args(["-0", pid])
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success();
+            if !alive {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "pid {pid} survived the cancel"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    let status = client.call_tool("run_status", json!({"run_id": run_id}));
+    assert_eq!(
+        status["result"]["structuredContent"]["state"], "interrupted",
+        "{status}"
+    );
 }
 
 #[test]

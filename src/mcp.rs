@@ -32,8 +32,9 @@ use time::OffsetDateTime;
 use tokio::io::AsyncBufReadExt;
 use tokio::process::{Child, Command};
 
+use crate::output::{MCP_DEFAULT_MAX_BYTES, MCP_HARD_CAP_BYTES, StreamKind};
 use crate::store::{RunRecord, RunState, Store};
-use crate::{config, report};
+use crate::{config, output, report};
 
 /// How long `start_run` waits for the CLI to release a run id before
 /// declaring the handshake broken (a hung registry read must not wedge the
@@ -71,6 +72,46 @@ struct StartRunResponse {
 struct RunStatusRequest {
     /// A run id as returned by start_run (or `panoptest runs`)
     run_id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct GetOutputRequest {
+    /// A run id as returned by start_run (or `panoptest runs`)
+    run_id: String,
+    /// Which stored stream to read: stdout | stderr | artifact (default stdout)
+    stream: Option<String>,
+    /// Artifact path relative to the run's artifacts/ dir (stream = artifact only)
+    path: Option<String>,
+    /// Keep only lines matching this regex
+    grep: Option<String>,
+    /// Keep only the first N lines
+    head: Option<u64>,
+    /// Keep only the last N lines
+    tail: Option<u64>,
+    /// Byte cap on the excerpt (default 4096; hard cap 8192)
+    max_bytes: Option<u64>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct OutputResponse {
+    text: String,
+    /// The excerpt was cut at the byte cap (on a char boundary).
+    truncated: bool,
+    /// Size of the whole source stream before selection — what you are NOT
+    /// seeing.
+    total_bytes: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct CancelRunRequest {
+    /// A run id returned by this server's start_run
+    run_id: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct CancelRunResponse {
+    run_id: String,
+    result: String,
 }
 
 fn invalid(msg: impl Into<String>) -> ErrorData {
@@ -186,6 +227,57 @@ fn status_result(state: RunState, record: &RunRecord) -> CallToolResult {
             result
         }
     }
+}
+
+/// Kill a supervised CLI child and its tool's process group, then reap.
+///
+/// Unix ordering is load-bearing: the CLI dies FIRST, so it can never
+/// observe its tool's death and write a finished record for a cancelled
+/// run — the run must read as interrupted, not as a fabricated verdict.
+/// The tool group (its pid from `tool.pid`, a group leader since spawn) is
+/// killed second; a missing pid file (the pre-write cancel window, or a
+/// failed write) leaves the group to its own lifetime — best-effort, as
+/// documented.
+///
+/// Windows reverses the shape: `taskkill /T` walks live parent-pid links,
+/// so the tree kill must start from the still-alive CLI; a second taskkill
+/// on the tool pid is the backstop, and everything is best-effort.
+async fn kill_run(mut child: Child, tool_pid_path: &std::path::Path) {
+    let tool_pid = std::fs::read_to_string(tool_pid_path)
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok());
+    #[cfg(unix)]
+    {
+        let _ = child.start_kill();
+        if let Some(pid) = tool_pid {
+            // SAFETY: killpg sends a signal to the tool's own group (a
+            // leader since `process_group(0)` at spawn), never ours.
+            let _ = unsafe { libc::killpg(pid as libc::pid_t, libc::SIGKILL) };
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Some(cli_pid) = child.id() {
+            let _ = Command::new("taskkill")
+                .args(["/PID", &cli_pid.to_string(), "/T", "/F"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .await;
+        }
+        if let Some(pid) = tool_pid {
+            let _ = Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/T", "/F"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .await;
+        }
+        let _ = child.start_kill();
+    }
+    let _ = tokio::time::timeout(EXIT_TIMEOUT, child.wait()).await;
 }
 
 fn id_shaped(line: &str) -> bool {
@@ -309,6 +401,109 @@ impl PanoptestMcp {
             Observed::Foreign => record.state(OffsetDateTime::now_utc()),
         };
         Ok(status_result(state, &record))
+    }
+
+    #[tool(
+        description = "Bounded excerpt from a stored run's stdout, stderr, or an artifact file \
+                       (grep/head/tail selection; default 4096 bytes, hard cap 8192)"
+    )]
+    async fn get_output(
+        &self,
+        Parameters(req): Parameters<GetOutputRequest>,
+    ) -> Result<Json<OutputResponse>, ErrorData> {
+        let registry = load_registry()?;
+        let stream = match req.stream.as_deref() {
+            None | Some("stdout") => StreamKind::Stdout,
+            Some("stderr") => StreamKind::Stderr,
+            Some("artifact") => StreamKind::Artifact,
+            Some(other) => {
+                return Err(invalid(format!(
+                    "unknown stream `{other}` (stdout | stderr | artifact)"
+                )));
+            }
+        };
+        // Re-enforce what clap enforces for the CLI: the selection rules
+        // hold on every surface.
+        if req.head.is_some() && req.tail.is_some() {
+            return Err(invalid("head and tail are mutually exclusive"));
+        }
+        let grep = req
+            .grep
+            .as_deref()
+            .map(regex::Regex::new)
+            .transpose()
+            .map_err(|e| invalid(format!("bad grep regex: {e}")))?;
+        let selection = output::Selection {
+            grep,
+            head: req.head.map(|n| n as usize),
+            tail: req.tail.map(|n| n as usize),
+            // The frozen caps: requested-or-default, never past the hard cap.
+            max_bytes: Some(
+                req.max_bytes
+                    .map(|n| n as usize)
+                    .unwrap_or(MCP_DEFAULT_MAX_BYTES)
+                    .min(MCP_HARD_CAP_BYTES),
+            ),
+        };
+        let root = registry.root.clone();
+        let run_id = req.run_id.clone();
+        let path = req.path.clone();
+        // A multi-hundred-MB mutants log must not stall the reactor.
+        let excerpt = tokio::task::spawn_blocking(move || {
+            let store = Store::open(&root);
+            output::read_excerpt(&store, &run_id, stream, path.as_deref(), &selection)
+        })
+        .await
+        .map_err(|e| ErrorData::internal_error(format!("the output read task failed: {e}"), None))?
+        .map_err(invalid)?;
+        Ok(Json(OutputResponse {
+            text: excerpt.text,
+            truncated: excerpt.truncated,
+            total_bytes: excerpt.total_bytes as u64,
+        }))
+    }
+
+    #[tool(
+        description = "Cancel a run started by this server: kills the runner and the tool's \
+                       whole process group; the run then reads as interrupted"
+    )]
+    async fn cancel_run(
+        &self,
+        Parameters(req): Parameters<CancelRunRequest>,
+    ) -> Result<Json<CancelRunResponse>, ErrorData> {
+        let registry = load_registry()?;
+        let store = Store::open(&registry.root);
+        // Take the child out under the lock (the entry tombstones to Done
+        // right here); the killing happens outside it.
+        let child = {
+            let mut children = self.children.lock().expect("child table poisoned");
+            match children.get_mut(&req.run_id) {
+                Some(entry @ Supervised::Running(_)) => {
+                    match std::mem::replace(entry, Supervised::Done) {
+                        Supervised::Running(child) => child,
+                        Supervised::Done => unreachable!("matched Running above"),
+                    }
+                }
+                Some(Supervised::Done) => {
+                    return Err(invalid(format!("run {} has already ended", req.run_id)));
+                }
+                // The frozen text scopes cancel to "the child's" group: for
+                // a run we never started we hold no child, and a stale
+                // tool.pid risks killing a recycled pid.
+                None => {
+                    return Err(invalid(format!(
+                        "run {} was not started by this MCP server; cancel_run only reaches \
+                         the server's own runs",
+                        req.run_id
+                    )));
+                }
+            }
+        };
+        kill_run(child, &store.tool_pid_path(&req.run_id)).await;
+        Ok(Json(CancelRunResponse {
+            run_id: req.run_id,
+            result: "killed".to_string(),
+        }))
     }
 
     #[tool(description = "List the suites registered in panoptest.toml")]
