@@ -4,15 +4,18 @@
 //! Commands land across M2; anything not yet implemented exits with a usage
 //! error (1), never a fake verdict. `mcp` stays a stub until M3.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use time::OffsetDateTime;
 
-use crate::store::{RunState, Store};
-use crate::verdict::{Verdict, VerdictKind};
-use crate::{config, exit};
+use crate::parsers::{self, ParseOutcome};
+use crate::runner::{self, RawResult, RunSpec};
+use crate::store::{RunRecord, RunState, Store, env_names, now_rfc3339};
+use crate::verdict::{Reason, decide};
+use crate::{config, exit, report, template};
 
 #[derive(Parser)]
 #[command(
@@ -101,9 +104,9 @@ pub fn dispatch(cli: Cli) -> u8 {
     let outcome = match cli.cmd {
         Cmd::Init => cmd_init().map(|()| exit::EXPECTATION_MET),
         Cmd::List => cmd_list().map(|()| exit::EXPECTATION_MET),
-        Cmd::Run(_) => unimplemented("run"),
+        Cmd::Run(args) => cmd_run(args),
         Cmd::Runs => cmd_runs().map(|()| exit::EXPECTATION_MET),
-        Cmd::Show(_) => unimplemented("show"),
+        Cmd::Show(args) => cmd_show(args),
         Cmd::Output(_) => unimplemented("output"),
         Cmd::Mcp => unimplemented("mcp"),
     };
@@ -202,14 +205,14 @@ fn cmd_runs() -> Result<(), String> {
                     RunState::Finished => record
                         .verdict
                         .as_ref()
-                        .map(verdict_label)
+                        .map(report::verdict_label)
                         .unwrap_or_else(|| "interrupted".to_string()),
                     RunState::Running => "running".to_string(),
                     RunState::Interrupted => "interrupted".to_string(),
                 };
                 let duration = record
                     .duration_secs
-                    .map(|s| format!("  {}", format_duration(s)))
+                    .map(|s| format!("  {}", report::format_duration(s)))
                     .unwrap_or_default();
                 println!("{id}  {}  {state}{duration}", record.suite);
             }
@@ -219,22 +222,132 @@ fn cmd_runs() -> Result<(), String> {
     Ok(())
 }
 
-fn verdict_label(verdict: &Verdict) -> String {
-    match verdict.kind {
-        VerdictKind::Met => "MET".to_string(),
-        VerdictKind::Violated => "VIOLATED".to_string(),
-        VerdictKind::InstrumentError => match verdict.reason {
-            Some(reason) => format!("INSTRUMENT ERROR({})", reason.as_str()),
-            None => "INSTRUMENT ERROR".to_string(),
-        },
+fn cmd_run(args: RunArgs) -> Result<u8, String> {
+    let registry = load_registry()?;
+    let suite = registry.suite(&args.suite).map_err(|e| e.to_string())?;
+    let mut given = BTreeMap::new();
+    for pair in &args.params {
+        let Some((key, value)) = pair.split_once('=') else {
+            return Err(format!("--param `{pair}` must be NAME=VALUE"));
+        };
+        if !suite.params.iter().any(|p| p == key) {
+            return Err(format!("suite `{}` declares no param `{key}`", suite.name));
+        }
+        given.insert(key.to_string(), value.to_string());
     }
+    let argv =
+        template::render_argv(&suite.cmd, &suite.params, &given).map_err(|e| e.to_string())?;
+    let cwd = registry.root.join(&suite.cwd);
+    if !cwd.is_dir() {
+        return Err(format!(
+            "suite `{}`: cwd `{}` does not exist under the repo root",
+            suite.name, suite.cwd
+        ));
+    }
+
+    let store = Store::open(&registry.root);
+    let run_id = Store::new_run_id();
+    let run_dir = store.create_run_dir(&run_id).map_err(|e| e.to_string())?;
+    store.prune(registry.retention_runs, &run_id);
+
+    let mut env = suite.env.clone();
+    let prepared = parsers::prepare(suite.parser, &run_dir, &cwd, &argv, &mut env)?;
+
+    // The started record lands before the spawn: a crash mid-run still
+    // leaves an inspectable dir that reads as running/interrupted.
+    let mut record = RunRecord {
+        schema: 1,
+        run_id: run_id.clone(),
+        suite: suite.name.clone(),
+        argv: argv.clone(),
+        cwd: suite.cwd.clone(),
+        env_names: env_names(&env),
+        started: now_rfc3339(),
+        finished: None,
+        duration_secs: None,
+        tool_exit: None,
+        verdict: None,
+    };
+    store.write_record(&record).map_err(|e| e.to_string())?;
+
+    let spec = RunSpec {
+        argv,
+        cwd,
+        env,
+        timeout: suite.timeout,
+    };
+    let (raw, outcome) = match runner::execute(&spec, &run_dir) {
+        // A timed-out run's artifacts may be half-written: the parser never
+        // sees them.
+        Ok(raw) if raw.timed_out => (raw, ParseOutcome::Broken(Reason::Timeout)),
+        Ok(raw) => {
+            let outcome = parsers::parse(&prepared, &run_dir, raw.tool_exit);
+            (raw, outcome)
+        }
+        Err(err) => {
+            let reason = match err {
+                runner::RunnerError::Spawn(_, _) => Reason::SpawnFailed,
+                _ => Reason::ToolError,
+            };
+            eprintln!("panoptest: {err}");
+            let raw = RawResult {
+                tool_exit: None,
+                timed_out: false,
+                duration_secs: 0.0,
+            };
+            (raw, ParseOutcome::Broken(reason))
+        }
+    };
+
+    record.verdict = Some(decide(suite.expect, &outcome, &raw));
+    record.finished = Some(now_rfc3339());
+    record.duration_secs = Some(raw.duration_secs);
+    record.tool_exit = raw.tool_exit;
+    store.write_record(&record).map_err(|e| e.to_string())?;
+
+    if args.json {
+        println!("{}", report::render_json(&record));
+    } else {
+        print!("{}", report::render_compact(&record));
+    }
+    Ok(record.verdict.as_ref().expect("just set").exit_code())
 }
 
-fn format_duration(secs: f64) -> String {
-    if secs >= 60.0 {
-        format!("{}m{:02}s", (secs / 60.0) as u64, (secs % 60.0) as u64)
-    } else {
-        format!("{secs:.1}s")
+fn cmd_show(args: ShowArgs) -> Result<u8, String> {
+    let registry = load_registry()?;
+    let store = Store::open(&registry.root);
+    let record = store.read_record(&args.run_id).map_err(|e| e.to_string())?;
+    match record.state(OffsetDateTime::now_utc()) {
+        RunState::Finished => {
+            if args.json {
+                println!("{}", report::render_json(&record));
+            } else {
+                print!("{}", report::render_compact(&record));
+            }
+            Ok(record
+                .verdict
+                .as_ref()
+                .expect("finished implies a verdict")
+                .exit_code())
+        }
+        RunState::Running => {
+            eprintln!(
+                "panoptest: run {} is still running (started {}); no verdict yet",
+                record.run_id, record.started
+            );
+            Ok(exit::USAGE_ERROR)
+        }
+        RunState::Interrupted => {
+            if args.json {
+                println!("{}", report::render_json(&record));
+            } else {
+                println!(
+                    "run {}: INSTRUMENT ERROR (interrupted) — the run ended without a verdict",
+                    record.run_id
+                );
+            }
+            Ok(exit::INSTRUMENT_ERROR)
+        }
     }
 }
 

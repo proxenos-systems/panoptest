@@ -195,6 +195,155 @@ fn runs_lists_stored_runs_newest_first() {
     assert!(text.contains("MET"), "{text}");
 }
 
+fn write_registry(dir: &std::path::Path, suites: &str) {
+    std::fs::write(
+        dir.join("panoptest.toml"),
+        format!("schema = 1\n\n{suites}"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn run_generic_suite_is_met_with_weak_evidence() {
+    let scratch = Scratch::new("run-generic-met");
+    write_registry(
+        scratch.path(),
+        "[suite.ok]\ncmd = [\"cargo\", \"--version\"]\nparser = \"generic\"\n",
+    );
+    let out = bin()
+        .args(["run", "ok"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    // Honesty test 6: weak evidence is always marked, in text...
+    assert!(
+        text.contains("MET (WEAK evidence: exit code only"),
+        "{text}"
+    );
+    assert!(text.contains("full output: .panoptest/runs/"), "{text}");
+}
+
+#[test]
+fn run_generic_failing_cmd_is_violated() {
+    let scratch = Scratch::new("run-generic-violated");
+    write_registry(
+        scratch.path(),
+        "[suite.bad]\ncmd = [\"cargo\", \"panoptest-no-such-subcommand\"]\nparser = \"generic\"\n",
+    );
+    let out = bin()
+        .args(["run", "bad", "--json"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // ...and in JSON.
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["verdict"]["kind"], "violated");
+    assert_eq!(json["verdict"]["evidence"], "weak");
+}
+
+#[test]
+fn run_spawn_failure_is_instrument_error() {
+    let scratch = Scratch::new("run-spawn-fail");
+    write_registry(
+        scratch.path(),
+        "[suite.ghost]\ncmd = [\"panoptest-this-tool-does-not-exist\"]\nparser = \"generic\"\n",
+    );
+    let out = bin()
+        .args(["run", "ghost", "--json"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(4));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["verdict"]["kind"], "instrument_error");
+    assert_eq!(json["verdict"]["reason"], "spawn_failed");
+}
+
+#[test]
+fn run_timeout_is_instrument_error() {
+    let scratch = Scratch::new("run-timeout");
+    let sleeper = if cfg!(windows) {
+        "[\"ping\", \"-n\", \"60\", \"127.0.0.1\"]"
+    } else {
+        "[\"sleep\", \"60\"]"
+    };
+    write_registry(
+        scratch.path(),
+        &format!("[suite.slow]\ncmd = {sleeper}\nparser = \"generic\"\ntimeout = \"1s\"\n"),
+    );
+    let out = bin()
+        .args(["run", "slow", "--json"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(4));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["verdict"]["reason"], "timeout");
+}
+
+/// `run --json` and a later `show --json` emit the same canonical
+/// serialization, byte for byte — the single-source-of-truth property the
+/// M3 MCP facade will inherit (honesty test 10's CLI half).
+#[test]
+fn run_json_and_show_json_are_byte_identical() {
+    let scratch = Scratch::new("run-show-identical");
+    write_registry(
+        scratch.path(),
+        "[suite.ok]\ncmd = [\"cargo\", \"--version\"]\nparser = \"generic\"\n",
+    );
+    let run = bin()
+        .args(["run", "ok", "--json"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(0));
+    let json: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    let run_id = json["run_id"].as_str().unwrap();
+
+    let show = bin()
+        .args(["show", run_id, "--json"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(show.status.code(), Some(0));
+    assert_eq!(run.stdout, show.stdout);
+}
+
+#[test]
+fn run_with_undeclared_param_exits_1() {
+    let scratch = Scratch::new("run-bad-param");
+    write_registry(
+        scratch.path(),
+        "[suite.ok]\ncmd = [\"cargo\", \"--version\"]\nparser = \"generic\"\n",
+    );
+    let out = bin()
+        .args(["run", "ok", "--param", "nope=1"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+}
+
+#[test]
+fn show_unknown_run_exits_1() {
+    let scratch = Scratch::new("show-unknown");
+    write_registry(scratch.path(), "");
+    let out = bin()
+        .args(["show", "20990101-000000Z-1"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+}
+
 #[test]
 fn list_without_a_registry_exits_1() {
     let scratch = Scratch::outside_repo("list-no-registry");
