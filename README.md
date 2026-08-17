@@ -6,10 +6,11 @@
 > *Quis custodiet ipsos custodes?* Your tests watch your code; panoptest
 > watches the tests.
 
-**Status: pre-alpha.** The core engine (M2) is implemented and self-hosting:
-registry, runner, run store, three parsers, the expectation engine, and the
-full CLI below. The MCP facade (`panoptest mcp`) is M3 and still a stub. The
-design is frozen in [docs/kickoff-v0.md](docs/kickoff-v0.md).
+**Status: v0.1.0, pre-alpha.** The core engine (M2) and the MCP facade (M3)
+are implemented and self-hosting: registry, runner, run store, three
+parsers, the expectation engine, the full CLI below, and `panoptest mcp`
+serving the five MCP tools. The design is frozen in
+[docs/kickoff-v0.md](docs/kickoff-v0.md).
 
 ## Why
 
@@ -40,10 +41,11 @@ panoptest treats a test run as an **instrument reading**, not a text stream.
 - **Bounded output** — a green run prints a handful of lines; full logs and
   artifacts land in a pruned local run store (`.panoptest/runs/`) for
   explicit, bounded retrieval (`panoptest output <run> --grep … --tail …`).
-- **MCP-native** (M3, upcoming) — `panoptest mcp` serves the same core over
-  the Model Context Protocol: `list_suites`, `start_run` (async — long runs
-  never block a turn), `run_status`, `get_output` (hard-capped per call),
-  `cancel_run`.
+- **MCP-native** — `panoptest mcp` serves the same core over the Model
+  Context Protocol: `list_suites`, `start_run` (async — long runs never
+  block a turn), `run_status`, `get_output` (hard-capped per call),
+  `cancel_run`. The verdict object it returns is byte-identical to the
+  CLI's `--json` — one serialization, tested for identity.
 - **Parsers** — cargo-nextest, cargo-mutants, and a generic exit-code parser
   (which honestly marks its verdicts as weak evidence).
 
@@ -55,6 +57,34 @@ panoptest treats a test run as an **instrument reading**, not a text stream.
 | 1 | usage error |
 | 2 | expectation violated |
 | 4 | instrument error — no trustworthy verdict was produced |
+
+## MCP setup (Claude Code)
+
+Install the binary somewhere on `PATH` (until a packaged release exists):
+
+```
+cargo install --path .
+```
+
+Then drop a `.mcp.json` at the consuming repo's root (beside its
+`panoptest.toml`):
+
+```json
+{
+  "mcpServers": {
+    "panoptest": { "command": "panoptest", "args": ["mcp"] }
+  }
+}
+```
+
+Smoke test: start `claude` in that repo, approve the `panoptest` server
+when prompted, and check `/mcp` shows the five tools. Then, from the
+session: `list_suites` should return the registry; `start_run` on a suite
+returns a run id immediately; `run_status` polls it to a verdict whose
+JSON matches `panoptest show <id> --json` exactly; `get_output` retrieves
+a bounded excerpt (never more than 8192 bytes per call). The server
+resolves the registry from its working directory, so the `.mcp.json` must
+live in the repo whose suites it serves.
 
 ## Non-goals (v0)
 

@@ -307,6 +307,79 @@ FROZEN section — these are the choices the kickoff left open, as shipped:
 - **Retention is configurable** via `[retention] runs = N` (default 20,
   zero refused).
 
+## M3 implementation decisions (as-built, 2026-08-16)
+
+Recorded per the change-control note at the top. Two frozen clauses are
+reconciled here (marked **deviation**); everything else fills choices the
+kickoff left open.
+
+- **rmcp is post-1.0**: the SDK is at 3.1.2, not pre-1.0 as sketched. The
+  pin discipline stands — `rmcp = "=3.1.2"`, a bump is a deliberate commit.
+  Its floor forced **MSRV 1.85 → 1.88** (changelog'd). schemars (1.x, the
+  rmcp major) and tokio (mcp module only; no `macros` — the entry stays a
+  sync fn over a hand-built runtime) came with it, plus `libc` on Unix for
+  the group kills. `mcp` exits 0 on a clean client disconnect, 1 on
+  transport/runtime errors.
+- **The id handoff is `run --print-run-id`** (additive flag): the runner
+  keeps minting ids; the CLI prints the id to stderr — stdout stays pure
+  verdict JSON — and only after the STARTED record write, so every id a
+  supervisor sees resolves to a readable meta.json and a usage error never
+  releases one. `start_run` nulls the child's stdout, shape-validates the
+  id line, then hands stderr to a drain task (pipe-full deadlock is
+  structurally impossible). Rejected: server-minted ids (the frozen id
+  format pid-collides under one server pid) and store-dir scans (racy).
+- **`run_status` returns `{state, record?}`** — **deviation** from the
+  sketched `{state, verdict?, counts?, duration?}`: the as-built Verdict
+  already embeds counts and the canonical record embeds all three, so the
+  sketch would have forced a second serialization path and duplicated
+  counts. The structured `record` is the parsed canonical object; the text
+  content carries the EXACT `render_json` bytes (byte-identical to
+  `show --json` minus the trailing newline) — which upgrades honesty test
+  10 to a whole-object byte comparison. A running run gets
+  `{state, started}` and a one-line text: no verdict-less run is ever
+  presented as one.
+- **State truth**: supervised runs are exact via the child table, whose
+  entries tombstone to `Done` and are never removed (removal would drop a
+  dead run back onto the 3600s grace heuristic and report it running —
+  the dishonesty the frozen clause forbids); `Done` + no finish stamp =
+  `interrupted` immediately. Foreign runs read via `RunRecord::state`,
+  the same heuristic `runs`/`show` use, so the CLI and the facade always
+  agree on them.
+- **`cancel_run` reaches only the server's own children** — **deviation
+  by narrowing**: the frozen text's "the child's process group" is
+  honored literally; a foreign or unknown run is refused rather than
+  guessed at through a possibly recycled `tool.pid`. Unix kill ordering
+  is load-bearing: CLI first (it can never observe its tool's death and
+  write a finished record for a cancelled run), then the tool's group.
+  Windows necessarily reverses: `taskkill /T` tree-walks live parent
+  links, so it starts from the still-live CLI, tool-pid backstop second;
+  best-effort as frozen.
+- **The runner owns group semantics on every kill path** (closing the M2
+  note): the tool is spawned `process_group(0)` (Unix), cap kills are
+  `killpg`, and the pid lands best-effort in `<run_dir>/tool.pid` — an
+  additive run-store file; the microseconds between spawn and the write
+  are an accepted cancel blind spot. Leaving the foreground group breaks
+  terminal Ctrl-C, so SIGINT/SIGTERM are forwarded: note-only handlers,
+  the poll loop kills the group and re-raises under the default
+  disposition — the CLI dies signal-fashion without writing a finished
+  record. Windows cap kills upgrade to best-effort `taskkill /T`.
+- **`get_output` clamps, never refuses, oversized asks**:
+  `min(requested | 4096, 8192)`; `max_bytes: 0` is honored (empty text,
+  truthful `total_bytes`). The CLI's clap-enforced selection rules are
+  re-enforced at the MCP boundary; the read runs on the blocking pool.
+  Both surfaces run on one `output::read_excerpt` seam (the traversal
+  guard moved from the CLI into it).
+- **The server never dies for want of a registry**: per-call
+  `load_registry()` from the server's cwd (children inherit it — one
+  root), errors name `panoptest init`, and the server keeps serving — a
+  startup death reads as "failed to connect" in the client. Consequence
+  of per-run pruning: a heavily used server can prune a finished run an
+  agent still meant to query, and `run_status`/`get_output` then return
+  unknown-run — retention working as frozen, named here so nobody
+  re-litigates it.
+- **The `.mcp.json` sketch is shorthand**: the real Claude Code schema
+  nests under `mcpServers` (README shows the working file).
+
 ## Conventions
 
 - Rust, edition 2024, MSRV 1.85 (raise deliberately, changelog it).
