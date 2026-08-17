@@ -1,0 +1,4 @@
+# Junit is on so the self-host suites exercise panoptest's junit-first
+# parsing path (the report lands at target/nextest/<profile>/junit.xml).
+[profile.default.junit]
+path = "junit.xml"

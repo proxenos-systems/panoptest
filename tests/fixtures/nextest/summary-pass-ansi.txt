@@ -1,0 +1,8 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+────────────
+[32;1m Nextest run[0m ID [1m3c68fa69-fb58-4d08-9986-feaf65f560cc[0m with nextest profile: [1mdefault[0m
+[32;1m    Starting[0m [1m2[0m tests across [1m2[0m binaries
+[32;1m        PASS[0m [   0.005s] (1/2) [35;1mboth-colours::kill[0m [34;1mkills_all_mutants[0m
+[32;1m        PASS[0m [   0.005s] (2/2) [35;1mboth-colours::kill[0m [34;1msecond_test_for_plural_summary[0m
+────────────
+[32;1m     Summary[0m [   0.006s] [1m2[0m tests run: [1m2[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m

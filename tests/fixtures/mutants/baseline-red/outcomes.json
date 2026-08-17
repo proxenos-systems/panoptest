@@ -1,0 +1,46 @@
+{
+  "outcomes": [
+    {
+      "scenario": "Baseline",
+      "summary": "Failure",
+      "log_path": "log/baseline.log",
+      "diff_path": null,
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.164645042,
+          "process_status": "Success",
+          "argv": [
+            "/Users/dustin/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=both-colours@0.0.1"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 0.432997709,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/Users/dustin/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=both-colours@0.0.1"
+          ]
+        }
+      ]
+    }
+  ],
+  "total_mutants": 0,
+  "missed": 0,
+  "caught": 0,
+  "timeout": 0,
+  "unviable": 0,
+  "success": 0,
+  "start_time": "2026-08-17T02:35:48.165624Z",
+  "end_time": "2026-08-17T02:35:48.765565Z",
+  "cargo_mutants_version": "27.1.0"
+}

@@ -1,0 +1,277 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! End-to-end honesty tests: the real panoptest binary orchestrating REAL
+//! cargo-nextest and cargo-mutants against a copy of the both-colours
+//! fixture crate.
+//!
+//! Test names carry the load-bearing `e2e_` prefix — the self-host
+//! `self-tests` suite excludes them by nextest filterset (and panoptest's
+//! own zero_selected guard supervises that filter: a rename emptying it
+//! exits 4 loudly instead of green).
+//!
+//! Tool policy: a missing tool is a loud panic with install instructions;
+//! `PANOPTEST_ALLOW_MISSING_TOOLS=1` is a deliberate, PRINTING opt-out for
+//! local machines. CI installs both tools and never sets it.
+
+use std::path::Path;
+use std::process::Command;
+
+mod common;
+use common::Scratch;
+
+fn bin() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_panoptest"))
+}
+
+fn require_tool(name: &str, probe: &[&str]) -> bool {
+    let ok = Command::new(probe[0])
+        .args(&probe[1..])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if ok {
+        return true;
+    }
+    if std::env::var_os("PANOPTEST_ALLOW_MISSING_TOOLS").is_some() {
+        eprintln!("SKIPPED: {name} not installed (PANOPTEST_ALLOW_MISSING_TOOLS=1)");
+        return false;
+    }
+    panic!(
+        "{name} is required for the e2e honesty tests; `cargo install {name}` \
+         or set PANOPTEST_ALLOW_MISSING_TOOLS=1 to skip LOUDLY"
+    );
+}
+
+fn copy_dir(src: &Path, dst: &Path) {
+    std::fs::create_dir_all(dst).unwrap();
+    for entry in std::fs::read_dir(src).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        if name == "target" || name == ".panoptest" {
+            continue;
+        }
+        let to = dst.join(&name);
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &to);
+        } else {
+            std::fs::copy(entry.path(), &to).unwrap();
+        }
+    }
+}
+
+/// A scratch consumer repo: the committed fixture crate copied under
+/// `crate/`, plus a panoptest.toml with the given suites (all `cwd =
+/// "crate"`).
+fn consumer_repo(name: &str, suites: &str) -> Scratch {
+    let scratch = Scratch::new(name);
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/both-colours-crate");
+    copy_dir(&src, &scratch.path().join("crate"));
+    std::fs::write(
+        scratch.path().join("panoptest.toml"),
+        format!("schema = 1\n\n{suites}"),
+    )
+    .unwrap();
+    scratch
+}
+
+fn run_json(scratch: &Scratch, args: &[&str]) -> (Option<i32>, serde_json::Value) {
+    let out = bin()
+        .args(args)
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    let json = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "{args:?}: bad json ({e}); stdout: {} stderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    });
+    (out.status.code(), json)
+}
+
+/// Honesty test 1 e2e: a nextest filter matching nothing is an instrument
+/// error under BOTH expectations — and specifically NEVER exit 2, which is
+/// what a naive returncode!=0 reading produced in the founding incident
+/// (nextest itself exits 4 on zero tests run).
+#[test]
+fn e2e_zero_selected_never_met() {
+    if !require_tool("cargo-nextest", &["cargo", "nextest", "--version"]) {
+        return;
+    }
+    let scratch = consumer_repo(
+        "e2e-zero-selected",
+        r#"[suite.zero-pass]
+cmd = ["cargo", "nextest", "run", "-E", "test(=no_such_test)"]
+parser = "nextest"
+cwd = "crate"
+
+[suite.zero-fail]
+cmd = ["cargo", "nextest", "run", "-E", "test(=no_such_test)"]
+parser = "nextest"
+expect = "fail"
+cwd = "crate"
+"#,
+    );
+    for suite in ["zero-pass", "zero-fail"] {
+        let (code, json) = run_json(&scratch, &["run", suite, "--json"]);
+        assert_ne!(code, Some(0), "{suite} must not read as met");
+        assert_ne!(code, Some(2), "{suite} must not read as violated");
+        assert_eq!(code, Some(4), "{suite}");
+        assert_eq!(json["verdict"]["reason"], "zero_selected", "{suite}");
+        assert_eq!(json["verdict"]["counts"]["tests"]["run"], 0, "{suite}");
+    }
+}
+
+/// Honesty test 2 e2e, plus the discriminate contract's other colour: a
+/// passing suite under expect="fail" is Violated (exit 2); the same suite
+/// forced red via the suite env table is Met (exit 0).
+#[test]
+fn e2e_expect_fail_both_colours() {
+    if !require_tool("cargo-nextest", &["cargo", "nextest", "--version"]) {
+        return;
+    }
+    let scratch = consumer_repo(
+        "e2e-expect-fail",
+        r#"[suite.fail-contract]
+cmd = ["cargo", "nextest", "run"]
+parser = "nextest"
+expect = "fail"
+cwd = "crate"
+
+[suite.fail-contract-red]
+cmd = ["cargo", "nextest", "run"]
+parser = "nextest"
+expect = "fail"
+cwd = "crate"
+env = { PANOPTEST_FIXTURE_BASELINE_RED = "1" }
+"#,
+    );
+    let (code, json) = run_json(&scratch, &["run", "fail-contract", "--json"]);
+    assert_eq!(code, Some(2));
+    assert_eq!(json["verdict"]["kind"], "violated");
+    assert_eq!(json["verdict"]["evidence"], "strong");
+
+    let (code, json) = run_json(&scratch, &["run", "fail-contract-red", "--json"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(json["verdict"]["kind"], "met");
+    // Env-override NAMES (never values) land in the record.
+    assert_eq!(json["env_names"][0], "PANOPTEST_FIXTURE_BASELINE_RED");
+}
+
+/// Honesty test 3 e2e: a red baseline says nothing about mutants — real
+/// cargo-mutants exits 4 and panoptest reports baseline_failed, never a
+/// verdict in either direction.
+#[test]
+fn e2e_mutants_baseline_red() {
+    if !require_tool("cargo-mutants", &["cargo", "mutants", "--version"]) {
+        return;
+    }
+    let scratch = consumer_repo(
+        "e2e-mutants-red",
+        r#"[suite.mutants-red]
+cmd = ["cargo", "mutants"]
+parser = "mutants"
+expect = "all-caught"
+cwd = "crate"
+env = { PANOPTEST_FIXTURE_BASELINE_RED = "1" }
+"#,
+    );
+    let (code, json) = run_json(&scratch, &["run", "mutants-red", "--json"]);
+    assert_ne!(code, Some(0));
+    assert_ne!(code, Some(2));
+    assert_eq!(code, Some(4));
+    assert_eq!(json["verdict"]["reason"], "baseline_failed");
+    assert_eq!(json["tool_exit"], 4);
+}
+
+/// Honesty test 4 e2e: a file filter matching nothing generates zero
+/// mutants; the tool exits 0 and panoptest still refuses to call it a pass.
+/// Also exercises `{file}` templating into `-f`.
+#[test]
+fn e2e_mutants_zero_generated() {
+    if !require_tool("cargo-mutants", &["cargo", "mutants", "--version"]) {
+        return;
+    }
+    let scratch = consumer_repo(
+        "e2e-mutants-zero",
+        r#"[suite.mutants-file]
+cmd = ["cargo", "mutants", "-f", "{file}"]
+params = ["file"]
+parser = "mutants"
+expect = "all-caught"
+cwd = "crate"
+"#,
+    );
+    let (code, json) = run_json(
+        &scratch,
+        &[
+            "run",
+            "mutants-file",
+            "--param",
+            "file=src/nope.rs",
+            "--json",
+        ],
+    );
+    assert_eq!(code, Some(4));
+    assert_eq!(json["verdict"]["reason"], "zero_mutants");
+    assert_eq!(json["tool_exit"], 0, "the tool itself exits 0 here");
+}
+
+/// Honesty test 5, the capstone: the instrument demonstrates BOTH colours
+/// end-to-end. A real sweep over the fixture crate is all-caught (Met,
+/// exit 0); the same sweep with the killing test disarmed via the suite
+/// env table has real survivors (Violated, exit 2, named mutants). If the
+/// runner, env plumbing, artifact redirection, parser, or engine lied
+/// anywhere, one of the two colours disappears.
+#[test]
+fn e2e_both_colours() {
+    if !require_tool("cargo-mutants", &["cargo", "mutants", "--version"]) {
+        return;
+    }
+    let scratch = consumer_repo(
+        "e2e-both-colours",
+        r#"[suite.mutants-sweep]
+cmd = ["cargo", "mutants"]
+parser = "mutants"
+expect = "all-caught"
+cwd = "crate"
+
+[suite.mutants-sweep-weak]
+cmd = ["cargo", "mutants"]
+parser = "mutants"
+expect = "all-caught"
+cwd = "crate"
+env = { PANOPTEST_FIXTURE_WEAKEN = "1" }
+"#,
+    );
+    let (code, json) = run_json(&scratch, &["run", "mutants-sweep", "--json"]);
+    assert_eq!(code, Some(0), "{json}");
+    assert_eq!(json["verdict"]["kind"], "met");
+    let generated = json["verdict"]["counts"]["mutants"]["generated"]
+        .as_u64()
+        .unwrap();
+    assert!(generated >= 1, "a met sweep must have measured something");
+
+    let (code, json) = run_json(&scratch, &["run", "mutants-sweep-weak", "--json"]);
+    assert_eq!(code, Some(2), "{json}");
+    assert_eq!(json["verdict"]["kind"], "violated");
+    let missed = json["verdict"]["counts"]["mutants"]["missed"]
+        .as_u64()
+        .unwrap();
+    assert!(missed >= 1);
+    assert!(
+        json["verdict"]["violations"][0]
+            .as_str()
+            .unwrap()
+            .contains("src/lib.rs"),
+        "violations carry the named mutants"
+    );
+    // The artifact redirect landed the tool's evidence in the run store.
+    let run_id = json["run_id"].as_str().unwrap();
+    let missed_txt = scratch
+        .path()
+        .join(".panoptest/runs")
+        .join(run_id)
+        .join("artifacts/mutants.out/missed.txt");
+    assert!(missed_txt.is_file(), "{}", missed_txt.display());
+}

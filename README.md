@@ -2,9 +2,14 @@
 
 > πανόπτης, "all-seeing" — evidence-grade test orchestration for agent-driven
 > development.
+>
+> *Quis custodiet ipsos custodes?* Your tests watch your code; panoptest
+> watches the tests.
 
-**Status: pre-alpha.** v0 is under construction; the design is frozen in
-[docs/kickoff-v0.md](docs/kickoff-v0.md). Nothing below is usable yet.
+**Status: pre-alpha.** The core engine (M2) is implemented and self-hosting:
+registry, runner, run store, three parsers, the expectation engine, and the
+full CLI below. The MCP facade (`panoptest mcp`) is M3 and still a stub. The
+design is frozen in [docs/kickoff-v0.md](docs/kickoff-v0.md).
 
 ## Why
 
@@ -21,7 +26,7 @@ output. Two failure modes follow:
 
 panoptest treats a test run as an **instrument reading**, not a text stream.
 
-## What it does (v0 design)
+## What it does
 
 - **Registered suites** — a `panoptest.toml` in your repo names each suite: an
   argv array (no shell, ever), a parser, and an expectation.
@@ -35,9 +40,10 @@ panoptest treats a test run as an **instrument reading**, not a text stream.
 - **Bounded output** — a green run prints a handful of lines; full logs and
   artifacts land in a pruned local run store (`.panoptest/runs/`) for
   explicit, bounded retrieval (`panoptest output <run> --grep … --tail …`).
-- **MCP-native** — `panoptest mcp` serves the same core over the Model Context
-  Protocol: `list_suites`, `start_run` (async — long runs never block a
-  turn), `run_status`, `get_output` (hard-capped per call), `cancel_run`.
+- **MCP-native** (M3, upcoming) — `panoptest mcp` serves the same core over
+  the Model Context Protocol: `list_suites`, `start_run` (async — long runs
+  never block a turn), `run_status`, `get_output` (hard-capped per call),
+  `cancel_run`.
 - **Parsers** — cargo-nextest, cargo-mutants, and a generic exit-code parser
   (which honestly marks its verdicts as weak evidence).
 

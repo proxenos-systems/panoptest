@@ -1,0 +1,418 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Integration tests over the real binary and the on-disk core. Everything
+//! here runs without external tools; tests that spawn cargo-nextest or
+//! cargo-mutants live in `tests/e2e.rs` under the load-bearing `e2e_` name
+//! prefix.
+
+use std::process::Command;
+
+use panoptest::store::{RunRecord, Store};
+use panoptest::verdict::{Counts, Evidence, Verdict, VerdictKind};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+
+mod common;
+use common::Scratch;
+
+fn bin() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_panoptest"))
+}
+
+/// clap's default usage-error exit is 2, which the frozen contract reserves
+/// for a violated expectation. A regression from `try_parse` back to
+/// `parse()` would flip this to 2 — the exact misread (usage error posing as
+/// a verdict) panoptest exists to prevent.
+#[test]
+fn cli_bad_flag_exits_1_never_2() {
+    let out = bin().arg("--no-such-flag").output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+}
+
+#[test]
+fn cli_unknown_subcommand_exits_1() {
+    let out = bin().arg("frobnicate").output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+}
+
+#[test]
+fn cli_no_args_exits_1_and_prints_usage() {
+    let out = bin().output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(text.contains("Usage:"), "expected usage text, got: {text}");
+}
+
+#[test]
+fn cli_help_exits_0() {
+    for flag in ["--help", "-h"] {
+        let out = bin().arg(flag).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{flag}");
+    }
+}
+
+#[test]
+fn cli_version_exits_0_and_names_the_crate() {
+    let out = bin().arg("--version").output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.starts_with("panoptest "), "got: {text}");
+}
+
+#[test]
+fn init_scaffolds_then_refuses_overwrite() {
+    let scratch = Scratch::new("init-scaffolds");
+    let out = bin()
+        .arg("init")
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(scratch.path().join("panoptest.toml").is_file());
+    let gitignore = std::fs::read_to_string(scratch.path().join(".gitignore")).unwrap();
+    assert!(
+        gitignore.lines().any(|l| l == "/.panoptest/"),
+        "{gitignore}"
+    );
+
+    let again = bin()
+        .arg("init")
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(again.status.code(), Some(1));
+    // The gitignore line is appended at most once.
+    let gitignore = std::fs::read_to_string(scratch.path().join(".gitignore")).unwrap();
+    assert_eq!(
+        gitignore.lines().filter(|l| *l == "/.panoptest/").count(),
+        1
+    );
+}
+
+#[test]
+fn list_prints_registered_suites() {
+    let scratch = Scratch::new("list-suites");
+    std::fs::write(
+        scratch.path().join("panoptest.toml"),
+        "schema = 1\n\n[suite.demo]\ncmd = [\"cargo\", \"--version\"]\nparser = \"generic\"\ndescription = \"a demo suite\"\n",
+    )
+    .unwrap();
+    let out = bin()
+        .arg("list")
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("demo"), "{text}");
+    assert!(text.contains("generic/pass"), "{text}");
+    assert!(text.contains("a demo suite"), "{text}");
+}
+
+fn seed_run(store: &Store, id: &str, finished: bool, started: OffsetDateTime) {
+    store.create_run_dir(id).unwrap();
+    store
+        .write_record(&RunRecord {
+            schema: 1,
+            run_id: id.to_string(),
+            suite: "seeded".to_string(),
+            argv: vec!["true".to_string()],
+            cwd: ".".to_string(),
+            env_names: Vec::new(),
+            started: started.format(&Rfc3339).unwrap(),
+            finished: finished.then(panoptest::store::now_rfc3339),
+            duration_secs: finished.then_some(0.1),
+            tool_exit: finished.then_some(0),
+            verdict: finished.then(|| Verdict {
+                kind: VerdictKind::Met,
+                reason: None,
+                evidence: Evidence::Strong,
+                counts: Counts::default(),
+                violations: Vec::new(),
+            }),
+        })
+        .unwrap();
+}
+
+/// Honesty test 8: prune never deletes the run being written, nor a possibly
+/// live (fresh, unfinished) run — while each clause of the frozen retention
+/// rule still fires.
+#[test]
+fn store_prune_never_deletes_live_runs() {
+    let scratch = Scratch::new("store-prune");
+    let store = Store::open(scratch.path());
+    let now = OffsetDateTime::now_utc();
+    let id = |hour: u32| format!("20260101-{hour:02}0000Z-1");
+
+    // Oldest first: hour 00 = a stale unfinished run (dead, prunable);
+    // hour 01 = a fresh unfinished run (possibly live, protected);
+    // hours 02..=09 = finished runs.
+    seed_run(&store, &id(0), false, now - time::Duration::hours(2));
+    seed_run(&store, &id(1), false, now);
+    for hour in 2..=9 {
+        seed_run(&store, &id(hour), true, now - time::Duration::hours(1));
+    }
+    // The run being started right now: dir exists, meta not yet written.
+    let new_id = Store::new_run_id();
+    store.create_run_dir(&new_id).unwrap();
+
+    store.prune(5, &new_id);
+
+    let exists = |run: &str| store.run_dir(run).is_dir();
+    // Kept: the new run and the newest four finished (the retention set)...
+    assert!(exists(&new_id));
+    for hour in 6..=9 {
+        assert!(exists(&id(hour)), "hour {hour} should survive retention");
+    }
+    // ...and the fresh unfinished run, protected by the live-grace window.
+    assert!(exists(&id(1)), "fresh unfinished run must never be pruned");
+    // Pruned: finished runs beyond retention (no grace for finished runs)...
+    for hour in 2..=5 {
+        assert!(!exists(&id(hour)), "hour {hour} should be pruned");
+    }
+    // ...and the stale unfinished run (interrupted, past the grace window).
+    assert!(!exists(&id(0)), "stale unfinished run should be pruned");
+}
+
+#[test]
+fn runs_lists_stored_runs_newest_first() {
+    let scratch = Scratch::new("runs-listing");
+    std::fs::write(scratch.path().join("panoptest.toml"), "schema = 1\n").unwrap();
+    let store = Store::open(scratch.path());
+    let now = OffsetDateTime::now_utc();
+    seed_run(&store, "20260101-010000Z-1", true, now);
+    seed_run(&store, "20260101-020000Z-1", false, now);
+
+    let out = bin()
+        .arg("runs")
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&out.stdout);
+    let first = text.lines().next().unwrap();
+    assert!(first.starts_with("20260101-020000Z-1"), "{text}");
+    assert!(first.contains("running"), "{text}");
+    assert!(text.contains("MET"), "{text}");
+}
+
+fn write_registry(dir: &std::path::Path, suites: &str) {
+    std::fs::write(
+        dir.join("panoptest.toml"),
+        format!("schema = 1\n\n{suites}"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn run_generic_suite_is_met_with_weak_evidence() {
+    let scratch = Scratch::new("run-generic-met");
+    write_registry(
+        scratch.path(),
+        "[suite.ok]\ncmd = [\"cargo\", \"--version\"]\nparser = \"generic\"\n",
+    );
+    let out = bin()
+        .args(["run", "ok"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    // Honesty test 6: weak evidence is always marked, in text...
+    assert!(
+        text.contains("MET (WEAK evidence: exit code only"),
+        "{text}"
+    );
+    assert!(text.contains("full output: .panoptest/runs/"), "{text}");
+}
+
+#[test]
+fn run_generic_failing_cmd_is_violated() {
+    let scratch = Scratch::new("run-generic-violated");
+    write_registry(
+        scratch.path(),
+        "[suite.bad]\ncmd = [\"cargo\", \"panoptest-no-such-subcommand\"]\nparser = \"generic\"\n",
+    );
+    let out = bin()
+        .args(["run", "bad", "--json"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // ...and in JSON.
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["verdict"]["kind"], "violated");
+    assert_eq!(json["verdict"]["evidence"], "weak");
+}
+
+#[test]
+fn run_spawn_failure_is_instrument_error() {
+    let scratch = Scratch::new("run-spawn-fail");
+    write_registry(
+        scratch.path(),
+        "[suite.ghost]\ncmd = [\"panoptest-this-tool-does-not-exist\"]\nparser = \"generic\"\n",
+    );
+    let out = bin()
+        .args(["run", "ghost", "--json"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(4));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["verdict"]["kind"], "instrument_error");
+    assert_eq!(json["verdict"]["reason"], "spawn_failed");
+}
+
+#[test]
+fn run_timeout_is_instrument_error() {
+    let scratch = Scratch::new("run-timeout");
+    let sleeper = if cfg!(windows) {
+        "[\"ping\", \"-n\", \"60\", \"127.0.0.1\"]"
+    } else {
+        "[\"sleep\", \"60\"]"
+    };
+    write_registry(
+        scratch.path(),
+        &format!("[suite.slow]\ncmd = {sleeper}\nparser = \"generic\"\ntimeout = \"1s\"\n"),
+    );
+    let out = bin()
+        .args(["run", "slow", "--json"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(4));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["verdict"]["reason"], "timeout");
+}
+
+/// `run --json` and a later `show --json` emit the same canonical
+/// serialization, byte for byte — the single-source-of-truth property the
+/// M3 MCP facade will inherit (honesty test 10's CLI half).
+#[test]
+fn run_json_and_show_json_are_byte_identical() {
+    let scratch = Scratch::new("run-show-identical");
+    write_registry(
+        scratch.path(),
+        "[suite.ok]\ncmd = [\"cargo\", \"--version\"]\nparser = \"generic\"\n",
+    );
+    let run = bin()
+        .args(["run", "ok", "--json"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(0));
+    let json: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    let run_id = json["run_id"].as_str().unwrap();
+
+    let show = bin()
+        .args(["show", run_id, "--json"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(show.status.code(), Some(0));
+    assert_eq!(run.stdout, show.stdout);
+}
+
+#[test]
+fn output_bounded_retrieval_and_traversal_guard() {
+    let scratch = Scratch::new("output-retrieval");
+    write_registry(
+        scratch.path(),
+        "[suite.ok]\ncmd = [\"cargo\", \"--version\"]\nparser = \"generic\"\n",
+    );
+    let run = bin()
+        .args(["run", "ok", "--json"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(0));
+    let json: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    let id = json["run_id"].as_str().unwrap();
+
+    // grep selects the version line from the stored stdout stream.
+    let out = bin()
+        .args(["output", id, "--grep", "^cargo"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&out.stdout).starts_with("cargo "));
+
+    // The byte cap holds and the truncation marker names the true total.
+    let out = bin()
+        .args(["output", id, "--max-bytes", "4"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stdout.len() <= 4, "{}", out.stdout.len());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("[truncated: showing"));
+
+    // Traversal out of artifacts/ is refused (absolute, .., rooted).
+    for bad in ["../meta.json", "/etc/hosts", "a/../../meta.json"] {
+        let out = bin()
+            .args(["output", id, "--stream", "artifact", "--path", bad])
+            .current_dir(scratch.path())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{bad}");
+    }
+    // --stream artifact needs --path; --path needs --stream artifact;
+    // --head and --tail conflict.
+    for args in [
+        vec!["output", id, "--stream", "artifact"],
+        vec!["output", id, "--path", "x"],
+        vec!["output", id, "--head", "1", "--tail", "1"],
+    ] {
+        let out = bin()
+            .args(&args)
+            .current_dir(scratch.path())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+    }
+}
+
+#[test]
+fn run_with_undeclared_param_exits_1() {
+    let scratch = Scratch::new("run-bad-param");
+    write_registry(
+        scratch.path(),
+        "[suite.ok]\ncmd = [\"cargo\", \"--version\"]\nparser = \"generic\"\n",
+    );
+    let out = bin()
+        .args(["run", "ok", "--param", "nope=1"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+}
+
+#[test]
+fn show_unknown_run_exits_1() {
+    let scratch = Scratch::new("show-unknown");
+    write_registry(scratch.path(), "");
+    let out = bin()
+        .args(["show", "20990101-000000Z-1"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+}
+
+#[test]
+fn list_without_a_registry_exits_1() {
+    let scratch = Scratch::outside_repo("list-no-registry");
+    let out = bin()
+        .arg("list")
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(text.contains("panoptest init"), "{text}");
+}

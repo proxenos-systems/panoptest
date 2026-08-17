@@ -261,6 +261,52 @@ show as survivors under nextest) live in the consumer's own docs, not here.
 - Zero mutants found is **not** a distinct tool exit — panoptest must detect
   it from the counts and raise InstrumentError(`zero_mutants`) itself.
 
+## M2 implementation decisions (as-built, 2026-08-16)
+
+Recorded per the change-control note at the top; nothing here alters a
+FROZEN section — these are the choices the kickoff left open, as shipped:
+
+- **Exit-constant names** are documentation-exact (`EXPECTATION_MET`,
+  `USAGE_ERROR`, `EXPECTATION_VIOLATED`, `INSTRUMENT_ERROR`; values frozen,
+  unchanged). A Greek surface vocabulary (telos/hamartia/parabasis/aporia)
+  was considered and declined, user-decided: obviousness to agents is the
+  product; the words survive as rustdoc flavor. clap parse errors map
+  help/version → 0, everything else → 1 (clap's own exit 2 never escapes;
+  pinned by binary-level tests).
+- **junit reader = roxmltree** (read-only DOM for KB-sized files, licence
+  twin, MSRV far under ours). Junit-first is guarded by a pre-spawn
+  `(mtime, len)` snapshot: an UNCHANGED signature means this run never
+  wrote the file — fall back to the summary line. Capture-pinned nextest
+  facts: Summary is on stderr, the failed clause is omitted when zero,
+  zero-selected still writes both a Summary line and a `tests="0"` junit,
+  and output can arrive ANSI-colored (the parser strips escapes).
+- **mutants counts come from the four `*.txt` files**, not `outcomes.json`
+  (deviation from the sketch above, capture-pinned: the zero-mutants run
+  does not write `outcomes.json` at all). Meaningless-count exits
+  (4 / 5 / 6 / 1 / 70) are decided from the exit code before artifacts are
+  touched.
+- **Count/exit disagreement is an instrument error**: 0-failed with a
+  non-zero exit, mutants exit 2 with `missed == 0` (and friends) resolve to
+  `tool_error`, never by trusting one side.
+- **`parser = "mutants"` serves only `expect = "all-caught"`** in schema 1
+  (refused at load, both directions); declared-but-unused params are
+  refused too.
+- **CLI `output` is unbounded by default** (`--max-bytes` opts in; the MCP
+  facade will impose the 4096/8192 caps); the truncation marker prints to
+  stderr so stdout stays clean excerpt data. Artifact retrieval refuses
+  absolute paths and any non-plain component.
+- **`show` semantics**: a finished run re-exits with its verdict's code; a
+  still-running run is a usage error ("no verdict yet"); an interrupted run
+  exits 4.
+- **Timeout kill is direct-child-only in M2** (documented in the runner;
+  process-group / `taskkill /T` semantics arrive with M3 `cancel_run`).
+- **Self-host e2e split is a nextest filterset** (`e2e_` name prefix), not
+  an env skip; the only tool-missing escape is the loud, printing
+  `PANOPTEST_ALLOW_MISSING_TOOLS=1`. CI pins cargo-nextest 0.9.137 +
+  cargo-mutants 27.1.0 (= the fixture capture versions).
+- **Retention is configurable** via `[retention] runs = N` (default 20,
+  zero refused).
+
 ## Conventions
 
 - Rust, edition 2024, MSRV 1.85 (raise deliberately, changelog it).

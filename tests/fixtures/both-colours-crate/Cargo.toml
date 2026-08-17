@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# The both-colours fixture crate: honesty test 5 runs real cargo-mutants
+# against it, both green (all mutants caught) and red (assertions disarmed
+# via PANOPTEST_FIXTURE_WEAKEN, so mutants survive). The empty [workspace]
+# table keeps it standalone — it is never a member of any parent workspace.
+
+[package]
+name = "both-colours"
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[workspace]

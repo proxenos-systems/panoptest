@@ -1,0 +1,29 @@
+schema = 1
+
+# panoptest self-hosting: the built binary orchestrates this repo's own
+# suites (CI runs `cargo run -- run self-tests` on every OS). The e2e split
+# is a nextest filterset, not an env skip — nothing is silently skipped,
+# and panoptest's own zero_selected guard supervises the filters: a rename
+# that empties one exits 4 loudly instead of green.
+
+[suite.self-tests]
+cmd = ["cargo", "nextest", "run", "--locked", "-E", "not test(/^e2e_/)"]
+parser = "nextest"
+expect = "pass"
+timeout = "15m"
+description = "panoptest's own unit + integration tests (e2e excluded; see self-e2e)"
+
+[suite.self-e2e]
+cmd = ["cargo", "nextest", "run", "--locked", "-E", "test(/^e2e_/)"]
+parser = "nextest"
+expect = "pass"
+timeout = "30m"
+description = "the e2e honesty battery; needs cargo-nextest and cargo-mutants installed"
+
+[suite.self-mutants]
+cmd = ["cargo", "mutants", "--file", "{file}", "--test-tool=nextest"]
+params = ["file"]
+parser = "mutants"
+expect = "all-caught"
+timeout = "45m"
+description = "scoped mutation sweep of panoptest itself (local use)"

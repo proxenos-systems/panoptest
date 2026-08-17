@@ -1,0 +1,29 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+────────────
+ Nextest run ID 26f17e6f-bda6-4fb5-a8f4-5d65d0f055b6 with nextest profile: default
+    Starting 2 tests across 2 binaries
+        PASS [   0.005s] (1/2) both-colours::kill second_test_for_plural_summary
+        FAIL [   0.005s] (2/2) both-colours::kill kills_all_mutants
+  stdout ───
+
+    running 1 test
+    test kills_all_mutants ... FAILED
+
+    failures:
+
+    failures:
+        kills_all_mutants
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+  stderr ───
+
+    thread 'kills_all_mutants' (38765889) panicked at tests/kill.rs:17:9:
+    forced red baseline (PANOPTEST_FIXTURE_BASELINE_RED)
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+  Cancelling due to test failure: 
+────────────
+     Summary [   0.011s] 2 tests run: 1 passed, 1 failed, 0 skipped
+        FAIL [   0.005s] (2/2) both-colours::kill kills_all_mutants
+error: test run failed

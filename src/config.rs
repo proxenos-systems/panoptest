@@ -1,0 +1,451 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! The suite registry: `panoptest.toml` (schema 1), loaded and validated.
+//!
+//! Validation is deliberately strict — unknown fields, undeclared or unused
+//! params, and expectation/parser combinations without defined semantics are
+//! refused at load, never defaulted around: a config typo that silently
+//! changes what a suite measures is an instrument lie waiting to happen.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::Deserialize;
+use thiserror::Error;
+
+use crate::template;
+
+pub const DEFAULT_RETENTION_RUNS: u32 = 20;
+
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    #[error(
+        "no panoptest.toml found in `{0}` or any parent directory; run `panoptest init` at the repo root"
+    )]
+    NotFound(PathBuf),
+    #[error("failed to read `{0}`: {1}")]
+    Io(PathBuf, std::io::Error),
+    #[error("panoptest.toml: {0}")]
+    Parse(String),
+    #[error("panoptest.toml: unsupported schema {0} (this panoptest understands schema 1)")]
+    Schema(i64),
+    #[error("suite `{suite}`: {msg}")]
+    Suite { suite: String, msg: String },
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ParserKind {
+    Mutants,
+    Nextest,
+    Generic,
+}
+
+impl ParserKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ParserKind::Mutants => "mutants",
+            ParserKind::Nextest => "nextest",
+            ParserKind::Generic => "generic",
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Expect {
+    Pass,
+    Fail,
+    AllCaught,
+}
+
+impl Expect {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Expect::Pass => "pass",
+            Expect::Fail => "fail",
+            Expect::AllCaught => "all-caught",
+        }
+    }
+}
+
+/// A validated suite, ready to template and run.
+#[derive(Clone, Debug)]
+pub struct Suite {
+    pub name: String,
+    pub cmd: Vec<String>,
+    pub params: Vec<String>,
+    pub parser: ParserKind,
+    pub expect: Expect,
+    pub timeout: Option<Duration>,
+    pub env: BTreeMap<String, String>,
+    /// Repo-root-relative working directory (default `.`).
+    pub cwd: String,
+    pub description: Option<String>,
+}
+
+/// The validated registry for one consuming repo.
+#[derive(Debug)]
+pub struct Registry {
+    /// The directory containing `panoptest.toml`.
+    pub root: PathBuf,
+    pub retention_runs: u32,
+    pub suites: BTreeMap<String, Suite>,
+}
+
+impl Registry {
+    pub fn suite(&self, name: &str) -> Result<&Suite, ConfigError> {
+        self.suites.get(name).ok_or_else(|| ConfigError::Suite {
+            suite: name.to_string(),
+            msg: "not registered in panoptest.toml (see `panoptest list`)".to_string(),
+        })
+    }
+}
+
+// ---- raw (serde) layer -----------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRegistry {
+    schema: i64,
+    #[serde(default)]
+    retention: RawRetention,
+    #[serde(default)]
+    suite: BTreeMap<String, RawSuite>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawRetention {
+    runs: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSuite {
+    cmd: Vec<String>,
+    #[serde(default)]
+    params: Vec<String>,
+    parser: String,
+    expect: Option<String>,
+    timeout: Option<String>,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+    cwd: Option<String>,
+    description: Option<String>,
+}
+
+// ---- loading ---------------------------------------------------------------
+
+/// Walk upward from `start` to the nearest directory holding `panoptest.toml`.
+pub fn discover_root(start: &Path) -> Result<PathBuf, ConfigError> {
+    let mut dir = start;
+    loop {
+        if dir.join("panoptest.toml").is_file() {
+            return Ok(dir.to_path_buf());
+        }
+        match dir.parent() {
+            Some(parent) => dir = parent,
+            None => return Err(ConfigError::NotFound(start.to_path_buf())),
+        }
+    }
+}
+
+/// Load and validate `<root>/panoptest.toml`.
+pub fn load(root: &Path) -> Result<Registry, ConfigError> {
+    let path = root.join("panoptest.toml");
+    let text = std::fs::read_to_string(&path).map_err(|e| ConfigError::Io(path.clone(), e))?;
+    let (retention_runs, suites) = parse_registry(&text)?;
+    Ok(Registry {
+        root: root.to_path_buf(),
+        retention_runs,
+        suites,
+    })
+}
+
+/// Parse and validate registry text (the pure core of [`load`]).
+pub fn parse_registry(text: &str) -> Result<(u32, BTreeMap<String, Suite>), ConfigError> {
+    let raw: RawRegistry = toml::from_str(text).map_err(|e| ConfigError::Parse(e.to_string()))?;
+    if raw.schema != 1 {
+        return Err(ConfigError::Schema(raw.schema));
+    }
+    let retention_runs = match raw.retention.runs {
+        Some(0) => {
+            return Err(ConfigError::Parse(
+                "retention.runs must be at least 1".to_string(),
+            ));
+        }
+        Some(n) => n,
+        None => DEFAULT_RETENTION_RUNS,
+    };
+    let mut suites = BTreeMap::new();
+    for (name, raw_suite) in raw.suite {
+        let suite = validate_suite(&name, raw_suite)?;
+        suites.insert(name, suite);
+    }
+    Ok((retention_runs, suites))
+}
+
+fn suite_err(suite: &str, msg: impl Into<String>) -> ConfigError {
+    ConfigError::Suite {
+        suite: suite.to_string(),
+        msg: msg.into(),
+    }
+}
+
+fn validate_suite(name: &str, raw: RawSuite) -> Result<Suite, ConfigError> {
+    if raw.cmd.is_empty() || raw.cmd[0].is_empty() {
+        return Err(suite_err(name, "cmd must name a program to run"));
+    }
+    let parser = match raw.parser.as_str() {
+        "mutants" => ParserKind::Mutants,
+        "nextest" => ParserKind::Nextest,
+        "generic" => ParserKind::Generic,
+        other => {
+            return Err(suite_err(
+                name,
+                format!("unknown parser `{other}` (mutants | nextest | generic)"),
+            ));
+        }
+    };
+    let expect = match raw.expect.as_deref() {
+        None | Some("pass") => Expect::Pass,
+        Some("fail") => Expect::Fail,
+        Some("all-caught") => Expect::AllCaught,
+        Some(other) => {
+            return Err(suite_err(
+                name,
+                format!("unknown expect `{other}` (pass | fail | all-caught)"),
+            ));
+        }
+    };
+    // Expectation/parser combinations without defined verdict semantics are
+    // refused here, before anything runs (docs/kickoff-v0.md, "FROZEN —
+    // verdicts and exit codes").
+    if expect == Expect::Fail && parser == ParserKind::Generic {
+        return Err(suite_err(
+            name,
+            "expect = \"fail\" needs proof of test selection, which the generic \
+             parser cannot provide; use the nextest parser",
+        ));
+    }
+    if expect == Expect::AllCaught && parser != ParserKind::Mutants {
+        return Err(suite_err(
+            name,
+            "expect = \"all-caught\" is only defined for parser = \"mutants\"",
+        ));
+    }
+    if parser == ParserKind::Mutants && expect != Expect::AllCaught {
+        return Err(suite_err(
+            name,
+            "the mutants parser serves only expect = \"all-caught\" in schema 1",
+        ));
+    }
+    let timeout = raw
+        .timeout
+        .as_deref()
+        .map(parse_timeout)
+        .transpose()
+        .map_err(|msg| suite_err(name, msg))?;
+    let cwd = raw.cwd.unwrap_or_else(|| ".".to_string());
+    // Refuse by component kind, not `is_absolute()`: on Windows a rooted
+    // path like `/tmp` is NOT absolute (only drive-relative), yet still
+    // escapes the repo root — as would a drive prefix or a `..`.
+    let escapes = Path::new(&cwd).components().any(|c| {
+        matches!(
+            c,
+            std::path::Component::Prefix(_)
+                | std::path::Component::RootDir
+                | std::path::Component::ParentDir
+        )
+    });
+    if escapes {
+        return Err(suite_err(
+            name,
+            "cwd must be repo-root-relative (no absolute or rooted paths, drive prefixes, or ..)",
+        ));
+    }
+    // Param declarations and uses must match exactly, both directions.
+    let mut declared: Vec<String> = Vec::new();
+    for p in &raw.params {
+        if p.is_empty() {
+            return Err(suite_err(name, "params entries must be non-empty"));
+        }
+        if declared.contains(p) {
+            return Err(suite_err(name, format!("param `{p}` declared twice")));
+        }
+        declared.push(p.clone());
+    }
+    let mut used: Vec<String> = Vec::new();
+    for element in &raw.cmd {
+        let names = template::placeholders(element).map_err(|e| suite_err(name, e.to_string()))?;
+        used.extend(names);
+    }
+    for u in &used {
+        if !declared.contains(u) {
+            return Err(suite_err(
+                name,
+                format!("param `{u}` is used in cmd but not declared in `params`"),
+            ));
+        }
+    }
+    for d in &declared {
+        if !used.contains(d) {
+            return Err(suite_err(
+                name,
+                format!("param `{d}` is declared but never used in cmd"),
+            ));
+        }
+    }
+    Ok(Suite {
+        name: name.to_string(),
+        cmd: raw.cmd,
+        params: declared,
+        parser,
+        expect,
+        timeout,
+        env: raw.env,
+        cwd,
+        description: raw.description,
+    })
+}
+
+/// Parse a wall-clock cap: `<positive integer><s|m|h>`, e.g. `"45m"`. Bare
+/// numbers are refused rather than guessed at.
+pub fn parse_timeout(s: &str) -> Result<Duration, String> {
+    let (digits, suffix) = s.split_at(s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len()));
+    let unit = match suffix {
+        "s" => 1u64,
+        "m" => 60,
+        "h" => 3600,
+        "" => return Err(format!("timeout `{s}` needs a unit suffix (s | m | h)")),
+        _ => return Err(format!("timeout `{s}` has an unknown unit (s | m | h)")),
+    };
+    let n: u64 = digits
+        .parse()
+        .map_err(|_| format!("timeout `{s}` must start with a positive integer"))?;
+    if n == 0 {
+        return Err(format!("timeout `{s}` must be positive"));
+    }
+    n.checked_mul(unit)
+        .map(Duration::from_secs)
+        .ok_or_else(|| format!("timeout `{s}` overflows"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn one_suite(body: &str) -> Result<Suite, ConfigError> {
+        let text = format!("schema = 1\n\n[suite.t]\n{body}\n");
+        parse_registry(&text).map(|(_, mut suites)| suites.remove("t").unwrap())
+    }
+
+    #[test]
+    fn minimal_suite_defaults() {
+        let s = one_suite("cmd = [\"cargo\", \"test\"]\nparser = \"generic\"").unwrap();
+        assert_eq!(s.expect, Expect::Pass);
+        assert_eq!(s.cwd, ".");
+        assert_eq!(s.timeout, None);
+        assert!(s.env.is_empty());
+    }
+
+    #[test]
+    fn schema_other_than_1_is_refused() {
+        let err = parse_registry("schema = 2\n").unwrap_err();
+        assert!(matches!(err, ConfigError::Schema(2)));
+    }
+
+    #[test]
+    fn unknown_fields_are_refused_not_defaulted() {
+        // A typo like `exect` silently falling back to the default would
+        // change what the suite measures — refuse instead.
+        let err = one_suite("cmd = [\"x\"]\nparser = \"generic\"\nexect = \"fail\"").unwrap_err();
+        assert!(matches!(err, ConfigError::Parse(_)), "{err}");
+    }
+
+    // Honesty test 6 (config half): the discriminate contract needs proof of
+    // selection, which a generic parser cannot give.
+    #[test]
+    fn expect_fail_on_generic_is_refused_at_load() {
+        let err = one_suite("cmd = [\"x\"]\nparser = \"generic\"\nexpect = \"fail\"").unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("cannot provide"), "{msg}");
+    }
+
+    #[test]
+    fn all_caught_requires_the_mutants_parser_and_vice_versa() {
+        assert!(one_suite("cmd = [\"x\"]\nparser = \"nextest\"\nexpect = \"all-caught\"").is_err());
+        assert!(one_suite("cmd = [\"x\"]\nparser = \"mutants\"\nexpect = \"pass\"").is_err());
+        assert!(one_suite("cmd = [\"x\"]\nparser = \"mutants\"\nexpect = \"all-caught\"").is_ok());
+    }
+
+    #[test]
+    fn params_must_match_uses_both_directions() {
+        // Used but undeclared: refused.
+        assert!(one_suite("cmd = [\"x\", \"{p}\"]\nparser = \"generic\"").is_err());
+        // Declared but unused: refused.
+        assert!(one_suite("cmd = [\"x\"]\nparams = [\"p\"]\nparser = \"generic\"").is_err());
+        // Matching: fine.
+        assert!(
+            one_suite("cmd = [\"x\", \"{p}\"]\nparams = [\"p\"]\nparser = \"generic\"").is_ok()
+        );
+    }
+
+    #[test]
+    fn escaping_cwd_is_refused() {
+        // `/tmp` is rooted-but-not-absolute on Windows and absolute on
+        // Unix; both must refuse (the Windows CI matrix caught exactly
+        // this gap in an `is_absolute()`-based check).
+        for bad in ["/tmp", "..", "../sibling", "a/../.."] {
+            let err = one_suite(&format!(
+                "cmd = [\"x\"]\nparser = \"generic\"\ncwd = \"{bad}\""
+            ))
+            .unwrap_err();
+            assert!(err.to_string().contains("repo-root-relative"), "{bad}");
+        }
+        #[cfg(windows)]
+        {
+            let err =
+                one_suite("cmd = [\"x\"]\nparser = \"generic\"\ncwd = \"C:\\\\tmp\"").unwrap_err();
+            assert!(err.to_string().contains("repo-root-relative"));
+        }
+        // Plain relative dirs (including the default `.`) stay allowed.
+        for ok in [".", "crate", "sub/dir", "./crate"] {
+            assert!(
+                one_suite(&format!(
+                    "cmd = [\"x\"]\nparser = \"generic\"\ncwd = \"{ok}\""
+                ))
+                .is_ok(),
+                "{ok}"
+            );
+        }
+    }
+
+    #[test]
+    fn timeout_grammar() {
+        assert_eq!(parse_timeout("90s").unwrap(), Duration::from_secs(90));
+        assert_eq!(parse_timeout("45m").unwrap(), Duration::from_secs(2700));
+        assert_eq!(parse_timeout("2h").unwrap(), Duration::from_secs(7200));
+        for bad in ["", "45", "0m", "-1s", "1d", "m", "1 m"] {
+            assert!(parse_timeout(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn retention_default_and_floor() {
+        let (n, _) = parse_registry("schema = 1\n").unwrap();
+        assert_eq!(n, DEFAULT_RETENTION_RUNS);
+        let (n, _) = parse_registry("schema = 1\n[retention]\nruns = 5\n").unwrap();
+        assert_eq!(n, 5);
+        assert!(parse_registry("schema = 1\n[retention]\nruns = 0\n").is_err());
+    }
+
+    #[test]
+    fn discover_root_walks_upward() {
+        let base = std::env::temp_dir().join(format!("panoptest-cfg-{}", std::process::id()));
+        let nested = base.join("a/b");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(base.join("panoptest.toml"), "schema = 1\n").unwrap();
+        assert_eq!(discover_root(&nested).unwrap(), base);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+}

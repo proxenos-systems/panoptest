@@ -13,3 +13,14 @@ categories = ["development-tools::testing"]
 publish = false
 
 [dependencies]
+# The M2 dep shortlist is frozen in docs/kickoff-v0.md; anything beyond it
+# needs a stated reason. anyhow is used only in the binary edge (src/main.rs).
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+regex = "1"
+roxmltree = "0.21"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+time = { version = "0.3", features = ["formatting", "parsing"] }
+toml = "0.9"
