@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The clap surface for the frozen v0 CLI, and per-command dispatch.
-//!
-//! Commands land across M2; anything not yet implemented exits with a usage
-//! error (1), never a fake verdict. `mcp` stays a stub until M3.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -43,7 +40,7 @@ pub enum Cmd {
     Show(ShowArgs),
     /// Bounded retrieval from a stored run
     Output(OutputArgs),
-    /// Serve the MCP stdio facade (M3)
+    /// Serve the MCP stdio facade
     Mcp,
 }
 
@@ -122,7 +119,7 @@ pub fn dispatch(cli: Cli) -> u8 {
         Cmd::Runs => cmd_runs().map(|()| exit::EXPECTATION_MET),
         Cmd::Show(args) => cmd_show(args),
         Cmd::Output(args) => cmd_output(args).map(|()| exit::EXPECTATION_MET),
-        Cmd::Mcp => unimplemented("mcp"),
+        Cmd::Mcp => crate::mcp::serve().map(|()| exit::EXPECTATION_MET),
     };
     match outcome {
         Ok(code) => code,
@@ -131,12 +128,6 @@ pub fn dispatch(cli: Cli) -> u8 {
             exit::USAGE_ERROR
         }
     }
-}
-
-fn unimplemented(name: &str) -> Result<u8, String> {
-    Err(format!(
-        "`{name}` is not implemented yet (M2/M3 — see docs/kickoff-v0.md)"
-    ))
 }
 
 fn current_dir() -> Result<std::path::PathBuf, String> {

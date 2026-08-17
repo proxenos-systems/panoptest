@@ -2,7 +2,8 @@
 name = "panoptest"
 version = "0.0.1"
 edition = "2024"
-rust-version = "1.85"
+# Raised 1.85 → 1.88 at M3: the rmcp 3.1.2 floor. Deliberate; changelog'd.
+rust-version = "1.88"
 description = "Evidence-grade test orchestration for agent-driven development: registered suites, expectation contracts with three-valued verdicts, bounded output, MCP-native."
 repository = "https://github.com/proxenos-systems/panoptest"
 license = "MIT OR Apache-2.0"
@@ -18,10 +19,20 @@ publish = false
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 regex = "1"
+# The MCP facade (M3). Pinned exact per the kickoff rule — the SDK moves
+# fast and the facade is a frozen surface; a bump is a deliberate commit.
+# default features = [base64, macros, server]; transport-io adds stdio.
+rmcp = { version = "=3.1.2", features = ["transport-io"] }
 roxmltree = "0.21"
+# JsonSchema derives on the MCP tool param/response types (rmcp uses 1.x).
+schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
+# The async boundary is the mcp module ONLY (frozen rule): a hand-built
+# runtime, the supervised child table, piped-stderr reads, and deadlines.
+# No `macros` (no #[tokio::main] — the CLI entry stays synchronous).
+tokio = { version = "1", features = ["rt-multi-thread", "process", "io-util", "time"] }
 time = { version = "0.3", features = ["formatting", "parsing"] }
 toml = "0.9"
 
