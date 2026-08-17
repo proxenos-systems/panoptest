@@ -70,7 +70,10 @@ fn locate_junit(
 ) -> Option<PathBuf> {
     let profile = profile(argv, suite_env);
     let text = std::fs::read_to_string(cwd.join(".config").join("nextest.toml")).ok()?;
-    let value: toml::Value = text.parse().ok()?;
+    // NB: `toml::from_str`, not `str::parse::<Value>` — the latter parses a
+    // TOML value expression, not a document, and returns Err on any real
+    // config file (which a `.ok()?` would silently swallow into "no junit").
+    let value: toml::Value = toml::from_str(&text).ok()?;
     let junit_path_of = |p: &str| -> Option<String> {
         value
             .get("profile")?
@@ -367,6 +370,46 @@ mod tests {
         );
         // The suite env override beats the default when no flag is given.
         assert_eq!(profile(&argv(&["cargo", "nextest", "run"]), &env), "ci");
+    }
+
+    /// The whole junit-first path THROUGH prepare(): a consumer repo with a
+    /// junit-configured nextest profile gets its freshly (re)written report
+    /// parsed. (The staleness test below constructs Prep by hand; this one
+    /// proves locate_junit + prepare actually wire up — the gap that let a
+    /// silent fallback-to-summary ship unnoticed.)
+    #[test]
+    fn prepare_locates_and_parse_uses_a_fresh_junit() {
+        let cwd =
+            std::env::temp_dir().join(format!("panoptest-nextest-locate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cwd);
+        let junit_dir = cwd.join("target/nextest/default");
+        std::fs::create_dir_all(cwd.join(".config")).unwrap();
+        std::fs::create_dir_all(&junit_dir).unwrap();
+        std::fs::write(
+            cwd.join(".config/nextest.toml"),
+            "# junit on\n[profile.default.junit]\npath = \"junit.xml\"\n",
+        )
+        .unwrap();
+
+        let argv: Vec<String> = ["cargo", "nextest", "run", "--locked"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let prep = prepare(&cwd, &argv, &BTreeMap::new());
+        // The "run" writes the junit report after prepare snapshotted.
+        std::fs::write(junit_dir.join("junit.xml"), fixture("junit-fail.xml")).unwrap();
+
+        let run_dir = cwd.join("rundir");
+        std::fs::create_dir_all(&run_dir).unwrap();
+        // No stderr.log at all: only the junit path can serve this parse.
+        match parse(&prep, &run_dir) {
+            ParseOutcome::Tests { counts, source, .. } => {
+                assert_eq!(source, TestEvidenceSource::Junit);
+                assert_eq!(counts.failed, 1);
+            }
+            other => panic!("junit-first did not fire: {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&cwd);
     }
 
     /// The staleness guard: an untouched junit file is never parsed as this
