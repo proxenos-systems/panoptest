@@ -377,6 +377,93 @@ fn output_bounded_retrieval_and_traversal_guard() {
     }
 }
 
+/// Ctrl-C forwarding: the tool runs in its own process group (so the
+/// terminal's SIGINT no longer reaches it), and the runner forwards the
+/// signal as a group kill, then dies signal-fashion WITHOUT writing a
+/// finished record. Discrimination proof: without forwarding, the default
+/// SIGINT disposition kills the CLI alone and the background sleep survives
+/// — the dead-pid assertion trips.
+#[cfg(unix)]
+#[test]
+fn sigint_kills_group_and_leaves_no_verdict() {
+    use std::os::unix::process::ExitStatusExt;
+
+    let scratch = Scratch::new("sigint-forwarding");
+    write_registry(
+        scratch.path(),
+        "[suite.slow]\ncmd = [\"sh\", \"-c\", \"sleep 60 & echo $!; wait\"]\nparser = \"generic\"\n",
+    );
+    let mut cli = bin()
+        .args(["run", "slow"])
+        .current_dir(scratch.path())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+
+    // Wait for the run to exist and the shell to print its child's pid.
+    let store = Store::open(scratch.path());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let (run_id, bg_pid) = loop {
+        let found = store.list().unwrap().first().and_then(|id| {
+            let text = std::fs::read_to_string(store.run_dir(id).join("stdout.log")).ok()?;
+            let pid = text.trim().to_string();
+            (!pid.is_empty()).then(|| (id.clone(), pid))
+        });
+        if let Some(found) = found {
+            break found;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the run never started"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+
+    // What the terminal would do on Ctrl-C: SIGINT to the CLI only (the tool
+    // group left the foreground group at spawn).
+    let sent = Command::new("kill")
+        .args(["-INT", &cli.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    let status = cli.wait().unwrap();
+    assert_eq!(status.signal(), Some(2), "CLI should die BY the signal");
+
+    // The whole tool group died with it (retry: delivery is asynchronous)...
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let alive = Command::new("kill")
+            .args(["-0", &bg_pid])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+        if !alive {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "background pid {bg_pid} survived the forwarded group kill"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    // ...and no verdict was fabricated: the record has no finish stamp, so
+    // `show` refuses ("no verdict yet", usage error) instead of presenting
+    // one. (The fresh unfinished run reads as running under the CLI's grace
+    // heuristic; the MCP child table is what upgrades this to an immediate
+    // `interrupted`.)
+    let record = store.read_record(&run_id).unwrap();
+    assert!(record.finished.is_none(), "a finished record was written");
+    let show = bin()
+        .args(["show", &run_id])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(show.status.code(), Some(1));
+}
+
 #[test]
 fn run_with_undeclared_param_exits_1() {
     let scratch = Scratch::new("run-bad-param");

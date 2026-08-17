@@ -19,6 +19,11 @@ use crate::verdict::Verdict;
 /// Unfinished runs younger than this are presumed live and never pruned.
 pub const LIVE_GRACE_SECS: i64 = 3600;
 
+/// File in each run dir naming the spawned tool's pid, written best-effort
+/// by the runner right after spawn. An out-of-process supervisor (the MCP
+/// facade's `cancel_run`) reads it to reach the tool's process group.
+pub const TOOL_PID_FILE: &str = "tool.pid";
+
 #[derive(Debug, Error)]
 pub enum StoreError {
     #[error("no stored run `{0}` (see `panoptest runs`)")]
@@ -124,6 +129,12 @@ impl Store {
 
     pub fn run_dir(&self, run_id: &str) -> PathBuf {
         self.runs_dir.join(run_id)
+    }
+
+    /// Where the runner records the tool's pid for this run (may not exist:
+    /// the write is best-effort and post-spawn).
+    pub fn tool_pid_path(&self, run_id: &str) -> PathBuf {
+        self.run_dir(run_id).join(TOOL_PID_FILE)
     }
 
     /// Create `<run-dir>/artifacts/` (and parents).
