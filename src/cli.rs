@@ -75,6 +75,16 @@ pub enum Stream {
     Artifact,
 }
 
+impl From<Stream> for crate::output::StreamKind {
+    fn from(stream: Stream) -> Self {
+        match stream {
+            Stream::Stdout => Self::Stdout,
+            Stream::Stderr => Self::Stderr,
+            Stream::Artifact => Self::Artifact,
+        }
+    }
+}
+
 #[derive(Args)]
 pub struct OutputArgs {
     /// A run id as printed by `panoptest runs`
@@ -351,50 +361,9 @@ fn cmd_show(args: ShowArgs) -> Result<u8, String> {
     }
 }
 
-/// Reject absolute paths and any non-plain component (`..`, prefixes):
-/// artifact retrieval must never read outside the run's artifacts dir.
-fn artifact_rel(rel: &str) -> Result<std::path::PathBuf, String> {
-    let path = Path::new(rel);
-    let plain = !path.is_absolute()
-        && path
-            .components()
-            .all(|c| matches!(c, std::path::Component::Normal(_)));
-    if !plain {
-        return Err(format!(
-            "--path `{rel}` must be a plain relative path inside artifacts/"
-        ));
-    }
-    Ok(path.to_path_buf())
-}
-
 fn cmd_output(args: OutputArgs) -> Result<(), String> {
     let registry = load_registry()?;
     let store = Store::open(&registry.root);
-    // A typed unknown-run error beats ENOENT noise.
-    store.read_record(&args.run_id).map_err(|e| e.to_string())?;
-    let run_dir = store.run_dir(&args.run_id);
-    let path = match args.stream {
-        Stream::Artifact => {
-            let rel = args
-                .path
-                .as_deref()
-                .ok_or("--stream artifact needs --path <REL>")?;
-            run_dir.join("artifacts").join(artifact_rel(rel)?)
-        }
-        stream => {
-            if args.path.is_some() {
-                return Err("--path only applies to --stream artifact".to_string());
-            }
-            run_dir.join(match stream {
-                Stream::Stdout => "stdout.log",
-                Stream::Stderr => "stderr.log",
-                Stream::Artifact => unreachable!(),
-            })
-        }
-    };
-    let bytes =
-        std::fs::read(&path).map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
-    let source = String::from_utf8_lossy(&bytes);
     let selection = crate::output::Selection {
         grep: args
             .grep
@@ -406,7 +375,13 @@ fn cmd_output(args: OutputArgs) -> Result<(), String> {
         tail: args.tail.map(|n| n as usize),
         max_bytes: args.max_bytes.map(|n| n as usize),
     };
-    let excerpt = crate::output::excerpt(&source, &selection);
+    let excerpt = crate::output::read_excerpt(
+        &store,
+        &args.run_id,
+        args.stream.into(),
+        args.path.as_deref(),
+        &selection,
+    )?;
     print!("{}", excerpt.text);
     if excerpt.truncated {
         // The marker goes to stderr so stdout stays clean excerpt data.

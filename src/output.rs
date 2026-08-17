@@ -2,10 +2,28 @@
 //! Bounded retrieval from a stored run: grep/head/tail line selection, then
 //! a byte cap truncated on a char boundary. The cap is a hard promise: the
 //! emitted excerpt NEVER exceeds `max_bytes`, even mid-UTF-8 (honesty test
-//! 7). M3's `get_output` runs on exactly this implementation with its own
-//! default and hard cap.
+//! 7). The MCP facade's `get_output` runs on exactly this implementation
+//! ([`read_excerpt`]) with its own default and hard cap.
+
+use std::path::{Path, PathBuf};
 
 use regex::Regex;
+
+use crate::store::Store;
+
+/// Which stored stream to read. The CLI's clap `ValueEnum` and the MCP
+/// facade's string vocabulary both map onto this.
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub enum StreamKind {
+    Stdout,
+    Stderr,
+    Artifact,
+}
+
+/// Frozen MCP caps: `get_output` defaults to [`MCP_DEFAULT_MAX_BYTES`] and
+/// never emits more than [`MCP_HARD_CAP_BYTES`], whatever the caller asks.
+pub const MCP_DEFAULT_MAX_BYTES: usize = 4096;
+pub const MCP_HARD_CAP_BYTES: usize = 8192;
 
 pub struct Selection {
     pub grep: Option<Regex>,
@@ -35,6 +53,64 @@ fn floor_char_boundary(s: &str, index: usize) -> usize {
         i -= 1;
     }
     i
+}
+
+/// Reject absolute paths and any non-plain component (`..`, prefixes):
+/// artifact retrieval must never read outside the run's artifacts dir.
+pub fn artifact_rel(rel: &str) -> Result<PathBuf, String> {
+    let path = Path::new(rel);
+    let plain = !path.is_absolute()
+        && path
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+    if !plain {
+        return Err(format!(
+            "--path `{rel}` must be a plain relative path inside artifacts/"
+        ));
+    }
+    Ok(path.to_path_buf())
+}
+
+/// Resolve stream+path to the on-disk file, enforcing the pairing rules
+/// (`artifact` needs a path; the log streams refuse one).
+pub fn resolve_stream_path(
+    run_dir: &Path,
+    stream: StreamKind,
+    path: Option<&str>,
+) -> Result<PathBuf, String> {
+    match stream {
+        StreamKind::Artifact => {
+            let rel = path.ok_or("--stream artifact needs --path <REL>")?;
+            Ok(run_dir.join("artifacts").join(artifact_rel(rel)?))
+        }
+        stream => {
+            if path.is_some() {
+                return Err("--path only applies to --stream artifact".to_string());
+            }
+            Ok(run_dir.join(match stream {
+                StreamKind::Stdout => "stdout.log",
+                StreamKind::Stderr => "stderr.log",
+                StreamKind::Artifact => unreachable!(),
+            }))
+        }
+    }
+}
+
+/// The one bounded-retrieval path both the CLI and the MCP facade run on:
+/// a typed unknown-run error first (it beats ENOENT noise), then
+/// resolution, a lossy read, and the excerpt selection.
+pub fn read_excerpt(
+    store: &Store,
+    run_id: &str,
+    stream: StreamKind,
+    path: Option<&str>,
+    selection: &Selection,
+) -> Result<Excerpt, String> {
+    store.read_record(run_id).map_err(|e| e.to_string())?;
+    let file = resolve_stream_path(&store.run_dir(run_id), stream, path)?;
+    let bytes =
+        std::fs::read(&file).map_err(|e| format!("cannot read `{}`: {e}", file.display()))?;
+    Ok(excerpt(&String::from_utf8_lossy(&bytes), selection))
 }
 
 /// Select lines (grep, then head|tail), then enforce the byte cap.
@@ -127,6 +203,22 @@ mod tests {
             },
         );
         assert_eq!(ex.text, "a\nb\n");
+    }
+
+    /// The guard is component-kind based, not `is_absolute()`-based — the
+    /// `a/../..` case discriminates against the weaker check.
+    #[test]
+    fn artifact_rel_refuses_every_escape() {
+        for bad in ["../x", "/abs", "a/../..", "..", "./x"] {
+            assert!(artifact_rel(bad).is_err(), "{bad} should be refused");
+        }
+        #[cfg(windows)]
+        for bad in ["C:\\x", "\\x", "C:x"] {
+            assert!(artifact_rel(bad).is_err(), "{bad} should be refused");
+        }
+        for good in ["a.txt", "a/b.txt", "logs/x/y.log"] {
+            assert!(artifact_rel(good).is_ok(), "{good} should be accepted");
+        }
     }
 
     #[test]
