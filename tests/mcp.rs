@@ -198,6 +198,178 @@ fn mcp_list_suites_returns_the_frozen_shape() {
     );
 }
 
+fn cli() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_panoptest"))
+}
+
+/// Poll `run_status` until the given state (deadline 30s); returns the
+/// final response.
+fn poll_until_state(client: &mut McpClient, run_id: &str, state: &str) -> Value {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let response = client.call_tool("run_status", json!({"run_id": run_id}));
+        if response["result"]["structuredContent"]["state"] == json!(state) {
+            return response;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "run {run_id} never reached state {state}: {response}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// start_run returns an id only once its started record is readable: the
+/// meta.json must exist the moment the call returns. Discriminates against
+/// releasing the id before the record write (that ordering is racy and
+/// this test would flake loudly).
+#[test]
+fn mcp_start_run_releases_a_readable_id() {
+    let scratch = Scratch::new("mcp-start-run");
+    write_registry(
+        scratch.path(),
+        "[suite.ok]\ncmd = [\"cargo\", \"--version\"]\nparser = \"generic\"\n",
+    );
+    let mut client = McpClient::spawn(scratch.path());
+    let response = client.call_tool("start_run", json!({"suite": "ok"}));
+    let run_id = response["result"]["structuredContent"]["run_id"]
+        .as_str()
+        .expect("start_run returns a run_id")
+        .to_string();
+    // Readable from the first instant — no wait, no retry.
+    let meta = scratch
+        .path()
+        .join(".panoptest")
+        .join("runs")
+        .join(&run_id)
+        .join("meta.json");
+    assert!(
+        meta.is_file(),
+        "started record missing at {}",
+        meta.display()
+    );
+    let status = client.call_tool("run_status", json!({"run_id": run_id}));
+    assert!(
+        status["result"]["structuredContent"]["state"].is_string(),
+        "{status}"
+    );
+    poll_until_state(&mut client, &run_id, "finished");
+}
+
+/// A failing CLI child (unknown suite) surfaces as the tool error, with the
+/// CLI's own stderr relayed — pins the child-exit-before-id path.
+#[test]
+fn mcp_start_run_unknown_suite_relays_the_cli_error() {
+    let scratch = Scratch::new("mcp-start-unknown");
+    write_registry(scratch.path(), "");
+    let mut client = McpClient::spawn(scratch.path());
+    let response = client.call_tool("start_run", json!({"suite": "nosuch"}));
+    let message = response["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("not registered"), "{response}");
+}
+
+/// The child table gives exact state: running while the child lives,
+/// finished the moment it exits.
+#[test]
+fn mcp_run_status_running_then_finished() {
+    let scratch = Scratch::new("mcp-status-lifecycle");
+    let sleeper = if cfg!(windows) {
+        "[\"ping\", \"-n\", \"3\", \"127.0.0.1\"]"
+    } else {
+        "[\"sh\", \"-c\", \"sleep 2\"]"
+    };
+    write_registry(
+        scratch.path(),
+        &format!("[suite.slow]\ncmd = {sleeper}\nparser = \"generic\"\n"),
+    );
+    let mut client = McpClient::spawn(scratch.path());
+    let response = client.call_tool("start_run", json!({"suite": "slow"}));
+    let run_id = response["result"]["structuredContent"]["run_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let status = client.call_tool("run_status", json!({"run_id": run_id}));
+    let body = &status["result"]["structuredContent"];
+    assert_eq!(body["state"], "running", "{status}");
+    assert!(body["record"].is_null(), "a running run carries no record");
+    let done = poll_until_state(&mut client, &run_id, "finished");
+    assert_eq!(
+        done["result"]["structuredContent"]["record"]["verdict"]["kind"], "met",
+        "{done}"
+    );
+}
+
+/// A run this server never started still reads honestly — from the store,
+/// with the same canonical bytes the CLI prints.
+#[test]
+fn mcp_run_status_foreign_run_reads_the_store() {
+    let scratch = Scratch::new("mcp-status-foreign");
+    write_registry(
+        scratch.path(),
+        "[suite.ok]\ncmd = [\"cargo\", \"--version\"]\nparser = \"generic\"\n",
+    );
+    let run = cli()
+        .args(["run", "ok", "--json"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(0));
+    let run_json: Value = serde_json::from_slice(&run.stdout).unwrap();
+    let run_id = run_json["run_id"].as_str().unwrap();
+
+    let mut client = McpClient::spawn(scratch.path());
+    let status = client.call_tool("run_status", json!({"run_id": run_id}));
+    let body = &status["result"]["structuredContent"];
+    assert_eq!(body["state"], "finished", "{status}");
+    let text = status["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(
+        format!("{text}\n").into_bytes(),
+        run.stdout,
+        "foreign-run bytes drifted from the CLI's"
+    );
+}
+
+/// Honesty test 10: the CLI's `--json` and the MCP facade return
+/// byte-identical verdict objects for the same run. The comparison is on
+/// BYTES, deliberately: a re-serialization (compact, re-ordered, or
+/// missing the injected run_dir key) passes Value-equality and fails here.
+/// Chained with core::run_json_and_show_json_are_byte_identical, all three
+/// surfaces emit one serialization.
+#[test]
+fn e2e_mcp_and_cli_verdicts_are_byte_identical() {
+    let scratch = Scratch::new("mcp-honesty-ten");
+    write_registry(
+        scratch.path(),
+        "[suite.ok]\ncmd = [\"cargo\", \"--version\"]\nparser = \"generic\"\n",
+    );
+    let mut client = McpClient::spawn(scratch.path());
+    let response = client.call_tool("start_run", json!({"suite": "ok"}));
+    let run_id = response["result"]["structuredContent"]["run_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let done = poll_until_state(&mut client, &run_id, "finished");
+
+    let show = cli()
+        .args(["show", &run_id, "--json"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(show.status.code(), Some(0));
+
+    // The text content is the canonical serialization, byte for byte
+    // (modulo the CLI's trailing newline)...
+    let text = done["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(
+        format!("{text}\n").into_bytes(),
+        show.stdout,
+        "MCP and CLI verdict bytes drifted"
+    );
+    // ...and the structured record is that same object.
+    let shown: Value = serde_json::from_slice(&show.stdout).unwrap();
+    assert_eq!(done["result"]["structuredContent"]["record"], shown);
+}
+
 #[test]
 fn mcp_no_registry_is_a_per_call_error_and_the_server_survives() {
     let scratch = Scratch::outside_repo("mcp-no-registry");
