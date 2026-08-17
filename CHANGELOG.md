@@ -4,6 +4,24 @@ All notable changes to panoptest are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## [0.2.1] — 2026-08-17
+
+- Fixed: a `parser = "nextest"` suite could not run at all in a repository
+  whose `.config/nextest.toml` defines test groups. v0.2.0 installed its own
+  generated config in nextest's `--config-file` slot and handed the
+  repository's config back through `--tool-config-file`, but nextest requires
+  test groups defined by a tool to be namespaced `@tool:<name>:…` while a
+  repository config may only use bare names — so nextest refused the config
+  (exit 96) and the suite surfaced as `InstrumentError(unparseable_output)`.
+  The slots are now the right way round: panoptest's isolated store, derived
+  profile, and JUnit path ride the tool slot, and the consumer's config is
+  left for nextest to resolve at its own top priority. This also removes a
+  silent-drop hazard — the old path guessed the user config at
+  `<suite cwd>/.config/nextest.toml` while nextest resolves it from the cargo
+  workspace root, so a suite with `cwd = "subdir"` lost it with no error at
+  all. Regression-pinned end to end by a consumer fixture declaring a
+  plain-named test group, a shape panoptest's own config cannot produce.
+
 ## [0.2.0] — 2026-08-16
 
 - Named fail-fast verification gates: `[gate.<name>] suites = [...]`,

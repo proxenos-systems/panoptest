@@ -102,26 +102,20 @@ fn locate_junit(
     Some(target.join("nextest").join(&profile).join(junit_rel))
 }
 
-fn remove_owned_options(argv: &mut Vec<String>, cwd: &Path) -> (PathBuf, bool) {
+/// Strip the one option panoptest owns: the profile selector, which it
+/// replaces with the isolated profile (the original is recorded as that
+/// profile's `inherits` source). Everything else is left verbatim — in
+/// particular `--config-file`, which belongs to the consumer: panoptest must
+/// never claim nextest's top config slot, or the repository config it
+/// displaces stops governing the run.
+fn remove_owned_options(argv: &mut Vec<String>) {
     let mut kept = Vec::with_capacity(argv.len());
-    let mut config_path = cwd.join(".config").join("nextest.toml");
-    let mut explicit_config = false;
     let mut index = 0;
     while index < argv.len() {
         let arg = &argv[index];
         if arg == "--" {
             kept.extend_from_slice(&argv[index..]);
             break;
-        } else if arg == "--config-file" {
-            if let Some(value) = argv.get(index + 1) {
-                config_path = PathBuf::from(value);
-                explicit_config = true;
-            }
-            index += 2;
-        } else if let Some(value) = arg.strip_prefix("--config-file=") {
-            config_path = PathBuf::from(value);
-            explicit_config = true;
-            index += 1;
         } else if matches!(arg.as_str(), "-P" | "--profile") {
             index += 2;
         } else if arg.starts_with("-P=") || arg.starts_with("--profile=") {
@@ -132,12 +126,6 @@ fn remove_owned_options(argv: &mut Vec<String>, cwd: &Path) -> (PathBuf, bool) {
         }
     }
     *argv = kept;
-    let config_path = if config_path.is_absolute() {
-        config_path
-    } else {
-        cwd.join(config_path)
-    };
-    (config_path, explicit_config)
 }
 
 pub fn prepare(
@@ -152,7 +140,7 @@ pub fn prepare(
     {
         let inherited = profile(argv, suite_env);
         suite_env.insert(INTERNAL_NEXTEST_PROFILE_ENV.to_string(), inherited.clone());
-        let (user_config, explicit_user_config) = remove_owned_options(argv, cwd);
+        remove_owned_options(argv);
         let config_path = run_dir.join("nextest-tool.toml");
         let store_dir = run_dir.join("artifacts").join("nextest");
         let inherited = toml::Value::String(inherited).to_string();
@@ -165,24 +153,18 @@ pub fn prepare(
         );
         std::fs::write(&config_path, config)
             .map_err(|e| format!("cannot write isolated nextest config: {e}"))?;
-        if explicit_user_config || user_config.is_file() {
-            argv.splice(
-                3..3,
-                [
-                    "--tool-config-file".to_string(),
-                    format!("panoptest-user:{}", user_config.to_string_lossy()),
-                ],
-            );
-        }
-        let insert_at = argv
-            .iter()
-            .position(|arg| arg == "--")
-            .unwrap_or(argv.len());
+        // The tool slot is where a tool's config belongs: it ranks BELOW the
+        // repository's own `.config/nextest.toml` (which nextest resolves for
+        // itself, from the cargo workspace root) and above nextest's defaults.
+        // Handing the repository config through this slot instead — as v0.2.0
+        // did — both demoted it and made it illegal, since nextest requires
+        // test groups defined by a tool to be namespaced `@tool:<name>:…`
+        // while a repository config may only use bare names.
         argv.splice(
-            insert_at..insert_at,
+            3..3,
             [
-                "--config-file".to_string(),
-                config_path.to_string_lossy().into_owned(),
+                "--tool-config-file".to_string(),
+                format!("panoptest:{}", config_path.to_string_lossy()),
                 "--profile".to_string(),
                 ISOLATED_PROFILE.to_string(),
             ],
@@ -532,6 +514,15 @@ mod tests {
         assert_eq!(&argv[separator + 1..], ["--profile", "test-argument"]);
         let config = std::fs::read_to_string(run_dir.join("nextest-tool.toml")).unwrap();
         assert!(config.contains("inherits = \"quick\""), "{config}");
+        // The isolated config rides the TOOL slot; nextest's top config slot
+        // stays the consumer's. Claiming `--config-file` displaced the
+        // repository config, which then reached nextest as a tool config —
+        // illegal for any repo defining a plain-named test group.
+        assert!(
+            argv.iter().any(|arg| arg.starts_with("panoptest:")),
+            "{argv:?}"
+        );
+        assert!(!argv.iter().any(|arg| arg == "--config-file"), "{argv:?}");
         let _ = std::fs::remove_dir_all(cwd);
     }
 

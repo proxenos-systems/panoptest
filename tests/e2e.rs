@@ -220,6 +220,76 @@ cwd = "crate"
     assert_eq!(json["tool_exit"], 0, "the tool itself exits 0 here");
 }
 
+/// Regression (v0.2.1): a consumer whose own `.config/nextest.toml` defines
+/// a plain-named test group must still run, and its config must keep
+/// nextest's top config priority.
+///
+/// v0.2.0 handed that file back to nextest through `--tool-config-file` while
+/// installing panoptest's generated config in the `--config-file` slot. But
+/// nextest requires test groups defined by a TOOL to be namespaced
+/// `@tool:<name>:…`, so a repository config — where bare names are the only
+/// legal spelling — was rejected at config parse (nextest exit 96), and the
+/// suite surfaced as `InstrumentError(unparseable_output)`. That made the
+/// nextest parser unusable against exactly the repos that need run isolation.
+/// The fixture below is the shape panoptest's own config cannot produce: it
+/// has no `[test-groups]` of its own, so CI could never catch this.
+#[test]
+fn e2e_consumer_nextest_config_governs_the_run() {
+    if !require_tool("cargo-nextest", &["cargo", "nextest", "--version"]) {
+        return;
+    }
+    let scratch = consumer_repo(
+        "e2e-consumer-config",
+        r#"[suite.grouped]
+cmd = ["cargo", "nextest", "run"]
+parser = "nextest"
+cwd = "crate"
+"#,
+    );
+    let config_dir = scratch.path().join("crate/.config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::write(
+        config_dir.join("nextest.toml"),
+        "[test-groups]\nserial = { max-threads = 1 }\n\n\
+         [[profile.default.overrides]]\nfilter = 'all()'\ntest-group = 'serial'\n",
+    )
+    .unwrap();
+
+    let (code, json) = run_json(&scratch, &["run", "grouped", "--json"]);
+    assert_eq!(code, Some(0), "{json}");
+    assert_eq!(json["verdict"]["kind"], "met");
+    assert!(
+        json["verdict"]["counts"]["tests"]["run"].as_u64().unwrap() >= 1,
+        "{json}"
+    );
+
+    // The consumer's config keeps the `--config-file` slot (i.e. nextest's own
+    // discovery); panoptest's isolation rides the tool slot, where a tool's
+    // config belongs. The junit landing in the store proves the isolated
+    // profile still resolved from there.
+    let argv: Vec<String> = json["target"]["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        !argv.iter().any(|arg| arg == "--config-file"),
+        "panoptest must not claim the consumer's config slot: {argv:?}"
+    );
+    assert!(
+        argv.iter().any(|arg| arg.starts_with("panoptest:")),
+        "the isolated config must ride the tool slot: {argv:?}"
+    );
+    let run_id = json["run_id"].as_str().unwrap();
+    let junit = scratch
+        .path()
+        .join(".panoptest/runs")
+        .join(run_id)
+        .join("artifacts/nextest/panoptest_isolated/junit.xml");
+    assert!(junit.is_file(), "{}", junit.display());
+}
+
 /// Honesty test 5, the capstone: the instrument demonstrates BOTH colours
 /// end-to-end. A real sweep over the fixture crate is all-caught (Met,
 /// exit 0); the same sweep with the killing test disarmed via the suite
