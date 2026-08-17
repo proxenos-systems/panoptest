@@ -1,0 +1,499 @@
+{
+  "outcomes": [
+    {
+      "scenario": "Baseline",
+      "summary": "Success",
+      "log_path": "log/baseline.log",
+      "diff_path": null,
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.162000542,
+          "process_status": "Success",
+          "argv": [
+            "/Users/dustin/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=both-colours@0.0.1"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 0.493744625,
+          "process_status": "Success",
+          "argv": [
+            "/Users/dustin/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=both-colours@0.0.1"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/lib.rs:9:5: replace is_even -> bool with true",
+          "package": "both-colours",
+          "file": "src/lib.rs",
+          "function": {
+            "function_name": "is_even",
+            "return_type": "-> bool",
+            "span": {
+              "start": {
+                "line": 8,
+                "column": 1
+              },
+              "end": {
+                "line": 10,
+                "column": 2
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 9,
+              "column": 5
+            },
+            "end": {
+              "line": 9,
+              "column": 15
+            }
+          },
+          "replacement": "true",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/src__lib.rs_line_9_col_5.log",
+      "diff_path": "diff/src__lib.rs_line_9_col_5.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.166369458,
+          "process_status": "Success",
+          "argv": [
+            "/Users/dustin/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=both-colours@0.0.1"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 0.435187792,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/Users/dustin/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=both-colours@0.0.1"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/lib.rs:9:5: replace is_even -> bool with false",
+          "package": "both-colours",
+          "file": "src/lib.rs",
+          "function": {
+            "function_name": "is_even",
+            "return_type": "-> bool",
+            "span": {
+              "start": {
+                "line": 8,
+                "column": 1
+              },
+              "end": {
+                "line": 10,
+                "column": 2
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 9,
+              "column": 5
+            },
+            "end": {
+              "line": 9,
+              "column": 15
+            }
+          },
+          "replacement": "false",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/src__lib.rs_line_9_col_5_001.log",
+      "diff_path": "diff/src__lib.rs_line_9_col_5_001.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.160137833,
+          "process_status": "Success",
+          "argv": [
+            "/Users/dustin/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=both-colours@0.0.1"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 0.433357916,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/Users/dustin/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=both-colours@0.0.1"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/lib.rs:9:11: replace == with != in is_even",
+          "package": "both-colours",
+          "file": "src/lib.rs",
+          "function": {
+            "function_name": "is_even",
+            "return_type": "-> bool",
+            "span": {
+              "start": {
+                "line": 8,
+                "column": 1
+              },
+              "end": {
+                "line": 10,
+                "column": 2
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 9,
+              "column": 11
+            },
+            "end": {
+              "line": 9,
+              "column": 13
+            }
+          },
+          "replacement": "!=",
+          "genre": "BinaryOperator"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/src__lib.rs_line_9_col_11.log",
+      "diff_path": "diff/src__lib.rs_line_9_col_11.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.164516833,
+          "process_status": "Success",
+          "argv": [
+            "/Users/dustin/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=both-colours@0.0.1"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 0.429828709,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/Users/dustin/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=both-colours@0.0.1"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/lib.rs:9:7: replace % with / in is_even",
+          "package": "both-colours",
+          "file": "src/lib.rs",
+          "function": {
+            "function_name": "is_even",
+            "return_type": "-> bool",
+            "span": {
+              "start": {
+                "line": 8,
+                "column": 1
+              },
+              "end": {
+                "line": 10,
+                "column": 2
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 9,
+              "column": 7
+            },
+            "end": {
+              "line": 9,
+              "column": 8
+            }
+          },
+          "replacement": "/",
+          "genre": "BinaryOperator"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/src__lib.rs_line_9_col_7.log",
+      "diff_path": "diff/src__lib.rs_line_9_col_7.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.163677208,
+          "process_status": "Success",
+          "argv": [
+            "/Users/dustin/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=both-colours@0.0.1"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 0.429679792,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/Users/dustin/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=both-colours@0.0.1"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/lib.rs:9:7: replace % with + in is_even",
+          "package": "both-colours",
+          "file": "src/lib.rs",
+          "function": {
+            "function_name": "is_even",
+            "return_type": "-> bool",
+            "span": {
+              "start": {
+                "line": 8,
+                "column": 1
+              },
+              "end": {
+                "line": 10,
+                "column": 2
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 9,
+              "column": 7
+            },
+            "end": {
+              "line": 9,
+              "column": 8
+            }
+          },
+          "replacement": "+",
+          "genre": "BinaryOperator"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/src__lib.rs_line_9_col_7_001.log",
+      "diff_path": "diff/src__lib.rs_line_9_col_7_001.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.168463416,
+          "process_status": "Success",
+          "argv": [
+            "/Users/dustin/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=both-colours@0.0.1"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 0.38218575,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/Users/dustin/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=both-colours@0.0.1"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/lib.rs:13:5: replace describe -> String with String::new()",
+          "package": "both-colours",
+          "file": "src/lib.rs",
+          "function": {
+            "function_name": "describe",
+            "return_type": "-> String",
+            "span": {
+              "start": {
+                "line": 12,
+                "column": 1
+              },
+              "end": {
+                "line": 18,
+                "column": 2
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 13,
+              "column": 5
+            },
+            "end": {
+              "line": 17,
+              "column": 6
+            }
+          },
+          "replacement": "String::new()",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/src__lib.rs_line_13_col_5.log",
+      "diff_path": "diff/src__lib.rs_line_13_col_5.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.168357833,
+          "process_status": "Success",
+          "argv": [
+            "/Users/dustin/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=both-colours@0.0.1"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 0.438045833,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/Users/dustin/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=both-colours@0.0.1"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/lib.rs:13:5: replace describe -> String with \"xyzzy\".into()",
+          "package": "both-colours",
+          "file": "src/lib.rs",
+          "function": {
+            "function_name": "describe",
+            "return_type": "-> String",
+            "span": {
+              "start": {
+                "line": 12,
+                "column": 1
+              },
+              "end": {
+                "line": 18,
+                "column": 2
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 13,
+              "column": 5
+            },
+            "end": {
+              "line": 17,
+              "column": 6
+            }
+          },
+          "replacement": "\"xyzzy\".into()",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/src__lib.rs_line_13_col_5_001.log",
+      "diff_path": "diff/src__lib.rs_line_13_col_5_001.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.168704208,
+          "process_status": "Success",
+          "argv": [
+            "/Users/dustin/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=both-colours@0.0.1"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 0.431210416,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/Users/dustin/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=both-colours@0.0.1"
+          ]
+        }
+      ]
+    }
+  ],
+  "total_mutants": 7,
+  "missed": 0,
+  "caught": 7,
+  "timeout": 0,
+  "unviable": 0,
+  "success": 0,
+  "start_time": "2026-08-17T02:35:38.251348Z",
+  "end_time": "2026-08-17T02:35:43.107977Z",
+  "cargo_mutants_version": "27.1.0"
+}

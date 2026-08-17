@@ -1,0 +1,20 @@
+# cargo-mutants fixtures — capture provenance
+
+Captured 2026-08-16 on macOS (Darwin 25.6.0) with **cargo-mutants 27.1.0**
+(the documented tested version; CI pins the same) run against
+`tests/fixtures/both-colours-crate/`. Each directory holds the relevant
+files from a real run's `mutants.out/` (per-mutant `logs/`, `debug.log`,
+`diff/`, `lock.json`, and `mutants.json` stripped for size — the parser
+reads only the four `*.txt` files; `outcomes.json` kept where produced, for
+provenance).
+
+| dir | command | tool exit |
+|---|---|---|
+| `all-caught/` | `cargo mutants` | 0 — 7 generated, 7 caught |
+| `missed/` | `PANOPTEST_FIXTURE_WEAKEN=1 cargo mutants` | 2 — 7 missed (env inheritance into scratch trees verified live) |
+| `zero-mutants/` | `cargo mutants -f 'src/nope.rs'` | **0** — zero generated is NOT a distinct exit; note `outcomes.json` is not even written |
+| `baseline-red/` | `PANOPTEST_FIXTURE_BASELINE_RED=1 cargo mutants` | 4 — baseline failed |
+
+Also capture-verified: `CARGO_MUTANTS_OUTPUT=<dir>` relocates the artifacts
+(the tool creates `mutants.out/` INSIDE the named dir) — the mechanism
+panoptest uses to land every sweep's evidence in the run store.

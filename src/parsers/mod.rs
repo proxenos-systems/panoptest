@@ -4,6 +4,7 @@
 //! only weak evidence (an exit code proves no selection), and anything
 //! unreadable is `Broken` — never a guess.
 
+pub mod mutants;
 pub mod nextest;
 
 use std::collections::BTreeMap;
@@ -48,13 +49,14 @@ pub enum ParseOutcome {
 pub enum Prepared {
     Generic,
     Nextest(nextest::Prep),
+    Mutants(mutants::Prep),
 }
 
-/// Pre-spawn hook. The generic parser needs nothing; the mutants parser
-/// lands later in M2 and extends this dispatch.
+/// Pre-spawn hook: the nextest parser snapshots the junit file for its
+/// staleness guard; the mutants parser injects the artifact redirect.
 pub fn prepare(
     kind: ParserKind,
-    _run_dir: &Path,
+    run_dir: &Path,
     cwd: &Path,
     argv: &[String],
     env: &mut BTreeMap<String, String>,
@@ -62,15 +64,16 @@ pub fn prepare(
     match kind {
         ParserKind::Generic => Ok(Prepared::Generic),
         ParserKind::Nextest => Ok(Prepared::Nextest(nextest::prepare(cwd, argv, env))),
-        ParserKind::Mutants => Err("the mutants parser is not implemented yet".to_string()),
+        ParserKind::Mutants => Ok(Prepared::Mutants(mutants::prepare(run_dir, env))),
     }
 }
 
 /// Post-run parse of the stored output. The generic parser can prove
 /// nothing beyond the exit code, and says so.
-pub fn parse(prepared: &Prepared, run_dir: &Path, _tool_exit: Option<i32>) -> ParseOutcome {
+pub fn parse(prepared: &Prepared, run_dir: &Path, tool_exit: Option<i32>) -> ParseOutcome {
     match prepared {
         Prepared::Generic => ParseOutcome::Weak,
         Prepared::Nextest(prep) => nextest::parse(prep, run_dir),
+        Prepared::Mutants(prep) => mutants::parse(prep, tool_exit),
     }
 }
