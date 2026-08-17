@@ -4,9 +4,12 @@
 //! Commands land across M2; anything not yet implemented exits with a usage
 //! error (1), never a fake verdict. `mcp` stays a stub until M3.
 
+use std::fmt::Write as _;
+use std::path::Path;
+
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
-use crate::exit;
+use crate::{config, exit};
 
 #[derive(Parser)]
 #[command(
@@ -92,15 +95,118 @@ pub struct OutputArgs {
 
 /// Run one parsed command to completion and return the process exit code.
 pub fn dispatch(cli: Cli) -> u8 {
-    let name = match cli.cmd {
-        Cmd::Init => "init",
-        Cmd::List => "list",
-        Cmd::Run(_) => "run",
-        Cmd::Runs => "runs",
-        Cmd::Show(_) => "show",
-        Cmd::Output(_) => "output",
-        Cmd::Mcp => "mcp",
+    let outcome = match cli.cmd {
+        Cmd::Init => cmd_init().map(|()| exit::EXPECTATION_MET),
+        Cmd::List => cmd_list().map(|()| exit::EXPECTATION_MET),
+        Cmd::Run(_) => unimplemented("run"),
+        Cmd::Runs => unimplemented("runs"),
+        Cmd::Show(_) => unimplemented("show"),
+        Cmd::Output(_) => unimplemented("output"),
+        Cmd::Mcp => unimplemented("mcp"),
     };
-    eprintln!("panoptest: `{name}` is not implemented yet (M2/M3 — see docs/kickoff-v0.md)");
-    exit::USAGE_ERROR
+    match outcome {
+        Ok(code) => code,
+        Err(msg) => {
+            eprintln!("panoptest: {msg}");
+            exit::USAGE_ERROR
+        }
+    }
+}
+
+fn unimplemented(name: &str) -> Result<u8, String> {
+    Err(format!(
+        "`{name}` is not implemented yet (M2/M3 — see docs/kickoff-v0.md)"
+    ))
+}
+
+fn current_dir() -> Result<std::path::PathBuf, String> {
+    std::env::current_dir().map_err(|e| format!("cannot determine the working directory: {e}"))
+}
+
+/// Load the registry for the repo containing the working directory.
+fn load_registry() -> Result<config::Registry, String> {
+    let cwd = current_dir()?;
+    let root = config::discover_root(&cwd).map_err(|e| e.to_string())?;
+    config::load(&root).map_err(|e| e.to_string())
+}
+
+const INIT_TEMPLATE: &str = "\
+schema = 1
+
+# Register suites here. Example:
+#
+# [suite.tests]
+# cmd = [\"cargo\", \"nextest\", \"run\"]
+# parser = \"nextest\"        # mutants | nextest | generic  (required)
+# expect = \"pass\"           # pass | fail | all-caught     (default: pass)
+# timeout = \"15m\"           # optional wall-clock cap
+# description = \"the full test suite\"
+";
+
+const GITIGNORE_LINE: &str = "/.panoptest/";
+
+fn cmd_init() -> Result<(), String> {
+    let cwd = current_dir()?;
+    let manifest = cwd.join("panoptest.toml");
+    if manifest.exists() {
+        return Err("panoptest.toml already exists here; not overwriting".to_string());
+    }
+    std::fs::write(&manifest, INIT_TEMPLATE)
+        .map_err(|e| format!("cannot write panoptest.toml: {e}"))?;
+    println!("created panoptest.toml");
+    if append_gitignore_line(&cwd.join(".gitignore"))
+        .map_err(|e| format!("cannot update .gitignore: {e}"))?
+    {
+        println!("added {GITIGNORE_LINE} to .gitignore");
+    }
+    Ok(())
+}
+
+/// Append the run-store ignore line unless it is already present. Returns
+/// whether a line was added.
+fn append_gitignore_line(path: &Path) -> std::io::Result<bool> {
+    let existing = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e),
+    };
+    if existing.lines().any(|l| l.trim() == GITIGNORE_LINE) {
+        return Ok(false);
+    }
+    let mut updated = existing;
+    if !updated.is_empty() && !updated.ends_with('\n') {
+        updated.push('\n');
+    }
+    updated.push_str(GITIGNORE_LINE);
+    updated.push('\n');
+    std::fs::write(path, updated)?;
+    Ok(true)
+}
+
+fn cmd_list() -> Result<(), String> {
+    let registry = load_registry()?;
+    if registry.suites.is_empty() {
+        println!(
+            "no suites registered in {}",
+            registry.root.join("panoptest.toml").display()
+        );
+        return Ok(());
+    }
+    let width = registry.suites.keys().map(|n| n.len()).max().unwrap_or(0);
+    for suite in registry.suites.values() {
+        let mut line = format!(
+            "{:width$}  {}/{}",
+            suite.name,
+            suite.parser.as_str(),
+            suite.expect.as_str(),
+        );
+        if !suite.params.is_empty() {
+            let _ = write!(line, "  params: {}", suite.params.join(", "));
+        }
+        if let Some(desc) = &suite.description {
+            let _ = write!(line, "  — {desc}");
+        }
+        println!("{line}");
+    }
+    Ok(())
 }

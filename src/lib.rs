@@ -10,4 +10,6 @@
 //! lives in `docs/kickoff-v0.md`.
 
 pub mod cli;
+pub mod config;
 pub mod exit;
+pub mod template;

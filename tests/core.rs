@@ -6,6 +6,9 @@
 
 use std::process::Command;
 
+mod common;
+use common::Scratch;
+
 fn bin() -> Command {
     Command::new(env!("CARGO_BIN_EXE_panoptest"))
 }
@@ -48,4 +51,67 @@ fn cli_version_exits_0_and_names_the_crate() {
     assert_eq!(out.status.code(), Some(0));
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.starts_with("panoptest "), "got: {text}");
+}
+
+#[test]
+fn init_scaffolds_then_refuses_overwrite() {
+    let scratch = Scratch::new("init-scaffolds");
+    let out = bin()
+        .arg("init")
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(scratch.path().join("panoptest.toml").is_file());
+    let gitignore = std::fs::read_to_string(scratch.path().join(".gitignore")).unwrap();
+    assert!(
+        gitignore.lines().any(|l| l == "/.panoptest/"),
+        "{gitignore}"
+    );
+
+    let again = bin()
+        .arg("init")
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(again.status.code(), Some(1));
+    // The gitignore line is appended at most once.
+    let gitignore = std::fs::read_to_string(scratch.path().join(".gitignore")).unwrap();
+    assert_eq!(
+        gitignore.lines().filter(|l| *l == "/.panoptest/").count(),
+        1
+    );
+}
+
+#[test]
+fn list_prints_registered_suites() {
+    let scratch = Scratch::new("list-suites");
+    std::fs::write(
+        scratch.path().join("panoptest.toml"),
+        "schema = 1\n\n[suite.demo]\ncmd = [\"cargo\", \"--version\"]\nparser = \"generic\"\ndescription = \"a demo suite\"\n",
+    )
+    .unwrap();
+    let out = bin()
+        .arg("list")
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("demo"), "{text}");
+    assert!(text.contains("generic/pass"), "{text}");
+    assert!(text.contains("a demo suite"), "{text}");
+}
+
+#[test]
+fn list_without_a_registry_exits_1() {
+    let scratch = Scratch::outside_repo("list-no-registry");
+    let out = bin()
+        .arg("list")
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(text.contains("panoptest init"), "{text}");
 }
