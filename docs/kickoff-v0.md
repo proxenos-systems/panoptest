@@ -25,12 +25,17 @@ v0/v0.1 text below:
   carries at most five items and 2 KiB for bounded status polling. Explicit
   CLI `run/show --json` hydrates the full list. MCP `get_violations` pages
   10 items/4 KiB by default with hard caps of 50 items/8 KiB.
-- Recognized `cargo nextest run` invocations receive a per-run repository
-  config, store directory, derived profile, and JUnit path. The original
-  profile remains the inheritance source. Unknown wrappers use configured
-  JUnit only with the staleness guard and otherwise parse the summary.
-  Parsed counts must agree with nextest exit 0 (tests passed), 4 (no tests),
-  or 100 (tests failed).
+- Recognized `cargo nextest run` invocations receive a per-run **tool**
+  config carrying the store directory, derived profile, and JUnit path. The
+  original profile remains the inheritance source. The consumer's own
+  `.config/nextest.toml` is never touched or re-fed: nextest resolves it
+  itself, at its own top priority, and panoptest's config ranks below it.
+  (v0.2.0 had these slots inverted, which both demoted the repository config
+  and made it illegal — nextest requires tool-defined test groups to be
+  namespaced `@tool:<name>:…`. Fixed in v0.2.1.) Unknown wrappers use
+  configured JUnit only with the staleness guard and otherwise parse the
+  summary. Parsed counts must agree with nextest exit 0 (tests passed),
+  4 (no tests), or 100 (tests failed).
 - Cargo-mutants exit 3 with timeout-classified mutants is
   `InstrumentError(mutant_timeout)`. A timed-out mutant is incomplete
   evidence, not an all-caught success.
