@@ -5,6 +5,43 @@
 > Sections marked **FROZEN** are contract; changing one is a deliberate
 > decision recorded in this file, not a refactor.
 
+## v0.2 contract amendments — 2026-08-16
+
+The original frozen contracts were only hours old when the first integrity
+review found gaps. The following deliberate amendments supersede conflicting
+v0/v0.1 text below:
+
+- Config remains `schema = 1` but adds named
+  `[gate.<name>] suites = [...]` entries. Gate parameters are the stable
+  first-use union of member-suite parameters. `panoptest check <gate>` runs
+  members sequentially and fails fast; mutation suites participate exactly
+  like test suites.
+- Run records remain `schema = 1` but are redefined around a tagged
+  `target` (`suite` or `gate`), optional parent ids, and gate-member state.
+  No migration or legacy record support is provided. Run ids become
+  `YYYYMMDD-HHMMSSZ-<pid>-<sequence>`, are atomically reserved, and are
+  validated before every store path join. `meta.json` replacement is atomic.
+- Complete violations live in immutable `violations.jsonl`. `meta.json`
+  carries at most five items and 2 KiB for bounded status polling. Explicit
+  CLI `run/show --json` hydrates the full list. MCP `get_violations` pages
+  10 items/4 KiB by default with hard caps of 50 items/8 KiB.
+- Recognized `cargo nextest run` invocations receive a per-run repository
+  config, store directory, derived profile, and JUnit path. The original
+  profile remains the inheritance source. Unknown wrappers use configured
+  JUnit only with the staleness guard and otherwise parse the summary.
+  Parsed counts must agree with nextest exit 0 (tests passed), 4 (no tests),
+  or 100 (tests failed).
+- Cargo-mutants exit 3 with timeout-classified mutants is
+  `InstrumentError(mutant_timeout)`. A timed-out mutant is incomplete
+  evidence, not an all-caught success.
+- JSON is state-aware in every state. Running records are complete but
+  verdict-less; interrupted records receive a synthetic
+  `InstrumentError(interrupted)` verdict. Output retrieval is incremental.
+- MCP grows from five to eight tools by adding `list_gates`, `start_gate`,
+  and `get_violations`. Existing suite tools remain.
+- Linux CI runs the self-hosted `integrity` gate, including the focused
+  `self-mutants --param file=src/verdict.rs` sweep.
+
 ## Origin & problem statement
 
 Agent-driven development runs tests constantly, and the agent consumes the

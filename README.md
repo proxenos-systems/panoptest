@@ -6,11 +6,11 @@
 > *Quis custodiet ipsos custodes?* Your tests watch your code; panoptest
 > watches the tests.
 
-**Status: v0.1.0, pre-alpha.** The core engine (M2) and the MCP facade (M3)
-are implemented and self-hosting: registry, runner, run store, three
-parsers, the expectation engine, the full CLI below, and `panoptest mcp`
-serving the five MCP tools. The design is frozen in
-[docs/kickoff-v0.md](docs/kickoff-v0.md).
+**Status: v0.2.0, pre-alpha.** The core engine and MCP facade are
+self-hosting. Named gates make mutation testing part of the same required
+verification contract as ordinary tests. The original design record lives
+in [docs/kickoff-v0.md](docs/kickoff-v0.md); its v0.2 amendments supersede
+the early frozen sketches.
 
 ## Why
 
@@ -31,6 +31,10 @@ panoptest treats a test run as an **instrument reading**, not a text stream.
 
 - **Registered suites** — a `panoptest.toml` in your repo names each suite: an
   argv array (no shell, ever), a parser, and an expectation.
+- **Named verification gates** — `[gate.name] suites = [...]` composes suites
+  in order. `panoptest check <gate>` runs them sequentially and stops on the
+  first violation or instrument error. Mutation suites are ordinary gate
+  members, not a separate best-effort workflow.
 - **Expectation contracts with three-valued verdicts** — every run resolves to
   `Met`, `Violated`, or `InstrumentError`, with structural evidence attached
   (tests selected/run/failed; mutants generated/caught/missed). "Zero tests
@@ -40,14 +44,43 @@ panoptest treats a test run as an **instrument reading**, not a text stream.
   **and** observe ≥ 1 failure.
 - **Bounded output** — a green run prints a handful of lines; full logs and
   artifacts land in a pruned local run store (`.panoptest/runs/`) for
-  explicit, bounded retrieval (`panoptest output <run> --grep … --tail …`).
+  explicit, streaming retrieval (`panoptest output <run> --grep … --tail …`).
+  Complete violations live in an immutable JSONL sidecar; status reads carry
+  only a five-item/2 KiB preview.
 - **MCP-native** — `panoptest mcp` serves the same core over the Model
-  Context Protocol: `list_suites`, `start_run` (async — long runs never
-  block a turn), `run_status`, `get_output` (hard-capped per call),
-  `cancel_run`. The verdict object it returns is byte-identical to the
-  CLI's `--json` — one serialization, tested for identity.
+  Context Protocol: suite and gate discovery/start, state-aware
+  `run_status`, hard-capped `get_output`, paginated `get_violations`, and
+  `cancel_run`. Long runs never block a turn.
 - **Parsers** — cargo-nextest, cargo-mutants, and a generic exit-code parser
-  (which honestly marks its verdicts as weak evidence).
+  (which honestly marks its verdicts as weak evidence). Recognized nextest
+  commands receive a per-run JUnit/store configuration, so concurrent runs
+  cannot consume each other's reports. Cargo-mutants exit 3 is an
+  instrument error (`mutant_timeout`), never an all-caught success.
+
+## Registry and gates
+
+```toml
+schema = 1
+
+[suite.tests]
+cmd = ["cargo", "nextest", "run", "--locked"]
+parser = "nextest"
+
+[suite.mutants]
+cmd = ["cargo", "mutants", "--file", "{file}", "--test-tool=nextest"]
+params = ["file"]
+parser = "mutants"
+expect = "all-caught"
+
+[gate.integrity]
+suites = ["tests", "mutants"]
+```
+
+Run the whole contract with:
+
+```console
+panoptest check integrity --param file=src/verdict.rs
+```
 
 ## Exit codes (frozen)
 
@@ -78,11 +111,12 @@ Then drop a `.mcp.json` at the consuming repo's root (beside its
 ```
 
 Smoke test: start `claude` in that repo, approve the `panoptest` server
-when prompted, and check `/mcp` shows the five tools. Then, from the
-session: `list_suites` should return the registry; `start_run` on a suite
-returns a run id immediately; `run_status` polls it to a verdict whose
-JSON matches `panoptest show <id> --json` exactly; `get_output` retrieves
-a bounded excerpt (never more than 8192 bytes per call). The server
+when prompted, and check `/mcp` shows the eight tools. Then, from the
+session: `list_suites`/`list_gates` inspect the registry;
+`start_run`/`start_gate` return a run id immediately; `run_status` polls
+the complete state-aware record; `get_output` retrieves a bounded excerpt,
+and `get_violations` pages the full violation list. MCP output/violation
+retrieval honors its documented 8192-byte hard caps. The server
 resolves the registry from its working directory, so the `.mcp.json` must
 live in the repo whose suites it serves.
 
