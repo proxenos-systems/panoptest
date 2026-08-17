@@ -317,6 +317,78 @@ fn run_json_and_show_json_are_byte_identical() {
     assert_eq!(run.stdout, show.stdout);
 }
 
+fn id_shaped(line: &str) -> bool {
+    regex::Regex::new(r"^\d{8}-\d{6}Z-\d+$")
+        .unwrap()
+        .is_match(line)
+}
+
+/// The supervisor id handoff: `--print-run-id` puts the id on stderr as the
+/// first line, stdout stays pure verdict JSON, and the printed id is the
+/// record's id.
+#[test]
+fn print_run_id_first_stderr_line_is_the_record_id() {
+    let scratch = Scratch::new("print-run-id");
+    write_registry(
+        scratch.path(),
+        "[suite.ok]\ncmd = [\"cargo\", \"--version\"]\nparser = \"generic\"\n",
+    );
+    let out = bin()
+        .args(["run", "ok", "--json", "--print-run-id"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let first = stderr.lines().next().unwrap_or("");
+    assert!(id_shaped(first), "first stderr line is not an id: {stderr}");
+    // stdout alone still parses as the verdict object — the id never leaks
+    // into the JSON stream.
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["run_id"].as_str().unwrap(), first);
+}
+
+/// Without the flag the CLI's stderr contract is unchanged: no id line.
+#[test]
+fn print_run_id_silent_without_the_flag() {
+    let scratch = Scratch::new("print-run-id-silent");
+    write_registry(
+        scratch.path(),
+        "[suite.ok]\ncmd = [\"cargo\", \"--version\"]\nparser = \"generic\"\n",
+    );
+    let out = bin()
+        .args(["run", "ok"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !stderr.lines().any(id_shaped),
+        "an id-shaped line leaked without the flag: {stderr}"
+    );
+}
+
+/// An id is released only once its started record exists: a usage error
+/// must exit without printing one. Discriminates against printing before
+/// suite/param validation or before the record write.
+#[test]
+fn print_run_id_never_released_on_usage_error() {
+    let scratch = Scratch::new("print-run-id-usage");
+    write_registry(scratch.path(), "");
+    let out = bin()
+        .args(["run", "nosuch", "--print-run-id"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !stderr.lines().any(id_shaped),
+        "an id was released on a usage error: {stderr}"
+    );
+}
+
 #[test]
 fn output_bounded_retrieval_and_traversal_guard() {
     let scratch = Scratch::new("output-retrieval");

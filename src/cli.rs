@@ -57,6 +57,10 @@ pub struct RunArgs {
     /// Emit the full verdict object as JSON instead of the compact text
     #[arg(long)]
     pub json: bool,
+    /// Print the run id to stderr as soon as the run record exists (for
+    /// supervisors that need the id before the run finishes)
+    #[arg(long)]
+    pub print_run_id: bool,
 }
 
 #[derive(Args)]
@@ -279,6 +283,15 @@ fn cmd_run(args: RunArgs) -> Result<u8, String> {
         verdict: None,
     };
     store.write_record(&record).map_err(|e| e.to_string())?;
+
+    // Released only now, after the started record landed: every id a
+    // supervisor ever sees resolves to a readable meta.json, and every
+    // failure before this point exits without releasing an id. From here
+    // on, every path writes a finished record. Stderr is unbuffered, so
+    // the line is flushed by construction; stdout stays pure verdict data.
+    if args.print_run_id {
+        eprintln!("{run_id}");
+    }
 
     let spec = RunSpec {
         argv,
