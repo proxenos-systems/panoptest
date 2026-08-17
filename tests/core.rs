@@ -318,6 +318,66 @@ fn run_json_and_show_json_are_byte_identical() {
 }
 
 #[test]
+fn output_bounded_retrieval_and_traversal_guard() {
+    let scratch = Scratch::new("output-retrieval");
+    write_registry(
+        scratch.path(),
+        "[suite.ok]\ncmd = [\"cargo\", \"--version\"]\nparser = \"generic\"\n",
+    );
+    let run = bin()
+        .args(["run", "ok", "--json"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(0));
+    let json: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    let id = json["run_id"].as_str().unwrap();
+
+    // grep selects the version line from the stored stdout stream.
+    let out = bin()
+        .args(["output", id, "--grep", "^cargo"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&out.stdout).starts_with("cargo "));
+
+    // The byte cap holds and the truncation marker names the true total.
+    let out = bin()
+        .args(["output", id, "--max-bytes", "4"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stdout.len() <= 4, "{}", out.stdout.len());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("[truncated: showing"));
+
+    // Traversal out of artifacts/ is refused (absolute, .., rooted).
+    for bad in ["../meta.json", "/etc/hosts", "a/../../meta.json"] {
+        let out = bin()
+            .args(["output", id, "--stream", "artifact", "--path", bad])
+            .current_dir(scratch.path())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{bad}");
+    }
+    // --stream artifact needs --path; --path needs --stream artifact;
+    // --head and --tail conflict.
+    for args in [
+        vec!["output", id, "--stream", "artifact"],
+        vec!["output", id, "--path", "x"],
+        vec!["output", id, "--head", "1", "--tail", "1"],
+    ] {
+        let out = bin()
+            .args(&args)
+            .current_dir(scratch.path())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+    }
+}
+
+#[test]
 fn run_with_undeclared_param_exits_1() {
     let scratch = Scratch::new("run-bad-param");
     write_registry(

@@ -107,7 +107,7 @@ pub fn dispatch(cli: Cli) -> u8 {
         Cmd::Run(args) => cmd_run(args),
         Cmd::Runs => cmd_runs().map(|()| exit::EXPECTATION_MET),
         Cmd::Show(args) => cmd_show(args),
-        Cmd::Output(_) => unimplemented("output"),
+        Cmd::Output(args) => cmd_output(args).map(|()| exit::EXPECTATION_MET),
         Cmd::Mcp => unimplemented("mcp"),
     };
     match outcome {
@@ -349,6 +349,74 @@ fn cmd_show(args: ShowArgs) -> Result<u8, String> {
             Ok(exit::INSTRUMENT_ERROR)
         }
     }
+}
+
+/// Reject absolute paths and any non-plain component (`..`, prefixes):
+/// artifact retrieval must never read outside the run's artifacts dir.
+fn artifact_rel(rel: &str) -> Result<std::path::PathBuf, String> {
+    let path = Path::new(rel);
+    let plain = !path.is_absolute()
+        && path
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+    if !plain {
+        return Err(format!(
+            "--path `{rel}` must be a plain relative path inside artifacts/"
+        ));
+    }
+    Ok(path.to_path_buf())
+}
+
+fn cmd_output(args: OutputArgs) -> Result<(), String> {
+    let registry = load_registry()?;
+    let store = Store::open(&registry.root);
+    // A typed unknown-run error beats ENOENT noise.
+    store.read_record(&args.run_id).map_err(|e| e.to_string())?;
+    let run_dir = store.run_dir(&args.run_id);
+    let path = match args.stream {
+        Stream::Artifact => {
+            let rel = args
+                .path
+                .as_deref()
+                .ok_or("--stream artifact needs --path <REL>")?;
+            run_dir.join("artifacts").join(artifact_rel(rel)?)
+        }
+        stream => {
+            if args.path.is_some() {
+                return Err("--path only applies to --stream artifact".to_string());
+            }
+            run_dir.join(match stream {
+                Stream::Stdout => "stdout.log",
+                Stream::Stderr => "stderr.log",
+                Stream::Artifact => unreachable!(),
+            })
+        }
+    };
+    let bytes =
+        std::fs::read(&path).map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
+    let source = String::from_utf8_lossy(&bytes);
+    let selection = crate::output::Selection {
+        grep: args
+            .grep
+            .as_deref()
+            .map(regex::Regex::new)
+            .transpose()
+            .map_err(|e| format!("bad --grep regex: {e}"))?,
+        head: args.head.map(|n| n as usize),
+        tail: args.tail.map(|n| n as usize),
+        max_bytes: args.max_bytes.map(|n| n as usize),
+    };
+    let excerpt = crate::output::excerpt(&source, &selection);
+    print!("{}", excerpt.text);
+    if excerpt.truncated {
+        // The marker goes to stderr so stdout stays clean excerpt data.
+        eprintln!(
+            "[truncated: showing {} of {} bytes]",
+            excerpt.text.len(),
+            excerpt.total_bytes
+        );
+    }
+    Ok(())
 }
 
 fn cmd_list() -> Result<(), String> {
