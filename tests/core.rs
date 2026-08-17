@@ -317,6 +317,78 @@ fn run_json_and_show_json_are_byte_identical() {
     assert_eq!(run.stdout, show.stdout);
 }
 
+fn id_shaped(line: &str) -> bool {
+    regex::Regex::new(r"^\d{8}-\d{6}Z-\d+$")
+        .unwrap()
+        .is_match(line)
+}
+
+/// The supervisor id handoff: `--print-run-id` puts the id on stderr as the
+/// first line, stdout stays pure verdict JSON, and the printed id is the
+/// record's id.
+#[test]
+fn print_run_id_first_stderr_line_is_the_record_id() {
+    let scratch = Scratch::new("print-run-id");
+    write_registry(
+        scratch.path(),
+        "[suite.ok]\ncmd = [\"cargo\", \"--version\"]\nparser = \"generic\"\n",
+    );
+    let out = bin()
+        .args(["run", "ok", "--json", "--print-run-id"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let first = stderr.lines().next().unwrap_or("");
+    assert!(id_shaped(first), "first stderr line is not an id: {stderr}");
+    // stdout alone still parses as the verdict object — the id never leaks
+    // into the JSON stream.
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["run_id"].as_str().unwrap(), first);
+}
+
+/// Without the flag the CLI's stderr contract is unchanged: no id line.
+#[test]
+fn print_run_id_silent_without_the_flag() {
+    let scratch = Scratch::new("print-run-id-silent");
+    write_registry(
+        scratch.path(),
+        "[suite.ok]\ncmd = [\"cargo\", \"--version\"]\nparser = \"generic\"\n",
+    );
+    let out = bin()
+        .args(["run", "ok"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !stderr.lines().any(id_shaped),
+        "an id-shaped line leaked without the flag: {stderr}"
+    );
+}
+
+/// An id is released only once its started record exists: a usage error
+/// must exit without printing one. Discriminates against printing before
+/// suite/param validation or before the record write.
+#[test]
+fn print_run_id_never_released_on_usage_error() {
+    let scratch = Scratch::new("print-run-id-usage");
+    write_registry(scratch.path(), "");
+    let out = bin()
+        .args(["run", "nosuch", "--print-run-id"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !stderr.lines().any(id_shaped),
+        "an id was released on a usage error: {stderr}"
+    );
+}
+
 #[test]
 fn output_bounded_retrieval_and_traversal_guard() {
     let scratch = Scratch::new("output-retrieval");
@@ -375,6 +447,93 @@ fn output_bounded_retrieval_and_traversal_guard() {
             .unwrap();
         assert_eq!(out.status.code(), Some(1), "{args:?}");
     }
+}
+
+/// Ctrl-C forwarding: the tool runs in its own process group (so the
+/// terminal's SIGINT no longer reaches it), and the runner forwards the
+/// signal as a group kill, then dies signal-fashion WITHOUT writing a
+/// finished record. Discrimination proof: without forwarding, the default
+/// SIGINT disposition kills the CLI alone and the background sleep survives
+/// — the dead-pid assertion trips.
+#[cfg(unix)]
+#[test]
+fn sigint_kills_group_and_leaves_no_verdict() {
+    use std::os::unix::process::ExitStatusExt;
+
+    let scratch = Scratch::new("sigint-forwarding");
+    write_registry(
+        scratch.path(),
+        "[suite.slow]\ncmd = [\"sh\", \"-c\", \"sleep 60 & echo $!; wait\"]\nparser = \"generic\"\n",
+    );
+    let mut cli = bin()
+        .args(["run", "slow"])
+        .current_dir(scratch.path())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+
+    // Wait for the run to exist and the shell to print its child's pid.
+    let store = Store::open(scratch.path());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let (run_id, bg_pid) = loop {
+        let found = store.list().unwrap().first().and_then(|id| {
+            let text = std::fs::read_to_string(store.run_dir(id).join("stdout.log")).ok()?;
+            let pid = text.trim().to_string();
+            (!pid.is_empty()).then(|| (id.clone(), pid))
+        });
+        if let Some(found) = found {
+            break found;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the run never started"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+
+    // What the terminal would do on Ctrl-C: SIGINT to the CLI only (the tool
+    // group left the foreground group at spawn).
+    let sent = Command::new("kill")
+        .args(["-INT", &cli.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    let status = cli.wait().unwrap();
+    assert_eq!(status.signal(), Some(2), "CLI should die BY the signal");
+
+    // The whole tool group died with it (retry: delivery is asynchronous)...
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let alive = Command::new("kill")
+            .args(["-0", &bg_pid])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+        if !alive {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "background pid {bg_pid} survived the forwarded group kill"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    // ...and no verdict was fabricated: the record has no finish stamp, so
+    // `show` refuses ("no verdict yet", usage error) instead of presenting
+    // one. (The fresh unfinished run reads as running under the CLI's grace
+    // heuristic; the MCP child table is what upgrades this to an immediate
+    // `interrupted`.)
+    let record = store.read_record(&run_id).unwrap();
+    assert!(record.finished.is_none(), "a finished record was written");
+    let show = bin()
+        .args(["show", &run_id])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(show.status.code(), Some(1));
 }
 
 #[test]

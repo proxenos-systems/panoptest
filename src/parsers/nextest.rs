@@ -40,10 +40,10 @@ fn file_sig(path: &Path) -> Option<(SystemTime, u64)> {
 /// (the suite's env override beats the inherited one) beats "default".
 fn profile(argv: &[String], suite_env: &BTreeMap<String, String>) -> String {
     for (i, arg) in argv.iter().enumerate() {
-        if arg == "-P" || arg == "--profile" {
-            if let Some(value) = argv.get(i + 1) {
-                return value.clone();
-            }
+        if (arg == "-P" || arg == "--profile")
+            && let Some(value) = argv.get(i + 1)
+        {
+            return value.clone();
         }
         if let Some(value) = arg.strip_prefix("-P=") {
             return value.to_string();

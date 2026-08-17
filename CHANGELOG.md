@@ -4,8 +4,28 @@ All notable changes to panoptest are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
-## [Unreleased]
+## [0.1.0] — 2026-08-16
 
+- M3 — the MCP facade: `panoptest mcp` serves stdio MCP with the five
+  frozen tools (`list_suites`, `start_run`, `run_status`, `get_output`,
+  `cancel_run`). `start_run` spawns the panoptest CLI itself
+  (`run … --json --print-run-id`, a new additive flag releasing the run id
+  on stderr once the started record exists), so both surfaces share one
+  execution path; verdict JSON is single-sourced from the canonical
+  serialization and byte-identical to `show --json` (honesty test 10).
+  `run_status` is exact for supervised runs (a tombstoning child table —
+  a cancelled or dead run reads `interrupted` immediately) and
+  store-truthful for foreign ones; `get_output` clamps to the frozen caps
+  (default 4096 bytes, hard cap 8192). The runner now owns process-group
+  kill semantics: the tool runs as its own group leader, wall-clock-cap
+  and cancel kills take the whole group (best-effort `taskkill /T` on
+  Windows), the tool's pid lands in `<run_dir>/tool.pid`, and SIGINT/
+  SIGTERM are forwarded so Ctrl-C still ends the whole run without
+  fabricating a verdict.
+- New dependencies: `rmcp` (pinned exact), `tokio` (mcp module only),
+  `schemars`, and `libc` (Unix). **MSRV raised 1.85 → 1.88** — the rmcp
+  3.1.2 floor; deliberate, per the convention that MSRV moves only with a
+  changelog entry.
 - M2 — the core engine, self-hosting: `panoptest.toml` registry (schema 1,
   strict validation, argv-only `{param}` templating), the runner
   (file-backed stdio, wall-clock caps), the pruned run store
