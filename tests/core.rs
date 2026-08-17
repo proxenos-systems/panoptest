@@ -6,6 +6,11 @@
 
 use std::process::Command;
 
+use panoptest::store::{RunRecord, Store};
+use panoptest::verdict::{Counts, Evidence, Verdict, VerdictKind};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+
 mod common;
 use common::Scratch;
 
@@ -101,6 +106,93 @@ fn list_prints_registered_suites() {
     assert!(text.contains("demo"), "{text}");
     assert!(text.contains("generic/pass"), "{text}");
     assert!(text.contains("a demo suite"), "{text}");
+}
+
+fn seed_run(store: &Store, id: &str, finished: bool, started: OffsetDateTime) {
+    store.create_run_dir(id).unwrap();
+    store
+        .write_record(&RunRecord {
+            schema: 1,
+            run_id: id.to_string(),
+            suite: "seeded".to_string(),
+            argv: vec!["true".to_string()],
+            cwd: ".".to_string(),
+            env_names: Vec::new(),
+            started: started.format(&Rfc3339).unwrap(),
+            finished: finished.then(panoptest::store::now_rfc3339),
+            duration_secs: finished.then_some(0.1),
+            tool_exit: finished.then_some(0),
+            verdict: finished.then(|| Verdict {
+                kind: VerdictKind::Met,
+                reason: None,
+                evidence: Evidence::Strong,
+                counts: Counts::default(),
+                violations: Vec::new(),
+            }),
+        })
+        .unwrap();
+}
+
+/// Honesty test 8: prune never deletes the run being written, nor a possibly
+/// live (fresh, unfinished) run — while each clause of the frozen retention
+/// rule still fires.
+#[test]
+fn store_prune_never_deletes_live_runs() {
+    let scratch = Scratch::new("store-prune");
+    let store = Store::open(scratch.path());
+    let now = OffsetDateTime::now_utc();
+    let id = |hour: u32| format!("20260101-{hour:02}0000Z-1");
+
+    // Oldest first: hour 00 = a stale unfinished run (dead, prunable);
+    // hour 01 = a fresh unfinished run (possibly live, protected);
+    // hours 02..=09 = finished runs.
+    seed_run(&store, &id(0), false, now - time::Duration::hours(2));
+    seed_run(&store, &id(1), false, now);
+    for hour in 2..=9 {
+        seed_run(&store, &id(hour), true, now - time::Duration::hours(1));
+    }
+    // The run being started right now: dir exists, meta not yet written.
+    let new_id = Store::new_run_id();
+    store.create_run_dir(&new_id).unwrap();
+
+    store.prune(5, &new_id);
+
+    let exists = |run: &str| store.run_dir(run).is_dir();
+    // Kept: the new run and the newest four finished (the retention set)...
+    assert!(exists(&new_id));
+    for hour in 6..=9 {
+        assert!(exists(&id(hour)), "hour {hour} should survive retention");
+    }
+    // ...and the fresh unfinished run, protected by the live-grace window.
+    assert!(exists(&id(1)), "fresh unfinished run must never be pruned");
+    // Pruned: finished runs beyond retention (no grace for finished runs)...
+    for hour in 2..=5 {
+        assert!(!exists(&id(hour)), "hour {hour} should be pruned");
+    }
+    // ...and the stale unfinished run (interrupted, past the grace window).
+    assert!(!exists(&id(0)), "stale unfinished run should be pruned");
+}
+
+#[test]
+fn runs_lists_stored_runs_newest_first() {
+    let scratch = Scratch::new("runs-listing");
+    std::fs::write(scratch.path().join("panoptest.toml"), "schema = 1\n").unwrap();
+    let store = Store::open(scratch.path());
+    let now = OffsetDateTime::now_utc();
+    seed_run(&store, "20260101-010000Z-1", true, now);
+    seed_run(&store, "20260101-020000Z-1", false, now);
+
+    let out = bin()
+        .arg("runs")
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&out.stdout);
+    let first = text.lines().next().unwrap();
+    assert!(first.starts_with("20260101-020000Z-1"), "{text}");
+    assert!(first.contains("running"), "{text}");
+    assert!(text.contains("MET"), "{text}");
 }
 
 #[test]

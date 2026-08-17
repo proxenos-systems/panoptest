@@ -8,7 +8,10 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use time::OffsetDateTime;
 
+use crate::store::{RunState, Store};
+use crate::verdict::{Verdict, VerdictKind};
 use crate::{config, exit};
 
 #[derive(Parser)]
@@ -99,7 +102,7 @@ pub fn dispatch(cli: Cli) -> u8 {
         Cmd::Init => cmd_init().map(|()| exit::EXPECTATION_MET),
         Cmd::List => cmd_list().map(|()| exit::EXPECTATION_MET),
         Cmd::Run(_) => unimplemented("run"),
-        Cmd::Runs => unimplemented("runs"),
+        Cmd::Runs => cmd_runs().map(|()| exit::EXPECTATION_MET),
         Cmd::Show(_) => unimplemented("show"),
         Cmd::Output(_) => unimplemented("output"),
         Cmd::Mcp => unimplemented("mcp"),
@@ -181,6 +184,58 @@ fn append_gitignore_line(path: &Path) -> std::io::Result<bool> {
     updated.push('\n');
     std::fs::write(path, updated)?;
     Ok(true)
+}
+
+fn cmd_runs() -> Result<(), String> {
+    let registry = load_registry()?;
+    let store = Store::open(&registry.root);
+    let ids = store.list().map_err(|e| e.to_string())?;
+    if ids.is_empty() {
+        println!("no stored runs");
+        return Ok(());
+    }
+    let now = OffsetDateTime::now_utc();
+    for id in ids {
+        match store.read_record(&id) {
+            Ok(record) => {
+                let state = match record.state(now) {
+                    RunState::Finished => record
+                        .verdict
+                        .as_ref()
+                        .map(verdict_label)
+                        .unwrap_or_else(|| "interrupted".to_string()),
+                    RunState::Running => "running".to_string(),
+                    RunState::Interrupted => "interrupted".to_string(),
+                };
+                let duration = record
+                    .duration_secs
+                    .map(|s| format!("  {}", format_duration(s)))
+                    .unwrap_or_default();
+                println!("{id}  {}  {state}{duration}", record.suite);
+            }
+            Err(_) => println!("{id}  (unreadable meta.json)"),
+        }
+    }
+    Ok(())
+}
+
+fn verdict_label(verdict: &Verdict) -> String {
+    match verdict.kind {
+        VerdictKind::Met => "MET".to_string(),
+        VerdictKind::Violated => "VIOLATED".to_string(),
+        VerdictKind::InstrumentError => match verdict.reason {
+            Some(reason) => format!("INSTRUMENT ERROR({})", reason.as_str()),
+            None => "INSTRUMENT ERROR".to_string(),
+        },
+    }
+}
+
+fn format_duration(secs: f64) -> String {
+    if secs >= 60.0 {
+        format!("{}m{:02}s", (secs / 60.0) as u64, (secs % 60.0) as u64)
+    } else {
+        format!("{secs:.1}s")
+    }
 }
 
 fn cmd_list() -> Result<(), String> {

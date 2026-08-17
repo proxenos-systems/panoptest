@@ -12,4 +12,6 @@
 pub mod cli;
 pub mod config;
 pub mod exit;
+pub mod store;
 pub mod template;
+pub mod verdict;
