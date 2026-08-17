@@ -2,6 +2,9 @@
 
 > πανόπτης, "all-seeing" — evidence-grade test orchestration for agent-driven
 > development.
+>
+> *Quis custodiet ipsos custodes?* Your tests watch your code; panoptest
+> watches the tests.
 
 **Status: pre-alpha.** v0 is under construction; the design is frozen in
 [docs/kickoff-v0.md](docs/kickoff-v0.md). Nothing below is usable yet.
