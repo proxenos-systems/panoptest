@@ -1,0 +1,15 @@
+[package]
+name = "panoptest"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.85"
+description = "Evidence-grade test orchestration for agent-driven development: registered suites, expectation contracts with three-valued verdicts, bounded output, MCP-native."
+repository = "https://github.com/proxenos-systems/panoptest"
+license = "MIT OR Apache-2.0"
+keywords = ["testing", "mcp", "mutation-testing", "agents", "nextest"]
+categories = ["development-tools::testing"]
+# Publishing to crates.io is a deliberate, separate go/no-go at the first
+# public release (crates.io names are permanent). Flip this only then.
+publish = false
+
+[dependencies]
