@@ -8,12 +8,21 @@
 //! the rest of the crate is synchronous.
 //!
 //! The registry is resolved per call, in this order: a `--root` pinned at
-//! launch, else the client's own roots, else the walk-up from the server's
-//! working directory. Asking the client is the only way a server can learn
-//! that a session has moved: the process keeps the directory it was
-//! launched in for its whole life, so a facade that trusts its own cwd
-//! serves the wrong tree the moment the session moves — confidently, and
-//! silently.
+//! launch, else the `root` named in the call itself, else the client's own
+//! roots, else the walk-up from the server's working directory. Only the
+//! caller can say where a session actually is: the process keeps the
+//! directory it was launched in for its whole life, so a facade that trusts
+//! its own cwd serves the wrong tree the moment the session moves —
+//! confidently, and silently.
+//!
+//! Two channels carry that answer, and both are kept. `roots` is the
+//! protocol's own and conforming clients serve it. A per-call `root` is a
+//! tool argument, which no client can fail to support: it asks nothing of
+//! the host but the call it was already making, and the instruction to pass
+//! it rides the schema every client fetches. A launch pin and a call `root`
+//! that resolve *different* registries is an error naming both — two
+//! deliberate bindings that contradict each other are never reconciled
+//! silently, in either direction.
 //!
 //! The answer is never cached. A client broadcasts
 //! `notifications/roots/list_changed` when its *added directories* change
@@ -26,9 +35,11 @@
 //! **Claude Code does not support it.** 2.1.234 advertises no `roots`
 //! capability and never answers `roots/list`
 //! (anthropics/claude-code#3315, closed as not planned; earlier versions
-//! advertised it and then hung). So on that client every call falls back to
-//! the working directory, and a mid-session worktree switch cannot rebind.
-//! What remains is that the fallback is now *stated*: `run_status` reports
+//! advertised it and then hung). The roots path cannot rebind a moved
+//! session there, which is precisely what the per-call `root` is for: the
+//! harness will not answer `roots/list`, but the calling agent knows its own
+//! working directory perfectly well and can simply say it in the call. When
+//! it says nothing, the fallback is at least *stated*: `run_status` reports
 //! the binding and `RootsReport` names why the client was not followed, and
 //! every run record carries the tree it actually measured. A wrong binding
 //! stays wrong, but it stops being invisible.
@@ -38,7 +49,7 @@
 //! instead of naming `panoptest init`.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -97,13 +108,31 @@ struct GateInfo {
     description: Option<String>,
 }
 
+// Every request below refuses unknown arguments rather than ignoring them.
+// A misspelled `expected_branch` would otherwise silently disable the
+// assertion it was meant to make — the caller believing a guard is armed
+// that never was — and a `root` offered to a read, which follows the run's
+// own tree by design, would be dropped rather than answered. (A plain
+// comment, not a doc one: schemars would carry a doc comment into the
+// published tool schema, where this note does not belong.)
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct StartRunRequest {
     /// Name of a suite registered in panoptest.toml
     suite: String,
     /// Suite parameters, e.g. {"package": "scanner"}
     #[serde(default)]
     params: BTreeMap<String, String>,
+    /// Absolute path of the directory you are working in right now — your
+    /// current working directory. Pass it: it binds this run to that tree's
+    /// registry even though this server may have been launched in a
+    /// different checkout, which is what happens after moving into a git
+    /// worktree. A path with no registry is a named error, never a silent
+    /// bind to some other tree.
+    root: Option<String>,
+    /// Refuse to start unless the bound tree has this branch checked out.
+    /// The refusal names the expected branch, the actual one, and the root.
+    expected_branch: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -134,21 +163,34 @@ struct Binding {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct StartGateRequest {
     /// Name of a gate registered in panoptest.toml
     gate: String,
     /// Gate parameters, forwarded only to member suites that declare them
     #[serde(default)]
     params: BTreeMap<String, String>,
+    /// Absolute path of the directory you are working in right now — your
+    /// current working directory. Pass it: it binds this gate to that tree's
+    /// registry even though this server may have been launched in a
+    /// different checkout, which is what happens after moving into a git
+    /// worktree. A path with no registry is a named error, never a silent
+    /// bind to some other tree.
+    root: Option<String>,
+    /// Refuse to start unless the bound tree has this branch checked out.
+    /// The refusal names the expected branch, the actual one, and the root.
+    expected_branch: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct RunStatusRequest {
     /// A run id as returned by start_run (or `panoptest runs`)
     run_id: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct GetOutputRequest {
     /// A run id as returned by start_run (or `panoptest runs`)
     run_id: String,
@@ -177,6 +219,7 @@ struct OutputResponse {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct GetViolationsRequest {
     run_id: String,
     /// Zero-based item offset (default 0)
@@ -197,6 +240,7 @@ struct ViolationsResponse {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct CancelRunRequest {
     /// A run id returned by this server's start_run
     run_id: String,
@@ -225,6 +269,8 @@ enum RootsOutcome {
     Used,
     /// A `--root` given at launch outranked them; the client was not asked.
     Pinned,
+    /// The call named its own `root`; the client was not asked.
+    Call,
     /// Asked and refused — the client rejected the request, or an SDK rule
     /// stopped it before the wire. `detail` carries the reason verbatim.
     Refused { detail: String },
@@ -275,6 +321,38 @@ enum ClientBinding {
     /// worktree has no registry, and the server quietly runs the parent
     /// checkout's suites instead and calls them green.
     Unresolved(config::ConfigError),
+}
+
+/// Resolve a per-call `root` to the directory holding its registry.
+///
+/// The value is validated before the walk-up, because each failure caught
+/// here would otherwise bind something. A relative path could only be joined
+/// against this process's working directory — the very directory that goes
+/// stale when a session moves, and the whole reason this parameter exists. A
+/// path that is not an existing directory sits in no git worktree, so
+/// `discover_root` would find no boundary and walk upward unbounded from a
+/// name that does not exist; a hallucinated path must not be able to reach a
+/// registry that way.
+///
+/// Past those, resolution is the same walk-up every other surface uses,
+/// under the same worktree boundary: a stale root fails as a named error,
+/// never as a confident verdict about a tree the caller did not mean.
+fn resolve_call_root(dir: &Path) -> Result<PathBuf, ErrorData> {
+    if !dir.is_absolute() {
+        return Err(invalid(format!(
+            "root `{}` is relative; pass the absolute path of your working directory (a \
+             relative path could only resolve against this server's own directory, which is \
+             what `root` exists to bypass)",
+            dir.display()
+        )));
+    }
+    if !dir.is_dir() {
+        return Err(invalid(format!(
+            "root `{}` is not an existing directory",
+            dir.display()
+        )));
+    }
+    config::discover_root(dir).map_err(|e| invalid(e.to_string()))
 }
 
 /// Ask the client where it is actually working.
@@ -458,13 +536,63 @@ impl PanoptestMcp {
             .map(|entry| entry.root.clone())
     }
 
-    /// Resolve the registry for one call: the launch pin, else the client's
-    /// roots, else the walk-up. Never cached — see the module doc.
+    /// Resolve the registry for a tool that takes no `root` of its own.
+    ///
+    /// The reads are those tools, deliberately: they follow the run's own
+    /// tree, and a caller-supplied root there could only point a read away
+    /// from the store holding the evidence it is asking about.
     async fn resolve_registry(&self, peer: &Peer<RoleServer>) -> Result<Bound, ErrorData> {
+        self.resolve(peer, None).await
+    }
+
+    /// Resolve the registry for one call: the launch pin, else the call's own
+    /// `root`, else the client's roots, else the walk-up. Never cached — see
+    /// the module doc.
+    async fn resolve(
+        &self,
+        peer: &Peer<RoleServer>,
+        call_root: Option<&Path>,
+    ) -> Result<Bound, ErrorData> {
         let declared = peer
             .peer_info()
             .is_some_and(|info| info.capabilities.roots.is_some());
         let report = |outcome| RootsReport { outcome, declared };
+
+        if let Some(dir) = call_root {
+            let root = resolve_call_root(dir)?;
+            match &self.pinned_root {
+                None => {
+                    let registry = config::load(&root, RootSource::Call)
+                        .map_err(|e| invalid(e.to_string()))?;
+                    return Ok(Bound {
+                        registry,
+                        roots: report(RootsOutcome::Call),
+                    });
+                }
+                Some(pin) => {
+                    // Compared by resolved registry rather than by spelling,
+                    // so a subdirectory of the pin — or the same directory
+                    // reached by another name — agrees with it. The refusal
+                    // is reserved for two deliberate bindings that genuinely
+                    // disagree, and it names both trees: a caller told only
+                    // one of them cannot tell which to change.
+                    if crate::provenance::resolve(&root) != crate::provenance::resolve(pin) {
+                        return Err(invalid(format!(
+                            "root_mismatch: this server is pinned to `{}` by --root, but the \
+                             call named `{}` (registry `{}`) — two deliberate bindings \
+                             disagree; drop the call's root, or serve that tree from a server \
+                             without --root",
+                            pin.display(),
+                            dir.display(),
+                            root.display(),
+                        )));
+                    }
+                    // Agreement, so nothing is in dispute: the pin binds, and
+                    // the record says `flag` — this binding would be the same
+                    // one with or without the call's root.
+                }
+            }
+        }
 
         if let Some(root) = &self.pinned_root {
             let registry =
@@ -653,6 +781,36 @@ fn binding(bound: &Bound, record: &RunRecord) -> Binding {
     }
 }
 
+/// Refuse the call unless the bound tree has `expected` checked out.
+///
+/// The case `root` cannot catch: the tree is right and the checkout is not.
+/// A tree with no branch to compare — detached, or no git provenance at
+/// all — is refused rather than passed, because an assertion that passes
+/// vacuously has answered a question nobody could check, which is the exact
+/// shape of instrument lie this crate exists to refuse.
+fn assert_expected_branch(bound: &Bound, expected: &str) -> Result<(), ErrorData> {
+    let context = crate::provenance::capture(&bound.registry.root, bound.registry.root_source);
+    let root = &context.config_root;
+    match context.git {
+        None => Err(invalid(format!(
+            "branch_mismatch: expected branch `{expected}`, but `{root}` has no git provenance \
+             (not a repository, or git unavailable) — the assertion cannot be verified"
+        ))),
+        Some(git) => match git.branch {
+            None => Err(invalid(format!(
+                "branch_mismatch: expected branch `{expected}`, but HEAD is detached at {} in \
+                 `{root}`",
+                git.head
+            ))),
+            Some(actual) if actual != expected => Err(invalid(format!(
+                "branch_mismatch: expected branch `{expected}`, but `{root}` has `{actual}` \
+                 checked out"
+            ))),
+            Some(_) => Ok(()),
+        },
+    }
+}
+
 /// The finish stamp is the record's own: stamped and verdict-bearing means
 /// finished; anything else, with the child known dead, is interrupted.
 fn finished_or_interrupted(record: &RunRecord) -> RunState {
@@ -757,23 +915,41 @@ impl PanoptestMcp {
         }
     }
 
-    #[tool(description = "Start a suite run; returns {run_id} immediately while the run continues")]
+    #[tool(
+        description = "Start a suite run; returns {run_id} immediately while the run continues. \
+                       Pass `root` = the directory you are working in, so the run binds to your \
+                       tree: this server may have been launched in a different checkout."
+    )]
     async fn start_run(
         &self,
         peer: Peer<RoleServer>,
         Parameters(req): Parameters<StartRunRequest>,
     ) -> Result<Json<StartRunResponse>, ErrorData> {
-        let bound = self.resolve_registry(&peer).await?;
+        let bound = self
+            .resolve(&peer, req.root.as_deref().map(Path::new))
+            .await?;
+        if let Some(expected) = req.expected_branch.as_deref() {
+            assert_expected_branch(&bound, expected)?;
+        }
         self.start_cli("run", &req.suite, &req.params, &bound).await
     }
 
-    #[tool(description = "Start a named gate; returns {run_id} immediately while it runs")]
+    #[tool(
+        description = "Start a named gate; returns {run_id} immediately while it runs. Pass \
+                       `root` = the directory you are working in, so the gate binds to your \
+                       tree: this server may have been launched in a different checkout."
+    )]
     async fn start_gate(
         &self,
         peer: Peer<RoleServer>,
         Parameters(req): Parameters<StartGateRequest>,
     ) -> Result<Json<StartRunResponse>, ErrorData> {
-        let bound = self.resolve_registry(&peer).await?;
+        let bound = self
+            .resolve(&peer, req.root.as_deref().map(Path::new))
+            .await?;
+        if let Some(expected) = req.expected_branch.as_deref() {
+            assert_expected_branch(&bound, expected)?;
+        }
         self.start_cli("check", &req.gate, &req.params, &bound)
             .await
     }

@@ -4,6 +4,54 @@ All notable changes to panoptest are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## [0.4.0] — 2026-08-18
+
+- `start_run` and `start_gate` take an optional `root`, and it binds: the run
+  resolves the registry of the tree the caller names, not of the directory
+  the server was launched in. This is the fix v0.3 could not reach. MCP
+  defines `roots` for exactly this and Claude Code does not implement it
+  ([anthropics/claude-code#3315](https://github.com/anthropics/claude-code/issues/3315),
+  closed as *not planned*), so a server launched in one checkout stayed bound
+  to it for life; a tool argument carries the same information over a channel
+  no client can fail to support, and needs nothing from the host but the call
+  it was already making. The path resolves through the same upward search
+  under the same worktree boundary as every other surface, so a stale or
+  hallucinated `root` is a named error rather than a silent bind to the wrong
+  tree — as is a relative path (which could only resolve against the server's
+  own stale directory) or one that is not an existing directory. Records gain
+  `root_source: "call"`.
+- Resolution order is now the launch `--root`, else the call's `root`, else
+  the client's declared roots, else the upward search. A launch pin and a
+  call `root` that resolve *different* registries is an error naming both
+  trees rather than a silent override in either direction: two deliberate
+  bindings that disagree are exactly the contradiction this tool exists not
+  to paper over. They are compared by resolved registry rather than as
+  spelled, so a subdirectory of the pin — or a detour through `..` — agrees
+  with it; on agreement the pin is what bound, and the record says so.
+- `start_run` and `start_gate` also take an optional `expected_branch`, which
+  catches what `root` cannot: the tree is right and the checkout is not. A
+  mismatch names the expected branch, the actual one, and the resolved root.
+  A detached HEAD is refused naming the detachment, and a tree with no git
+  provenance is refused as unverifiable — a record may honestly state that
+  provenance is absent, but an assertion that passes vacuously has answered a
+  question nobody could check.
+- Both refusals are errors at the call boundary, never `InstrumentError`
+  records: a run refused before it started measured nothing and has no store
+  it could honestly appear in — writing one into either candidate tree would
+  put evidence about a run in a tree it never touched. The reason strings
+  `root_mismatch` and `branch_mismatch` appear verbatim and are contract, as
+  verdict reasons are.
+- Every MCP tool now refuses unknown arguments instead of ignoring them. A
+  misspelled `expected_branch` would otherwise silently disable the assertion
+  it was meant to make, leaving the caller believing a guard is armed that
+  never was; and a `root` offered to a read — which deliberately follows the
+  run's own tree — would be dropped rather than answered.
+- The tool descriptions now instruct the caller to pass its working
+  directory. That is the delivery mechanism rather than documentation: it
+  rides the schema every client fetches, which is what reaches the callers
+  `roots` could not.
+- No new dependencies.
+
 ## [0.3.0] — 2026-08-17
 
 - The MCP facade now resolves its registry from the client's declared

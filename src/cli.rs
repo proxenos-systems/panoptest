@@ -49,6 +49,8 @@ pub enum RootSourceArg {
     Flag,
     #[value(name = "client_root")]
     ClientRoot,
+    #[value(name = "call")]
+    Call,
 }
 
 impl From<RootSourceArg> for RootSource {
@@ -57,6 +59,7 @@ impl From<RootSourceArg> for RootSource {
             RootSourceArg::Cwd => RootSource::Cwd,
             RootSourceArg::Flag => RootSource::Flag,
             RootSourceArg::ClientRoot => RootSource::ClientRoot,
+            RootSourceArg::Call => RootSource::Call,
         }
     }
 }
