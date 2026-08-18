@@ -26,10 +26,30 @@ struct McpClient {
     next_id: i64,
     /// The `initialize` response, for assertions on server identity.
     init: Value,
+    /// What to answer `roots/list` with. Empty means the client declared no
+    /// roots capability at all — the pre-roots client, and the fallback
+    /// path.
+    roots: Vec<String>,
+    /// How many times the server asked. The count is the assertion that the
+    /// answer is pulled per call rather than cached.
+    roots_requests: usize,
+    /// Answer `roots/list` with a JSON-RPC error, as a host with no roots
+    /// implementation does.
+    refuse_roots: bool,
 }
 
 impl McpClient {
     fn spawn(dir: &std::path::Path) -> Self {
+        Self::spawn_inner(dir, Vec::new())
+    }
+
+    /// A client that declares `roots` and answers with `roots`, the way a
+    /// session-aware host does.
+    fn spawn_with_roots(dir: &std::path::Path, roots: &[&std::path::Path]) -> Self {
+        Self::spawn_inner(dir, roots.iter().map(|p| file_uri(p)).collect())
+    }
+
+    fn spawn_inner(dir: &std::path::Path, roots: Vec<String>) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_panoptest"))
             .arg("mcp")
             .current_dir(dir)
@@ -49,18 +69,31 @@ impl McpClient {
                 }
             }
         });
+        let declared = if roots.is_empty() {
+            json!({})
+        } else {
+            json!({"roots": {"listChanged": true}})
+        };
         let mut client = McpClient {
             child,
             stdin: Some(stdin),
             lines: rx,
             next_id: 0,
             init: Value::Null,
+            roots,
+            roots_requests: 0,
+            refuse_roots: false,
         };
+        // 2026-07-28, matching what real hosts negotiate. Load-bearing:
+        // SEP-2260 only restricts server-to-client requests from this
+        // version on, so an older spelling here would silently skip the
+        // enforcement that governs `roots/list` in production — and a
+        // roots test that never meets the rule proves nothing about it.
         client.init = client.request(
             "initialize",
             json!({
-                "protocolVersion": "2025-06-18",
-                "capabilities": {},
+                "protocolVersion": "2026-07-28",
+                "capabilities": declared,
                 "clientInfo": {"name": "panoptest-tests", "version": "0"}
             }),
         );
@@ -85,14 +118,37 @@ impl McpClient {
         serde_json::from_str(&line).expect("the server emitted a non-JSON line")
     }
 
-    /// Send a request and return its response, skipping any
-    /// server-initiated notifications in between.
+    /// Send a request and return its response, servicing any
+    /// server-initiated traffic in between. `roots/list` is answered here:
+    /// the server issues it while handling our call, so a client that only
+    /// waited for its own id would deadlock until the server's timeout.
     fn request(&mut self, method: &str, params: Value) -> Value {
         self.next_id += 1;
         let id = self.next_id;
         self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
         loop {
             let msg = self.recv();
+            if msg["method"] == json!("roots/list") && msg.get("id").is_some() {
+                self.roots_requests += 1;
+                let reply = if self.refuse_roots {
+                    // What a host with no roots implementation answers.
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": msg["id"].clone(),
+                        "error": {"code": -32601, "message": "Method not found"},
+                    })
+                } else {
+                    let roots: Vec<Value> =
+                        self.roots.iter().map(|uri| json!({"uri": uri})).collect();
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": msg["id"].clone(),
+                        "result": {"roots": roots},
+                    })
+                };
+                self.send(reply);
+                continue;
+            }
             if msg["id"] == json!(id) {
                 return msg;
             }
@@ -125,6 +181,20 @@ impl Drop for McpClient {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+/// `file://` URI for a local path. A space is percent-escaped so the
+/// server's decoder is exercised on the wire, not only in unit tests.
+fn file_uri(path: &std::path::Path) -> String {
+    let text = path.to_str().unwrap().replace('\\', "/");
+    let escaped = text.replace('%', "%25").replace(' ', "%20");
+    // POSIX paths are already rooted; a Windows path starts at the drive
+    // letter and needs the URI's own leading slash.
+    if escaped.starts_with('/') {
+        format!("file://{escaped}")
+    } else {
+        format!("file:///{escaped}")
     }
 }
 
@@ -437,6 +507,10 @@ fn seed_finished_run(root: &std::path::Path, id: &str, stdout: &str) {
                 cwd: ".".to_string(),
                 env_names: Vec::new(),
             },
+            // Fixtures predate provenance deliberately: `None` is the
+            // shape a pre-0.3 record deserializes to, and these assert the
+            // rest of the view still renders without it.
+            context: None,
             started: panoptest::store::now_rfc3339(),
             finished: Some(panoptest::store::now_rfc3339()),
             duration_secs: Some(0.1),
@@ -720,5 +794,244 @@ fn mcp_no_registry_is_a_per_call_error_and_the_server_survives() {
     // The error was per-call: the server still answers.
     let again = client.call_tool("list_suites", json!({}));
     assert!(again["error"]["message"].is_string(), "{again}");
+    assert_eq!(client.close(), Some(0));
+}
+
+/// Suite names from a `list_suites` result, sorted.
+fn suite_names(result: &Value) -> Vec<String> {
+    result["result"]["structuredContent"]
+        .as_array()
+        .expect("list_suites returns an array")
+        .iter()
+        .map(|suite| suite["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// The worktree bug, at the wire.
+///
+/// The server is launched in one tree and the client says it is working in
+/// another; every tool must serve the client's. Discriminates against
+/// resolving from the server's own working directory — which is what a
+/// process launched before the session moved is stuck with, and which
+/// answers with total confidence about the wrong tree.
+#[test]
+fn mcp_binds_to_the_clients_root_not_its_own_cwd() {
+    let launch = Scratch::outside_repo("mcp-roots-launch");
+    write_registry(
+        launch.path(),
+        "[suite.from_launch_dir]\ncmd = [\"true\"]\nparser = \"generic\"\n",
+    );
+    let session = Scratch::outside_repo("mcp-roots-session");
+    write_registry(
+        session.path(),
+        "[suite.from_client_root]\ncmd = [\"true\"]\nparser = \"generic\"\n",
+    );
+
+    let mut client = McpClient::spawn_with_roots(launch.path(), &[session.path()]);
+    let listed = client.call_tool("list_suites", json!({}));
+    assert_eq!(
+        suite_names(&listed),
+        ["from_client_root"],
+        "the client's root must outrank the directory the server was launched in"
+    );
+
+    // Pulled per call, never cached: a cache keyed on list_changed would go
+    // stale exactly when the session changes directory, which is the whole
+    // failure being fixed.
+    let asked_once = client.roots_requests;
+    assert!(asked_once > 0, "the server never asked for roots");
+    client.call_tool("list_gates", json!({}));
+    assert!(
+        client.roots_requests > asked_once,
+        "roots must be re-read on every call, not cached"
+    );
+    assert_eq!(client.close(), Some(0));
+}
+
+/// A client that declares no roots must be served exactly as before.
+/// Discriminates against a change that makes the facade depend on a
+/// capability older hosts do not have.
+#[test]
+fn mcp_without_client_roots_falls_back_to_the_working_directory() {
+    let launch = Scratch::outside_repo("mcp-roots-absent");
+    write_registry(
+        launch.path(),
+        "[suite.from_launch_dir]\ncmd = [\"true\"]\nparser = \"generic\"\n",
+    );
+    let mut client = McpClient::spawn(launch.path());
+    assert_eq!(
+        suite_names(&client.call_tool("list_suites", json!({}))),
+        ["from_launch_dir"]
+    );
+    assert_eq!(
+        client.roots_requests, 0,
+        "a client that declares nothing must not be asked"
+    );
+    assert_eq!(client.close(), Some(0));
+}
+
+/// The anthropics/claude-code#3315 shape: a client that advertises `roots`
+/// and then will not serve it. That must cost one refusal, not one per
+/// call. Discriminates against asking on every call, which would add a
+/// round trip — or a full timeout — to every tool call for the life of the
+/// session, against a client that has already proven it will never answer.
+#[test]
+fn mcp_a_client_that_refuses_roots_is_asked_only_once() {
+    let launch = Scratch::outside_repo("mcp-roots-refused");
+    write_registry(
+        launch.path(),
+        "[suite.from_launch_dir]\ncmd = [\"true\"]\nparser = \"generic\"\n",
+    );
+    // Declares the capability (so it is asked at all), then refuses.
+    let mut client = McpClient::spawn_with_roots(launch.path(), &[launch.path()]);
+    client.refuse_roots = true;
+
+    for _ in 0..3 {
+        assert_eq!(
+            suite_names(&client.call_tool("list_suites", json!({}))),
+            ["from_launch_dir"],
+            "a refusal falls back to the working directory, it does not fail the call"
+        );
+    }
+    assert_eq!(
+        client.roots_requests, 1,
+        "the refusal is a fixed capability and must be remembered for the session"
+    );
+    assert_eq!(client.close(), Some(0));
+}
+
+/// A run started before the session moved stays readable afterwards, and
+/// the reply says which tree it came from. Discriminates against reading
+/// the store of whatever root is bound now, which would report a perfectly
+/// real run as missing.
+#[test]
+fn mcp_run_status_reads_the_tree_the_run_came_from() {
+    let first = Scratch::outside_repo("mcp-rebind-first");
+    write_registry(
+        first.path(),
+        "[suite.quick]\ncmd = [\"true\"]\nparser = \"generic\"\n",
+    );
+    let second = Scratch::outside_repo("mcp-rebind-second");
+    write_registry(
+        second.path(),
+        "[suite.quick]\ncmd = [\"true\"]\nparser = \"generic\"\n",
+    );
+
+    let mut client = McpClient::spawn_with_roots(first.path(), &[first.path()]);
+    let started = client.call_tool("start_run", json!({"suite": "quick"}));
+    let run_id = started["result"]["structuredContent"]["run_id"]
+        .as_str()
+        .expect("start_run returns a run id")
+        .to_string();
+    let context = &started["result"]["structuredContent"]["context"];
+    assert_eq!(
+        context["root_source"], "client_root",
+        "start_run must say how it bound"
+    );
+    // The roots path must be reported as actually taken, not merely
+    // assumed from the resulting path. A server that silently fell back
+    // would otherwise be indistinguishable here whenever the fallback
+    // happens to land on the same directory — which is every time the
+    // session has not moved yet.
+    assert_eq!(
+        started["result"]["structuredContent"]["roots"]["outcome"], "used",
+        "the client's roots must be reported as consulted: {started}"
+    );
+
+    // The session moves, exactly as EnterWorktree does mid-session.
+    client.roots = vec![file_uri(second.path())];
+
+    let status = client.call_tool("run_status", json!({"run_id": run_id}));
+    let structured = &status["result"]["structuredContent"];
+    assert!(
+        structured["record"].get("run_id").is_some(),
+        "the run must still be readable after the session moved: {status}"
+    );
+    let binding = &structured["binding"];
+    assert_eq!(binding["matches_record"], json!(false), "{binding}");
+    assert_eq!(binding["source"], "client_root");
+    assert_eq!(client.close(), Some(0));
+}
+
+/// The composition of the two fixes, and the case that motivated both.
+///
+/// The client names a worktree that has no registry of its own. Discovery
+/// refuses to climb out of it — and the facade must NOT then quietly fall
+/// back to its own working directory, which still holds a perfectly
+/// loadable registry for the parent checkout. Discriminates against a
+/// `client_root() -> Option` that treats "the client's root does not
+/// resolve" and "the client offered nothing" as the same thing: that
+/// version rebuilds the original bug by another route, serving the parent
+/// checkout's suites with total confidence.
+#[test]
+fn mcp_refuses_an_unresolvable_client_root_instead_of_falling_back() {
+    let launch = Scratch::outside_repo("mcp-roots-noreg-launch");
+    write_registry(
+        launch.path(),
+        "[suite.from_launch_dir]\ncmd = [\"true\"]\nparser = \"generic\"\n",
+    );
+
+    // A committed repo whose nested worktree carries no registry — the
+    // shape of a Claude Code worktree branched from before adoption.
+    let repo = Scratch::outside_repo("mcp-roots-noreg-repo");
+    write_registry(
+        repo.path(),
+        "[suite.from_parent_checkout]\ncmd = [\"true\"]\nparser = \"generic\"\n",
+    );
+    let git = |args: &[&str]| {
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(repo.path())
+            .args(args)
+            .status()
+            .expect("git is required for this test");
+        assert!(status.success(), "git {args:?}");
+    };
+    git(&["-c", "init.defaultBranch=main", "init", "-q", "."]);
+    // No background gc: a stray maintenance process outlives the command
+    // and reads as a leaked test process under a parallel runner.
+    git(&["config", "gc.auto", "0"]);
+    git(&["config", "maintenance.auto", "false"]);
+    git(&["add", "-A"]);
+    git(&[
+        "-c",
+        "user.email=test@panoptest.invalid",
+        "-c",
+        "user.name=panoptest tests",
+        "commit",
+        "-q",
+        "-m",
+        "seed",
+    ]);
+    let linked = repo.path().join(".claude/worktrees/side");
+    git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "side",
+        linked.to_str().unwrap(),
+    ]);
+    std::fs::remove_file(linked.join("panoptest.toml")).unwrap();
+
+    let mut client = McpClient::spawn_with_roots(launch.path(), &[&linked]);
+    let listed = client.call_tool("list_suites", json!({}));
+    let message = listed["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        listed.get("error").is_some(),
+        "an unresolvable client root must be an error, not a silent fallback: {listed}"
+    );
+    assert!(
+        message.contains("outside this git worktree"),
+        "the refusal must name why: {message}"
+    );
+    assert!(
+        !message.contains("from_launch_dir"),
+        "and must not have served the launch directory's registry: {message}"
+    );
+
+    // The server keeps serving: a bad binding is a per-call error.
+    let again = client.call_tool("list_gates", json!({}));
+    assert!(again.get("error").is_some(), "{again}");
     assert_eq!(client.close(), Some(0));
 }

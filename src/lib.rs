@@ -15,6 +15,7 @@ pub mod exit;
 pub mod mcp;
 pub mod output;
 pub mod parsers;
+pub mod provenance;
 pub mod report;
 pub mod runner;
 pub mod store;

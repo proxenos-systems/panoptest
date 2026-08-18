@@ -194,6 +194,10 @@ mod tests {
                 cwd: ".".to_string(),
                 env_names: Vec::new(),
             },
+            // Fixtures predate provenance deliberately: `None` is the
+            // shape a pre-0.3 record deserializes to, and these assert the
+            // rest of the view still renders without it.
+            context: None,
             started: "2026-08-16T12:00:00Z".to_string(),
             finished: Some("2026-08-16T12:00:12Z".to_string()),
             duration_secs: Some(12.3),

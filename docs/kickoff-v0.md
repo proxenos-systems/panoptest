@@ -5,6 +5,71 @@
 > Sections marked **FROZEN** are contract; changing one is a deliberate
 > decision recorded in this file, not a refactor.
 
+## v0.3 contract amendments — 2026-08-17
+
+Worktrees broke the binding rule. A session that moves into a git worktree
+mid-flight leaves the MCP server holding the directory it was launched in
+forever, so it kept serving the original checkout — and a verdict about the
+wrong tree is byte-identical to a verdict about the right one. The following
+supersede conflicting text below:
+
+- **Registry resolution is no longer "the working directory".** The order is
+  now: `--root` if given, else the MCP client's declared roots, else the
+  upward search from the working directory. The facade asks per call and
+  never caches the answer: a client broadcasts
+  `notifications/roots/list_changed` when its *added directories* change but
+  not when the session merely changes directory, so a cache keyed on that
+  notification would go stale precisely when it matters. Pulling per call
+  needs no notification handler at all. All `roots` handling is confined to
+  one function — SEP-2577 deprecates the mechanism with no successor in the
+  SDK.
+- **Roots does not work on Claude Code, and the original goal is therefore
+  not met.** Measured against 2.1.234: it advertises no `roots` capability
+  and never answers `roots/list`
+  ([anthropics/claude-code#3315](https://github.com/anthropics/claude-code/issues/3315),
+  closed as *not planned*; earlier versions advertised the capability and
+  then hung). Every call there falls back to the working directory, so a
+  session that moves into a worktree mid-flight still binds to the checkout
+  the server was launched in. The roots path is kept because it is correct
+  and conforming clients do answer, but on Claude Code the durable value of
+  this release is the *reporting*, not the rebinding: `run_status` states
+  the binding, `RootsReport` names why the client was not followed, and
+  every record carries the tree it measured. A client that advertises roots
+  and then does not serve them costs one stall per session, not one per
+  call — the refusal is remembered, since a capability cannot change within
+  a connection.
+- **`discover_root` no longer leaves the git worktree it starts in.**
+  Worktrees commonly live inside the checkout they branch from, so the old
+  unbounded walk climbed out and bound to the parent's registry. A
+  `panoptest.toml` found only above the boundary is now
+  `ConfigError::OutsideWorktree`, naming both paths and the fix. Outside a
+  repository, or with git unavailable, there is no boundary and the walk is
+  unbounded as before. `--root` bypasses it: a spelled path is a deliberate
+  choice.
+- **Run records remain `schema = 1`** and gain an optional `context`:
+  `config_root`, `root_source` (`cwd` | `flag` | `client_root`), and a
+  best-effort `git` block (`head`, `branch`, `dirty`, `worktree_root`,
+  `common_dir`). `worktree_root` + `common_dir` name a checkout exactly —
+  two worktrees of one repository share the latter and differ in the former.
+  `dirty` is recorded because panoptest measures the working tree, not the
+  commit; the run store is excluded from that computation so the instrument
+  does not read its own artifacts as tree changes. Absent git yields no
+  block rather than a failed run. Pre-0.3 records deserialize with
+  `context: None` and are not migrated.
+- **`run_status` grows a `binding` key beside `state` and `record`** —
+  never inside `record`, which stays byte-identical to the CLI's `--json`
+  (honesty test 10). It carries the root the server is bound to right now,
+  how it was chosen, and `matches_record`: whether the run being read
+  measured that same tree. `start_run`/`start_gate` return the same
+  `context` the record will carry, so a wrong binding is visible at bind
+  time rather than after a verdict arrives.
+- **Reads follow the run, not the binding.** The facade remembers the root
+  each run it started measured, so `run_status`/`get_output`/
+  `get_violations`/`cancel_run` keep working after the session moves. An
+  unknown run names the tree that was searched.
+- The CLI gains a global `--root <DIR>`, and a hidden `--root-source`
+  carrying how the facade chose it so the record can say so.
+
 ## v0.2 contract amendments — 2026-08-16
 
 The original frozen contracts were only hours old when the first integrity
