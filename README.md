@@ -146,7 +146,10 @@ binding is never silent.
 Every run records the config root and the git HEAD, branch, dirty flag and
 worktree it measured; `run_status` reports what the server is bound to now,
 whether the run you are reading came from that same tree, and — when the
-client's roots were not followed — why. Registry discovery also refuses to
+client's roots were not followed — why. Reads of runs this server started
+follow those runs' own trees, so they keep working even once nothing resolves
+a binding any more; `run_status` reports that as
+`binding.outcome: "unresolved"` with the reason, rather than failing. Registry discovery also refuses to
 climb out of the git worktree it starts in, so a worktree without its own
 `panoptest.toml` is an error naming `panoptest init` rather than a silent
 bind to the parent checkout.

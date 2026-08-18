@@ -1055,6 +1055,10 @@ fn mcp_run_status_reads_the_tree_the_run_came_from() {
         "the run must still be readable after the session moved: {status}"
     );
     let binding = &structured["binding"];
+    assert_eq!(
+        binding["outcome"], "bound",
+        "a binding that resolved must say so: {binding}"
+    );
     assert_eq!(binding["matches_record"], json!(false), "{binding}");
     assert_eq!(binding["source"], "client_root");
     assert_eq!(client.close(), Some(0));
@@ -1481,4 +1485,151 @@ fn mcp_start_tools_advertise_the_binding_parameters() {
             "{name} must refuse unknown arguments: {tool}"
         );
     }
+}
+
+/// A registry-less worktree for a session to move into: the state in which
+/// nothing the client says resolves a registry at all.
+fn registryless_worktree(name: &str) -> (Scratch, PathBuf) {
+    let repo = Scratch::outside_repo(name);
+    commit_repo(repo.path(), &suite("from_parent_checkout"));
+    let side = add_worktree(repo.path(), "side", None);
+    (repo, side)
+}
+
+/// The v0.3 promise — "reads follow the run, not the binding" — kept in the
+/// one case that broke it.
+///
+/// The session moves into a worktree with no registry, so nothing resolves a
+/// live binding. A run this server started is still readable: its tree is
+/// known, and a binding that has nothing to do with it must not be able to
+/// make it unreadable. Discriminates against resolving the registry first
+/// and failing on it, under which every call below is an error.
+#[test]
+fn mcp_reads_survive_a_move_into_a_registryless_worktree() {
+    let home = Scratch::outside_repo("mcp-reads-survive-home");
+    write_registry(home.path(), &suite("ok"));
+    let (_repo, side) = registryless_worktree("mcp-reads-survive-repo");
+
+    let mut client = McpClient::spawn_with_roots(home.path(), &[home.path()]);
+    let started = client.call_tool("start_run", json!({"suite": "ok"}));
+    let run_id = started["result"]["structuredContent"]["run_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("start_run must succeed here: {started}"))
+        .to_string();
+    poll_until_state(&mut client, &run_id, "finished");
+
+    // The session moves, exactly as EnterWorktree does mid-session — into a
+    // tree that has no registry of its own.
+    client.roots = vec![file_uri(&side)];
+
+    let status = client.call_tool("run_status", json!({"run_id": run_id}));
+    let structured = &status["result"]["structuredContent"];
+    assert_eq!(
+        structured["record"]["run_id"],
+        json!(run_id),
+        "the run must still read after the session moved: {status}"
+    );
+    let binding = &structured["binding"];
+    assert_eq!(
+        binding["outcome"], "unresolved",
+        "no live binding resolves, and the reply must say which: {binding}"
+    );
+    assert!(
+        binding["detail"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("outside this git worktree"),
+        "the reason must be named, not left as an absence: {binding}"
+    );
+
+    // A read of a run whose tree we hold needs nothing from the client.
+    let asked = client.roots_requests;
+    let output = client.call_tool("get_output", json!({"run_id": run_id}));
+    assert!(
+        output["result"]["structuredContent"]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("cargo"),
+        "the run's own output must still be retrievable: {output}"
+    );
+    assert_eq!(
+        client.roots_requests, asked,
+        "a read of a known run must not need to ask where the client is"
+    );
+
+    let violations = client.call_tool("get_violations", json!({"run_id": run_id}));
+    assert_eq!(
+        violations["result"]["structuredContent"]["total"], 0,
+        "{violations}"
+    );
+    assert_eq!(client.close(), Some(0));
+}
+
+/// Cancellation is a read of the same kind: it reaches the run's own tree.
+///
+/// Separated from the read battery because it needs a live child — the point
+/// is that a session which has moved somewhere unresolvable can still stop
+/// what it started.
+#[test]
+fn mcp_cancel_survives_a_move_into_a_registryless_worktree() {
+    let home = Scratch::outside_repo("mcp-cancel-survives-home");
+    let sleeper = if cfg!(windows) {
+        "[\"ping\", \"-n\", \"60\", \"127.0.0.1\"]"
+    } else {
+        "[\"sh\", \"-c\", \"sleep 60\"]"
+    };
+    write_registry(
+        home.path(),
+        &format!("[suite.slow]\ncmd = {sleeper}\nparser = \"generic\"\n"),
+    );
+    let (_repo, side) = registryless_worktree("mcp-cancel-survives-repo");
+
+    let mut client = McpClient::spawn_with_roots(home.path(), &[home.path()]);
+    let started = client.call_tool("start_run", json!({"suite": "slow"}));
+    let run_id = started["result"]["structuredContent"]["run_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("start_run must succeed here: {started}"))
+        .to_string();
+
+    client.roots = vec![file_uri(&side)];
+
+    let cancelled = client.call_tool("cancel_run", json!({"run_id": run_id}));
+    assert_eq!(
+        cancelled["result"]["structuredContent"]["result"], "killed",
+        "a moved session must still be able to stop its own run: {cancelled}"
+    );
+    let status = client.call_tool("run_status", json!({"run_id": run_id}));
+    assert_eq!(
+        status["result"]["structuredContent"]["state"], "interrupted",
+        "{status}"
+    );
+}
+
+/// The other half of the rule, and the reason this is not a blanket
+/// weakening: a run this server never started is findable only through the
+/// live binding, so failing to resolve one is still fatal there.
+///
+/// Discriminates against "reads never need a registry", which would leave
+/// these calls searching whatever tree the server happened to be launched in
+/// and reporting a real run as missing — or worse, finding a different run of
+/// the same id.
+#[test]
+fn mcp_a_foreign_run_still_needs_the_live_binding() {
+    let home = Scratch::outside_repo("mcp-foreign-needs-binding-home");
+    write_registry(home.path(), &suite("ok"));
+    let (_repo, side) = registryless_worktree("mcp-foreign-needs-binding-repo");
+
+    // The session is somewhere unresolvable from the start.
+    let mut client = McpClient::spawn_with_roots(home.path(), &[&side]);
+    let unknown = "20990101-000000Z-9-000001";
+    for tool in ["run_status", "get_output", "get_violations"] {
+        let response = client.call_tool(tool, json!({"run_id": unknown}));
+        let message = refusal(&response)
+            .unwrap_or_else(|| panic!("{tool} answered for a run it cannot locate: {response}"));
+        assert!(
+            message.contains("outside this git worktree"),
+            "{tool} must name why it could not look: {message}"
+        );
+    }
+    assert_eq!(client.close(), Some(0));
 }

@@ -5,6 +5,41 @@
 > Sections marked **FROZEN** are contract; changing one is a deliberate
 > decision recorded in this file, not a refactor.
 
+## v0.4.1 contract amendments — 2026-08-18
+
+v0.3 promised that reads follow the run rather than the binding. They did
+not. Every read resolved a live registry *first* and failed on it, before the
+run's own tree was ever consulted — so a session that moved into a worktree
+with no registry of its own, the exact case v0.3's boundary was built to
+catch, could not read back a run it had started seconds earlier in the tree it
+left. v0.4 widened the same defect by letting a server launched outside any
+registry start runs it then could not read. These supersede the v0.3 clauses
+they name:
+
+- **The registry is required only when the run's own tree is unknown.** A run
+  this server started is read from the tree it measured, needing no live
+  binding at all. A run this server never started is findable only through
+  the live binding, so there a resolution failure is still fatal — there is
+  no store to read, and guessing at one is worse than saying so. This is what
+  the v0.3 clause "reads follow the run, not the binding" was always meant to
+  say and now does. A read of a known run also no longer costs a `roots/list`
+  round trip.
+- **`run_status`'s `binding` becomes a tagged outcome**, amending the v0.3
+  clause that introduced it. `outcome: "bound"` carries exactly the v0.3
+  fields — `config_root`, `source`, `matches_record`, `roots` — so existing
+  readers are unaffected; `outcome: "unresolved"` carries `detail`, the
+  resolution error verbatim, which already names the tree and the fix. The
+  tag reuses the `outcome` key from `binding.roots` rather than inventing a
+  second vocabulary, and is not called `state` because the reply already
+  spends that word on the run's own. A binding that could not be resolved and
+  a binding that disagrees with the record are different answers, and a
+  caller that cannot tell them apart cannot tell "you are somewhere else now"
+  from "you are nowhere at all". Omitting the key instead would have been
+  honest that there is no binding and silent about why — the degradation this
+  facade exists to refuse.
+- `record` is untouched and stays byte-identical to the CLI's `--json`
+  (honesty test 10); records stay `schema = 1`.
+
 ## v0.4 contract amendments — 2026-08-18
 
 v0.3 made a wrong worktree binding visible; it could not make it *fixable*
@@ -66,12 +101,10 @@ conflicting text below, including in the v0.3 section:
   `roots` could not.
 - Per-call binding of *reads* remains a non-goal, as does reviving `roots`:
   the roots path is kept beside the per-call one and still serves conforming
-  clients. Consequence, named here so nobody re-litigates it as a defect in
-  reads: a read still resolves a live binding for its `binding` report before
-  following the run's own tree, so a server launched outside any registry can
-  now `start_run` with a `root` and then fail to `run_status` it. Launching
-  the server at a registry root — what `.mcp.json` beside `panoptest.toml`
-  gives — is the configuration that has always been assumed.
+  clients. (v0.4 shipped with a read still *requiring* a live binding it did
+  not use, which made a server launched outside any registry able to start
+  runs it could not read back. That was a defect, not a consequence, and
+  v0.4.1 above fixes it.)
 
 ## v0.3 contract amendments — 2026-08-17
 

@@ -4,6 +4,29 @@ All notable changes to panoptest are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## [0.4.1] — 2026-08-18
+
+- Reads of a run this server started no longer require a live binding they do
+  not use. `run_status`, `get_output`, `get_violations` and `cancel_run` each
+  resolved a registry before consulting the run's own tree and failed on it,
+  so a session that moved into a git worktree with no registry of its own
+  could not read back a run it had started seconds earlier — the precise
+  situation the worktree work exists for, and the opposite of the v0.3
+  promise that reads follow the run rather than the binding. The registry is
+  now resolved only when the run's tree is unknown, which is the one case
+  that genuinely needs it: a run this server never started is findable only
+  through the live binding, so that failure stays fatal rather than guessing
+  at a store. The defect predates 0.4.0; 0.4.0 widened its reach by letting a
+  server launched outside any registry start runs it then could not read. A
+  read of a known run no longer costs a `roots/list` round trip either.
+- `run_status`'s `binding` is now a tagged outcome. `outcome: "bound"` carries
+  exactly the fields it always did, so existing readers are unaffected;
+  `outcome: "unresolved"` carries `detail` — the resolution error verbatim,
+  naming the tree and the fix — for the case where the run reads perfectly
+  well but nothing resolves a current binding to compare it against. Dropping
+  the key instead would have been honest that there is no binding and silent
+  about why.
+
 ## [0.4.0] — 2026-08-18
 
 - `start_run` and `start_gate` take an optional `root`, and it binds: the run
