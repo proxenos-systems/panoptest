@@ -5,6 +5,74 @@
 > Sections marked **FROZEN** are contract; changing one is a deliberate
 > decision recorded in this file, not a refactor.
 
+## v0.4 contract amendments — 2026-08-18
+
+v0.3 made a wrong worktree binding visible; it could not make it *fixable*
+from the client, because the mechanism MCP defines for that — `roots` — is
+unimplemented by Claude Code, by decision. Tool arguments carry the same
+information over a channel no client can fail to support. These supersede
+conflicting text below, including in the v0.3 section:
+
+- **`start_run` and `start_gate` take an optional `root`, and it binds.**
+  The value resolves through the same `discover_root` walk-up under the same
+  worktree boundary, so a stale or hallucinated path is a named error rather
+  than a silent bind. Two spellings are refused before the walk: a relative
+  path (it could only resolve against the server's own stale directory,
+  which is exactly what the parameter exists to bypass) and a path that is
+  not an existing directory (it sits in no worktree, so there is no boundary
+  to bound the walk, and a name that does not exist must not be able to
+  reach a registry by climbing).
+- **Resolution order is: launch `--root`, else the call's `root`, else the
+  client's declared roots, else the walk-up.** A launch pin and a call
+  `root` that resolve *different* registries is an error naming both trees —
+  two deliberate bindings that contradict each other are never reconciled
+  silently, in either direction. They are compared by resolved registry
+  (`provenance::resolve` on both sides), never as spelled, so a subdirectory
+  of the pin or a detour through `..` agrees with it. On agreement the pin is
+  what bound and the record says `flag`, not `call`: the binding would be the
+  same one either way.
+- **`root_source` becomes `cwd | flag | client_root | call`**, and the roots
+  report gains the outcome `call` (a call that names its own root does not
+  ask the client). Records stay `schema = 1` — the addition is additive — and
+  `run_status`'s `record` stays byte-identical to the CLI's `--json` (honesty
+  test 10).
+- **`expected_branch` is an assertion, checked after binding.** A mismatch
+  refuses the call naming the expected branch, the actual one, and the
+  resolved root. A detached HEAD is refused naming the detachment; a tree
+  with no git provenance is refused as unverifiable, because an assertion
+  that passes vacuously has answered a question nobody could check. (A
+  record stating absent provenance is honest; an assertion doing so is not.)
+  `expected_root` is subsumed — asserting a root you could bind to is the
+  weaker use of the same value — and `expected_head` was considered and
+  declined: callers rarely know their sha, and the detached-HEAD refusal
+  already names it.
+- **Both failures refuse at the call boundary: a tool error, never an
+  `InstrumentError` record.** An `InstrumentError` is a *record*, and a run
+  refused before it started measured nothing and has no store it could
+  honestly appear in — neither the tree the caller meant nor the tree the
+  server found may receive evidence about a run that never touched it. The
+  reason strings `root_mismatch` and `branch_mismatch` appear verbatim in the
+  messages and are contract, exactly as `Reason` strings are in records.
+- **Every MCP request refuses unknown arguments.** A misspelled
+  `expected_branch` would otherwise silently disable the assertion it was
+  meant to make — the caller believing a guard is armed that never was — and
+  a `root` offered to a read would be dropped rather than answered. Refusals
+  the SDK raises before the handler (an unknown argument) arrive as an
+  `isError` result rather than a JSON-RPC error; both are refusals that
+  started nothing.
+- **The tool description carries the instruction to pass the caller's
+  working directory.** That is the delivery mechanism, not documentation: it
+  rides the schema every client fetches, so it reaches precisely the callers
+  `roots` could not.
+- Per-call binding of *reads* remains a non-goal, as does reviving `roots`:
+  the roots path is kept beside the per-call one and still serves conforming
+  clients. Consequence, named here so nobody re-litigates it as a defect in
+  reads: a read still resolves a live binding for its `binding` report before
+  following the run's own tree, so a server launched outside any registry can
+  now `start_run` with a `root` and then fail to `run_status` it. Launching
+  the server at a registry root — what `.mcp.json` beside `panoptest.toml`
+  gives — is the configuration that has always been assumed.
+
 ## v0.3 contract amendments — 2026-08-17
 
 Worktrees broke the binding rule. A session that moves into a git worktree

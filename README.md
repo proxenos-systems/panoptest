@@ -118,8 +118,9 @@ the complete state-aware record; `get_output` retrieves a bounded excerpt,
 and `get_violations` pages the full violation list. MCP output/violation
 retrieval honors its documented 8192-byte hard caps.
 
-The server resolves the registry per call: the client's declared roots
-first, falling back to its own working directory.
+The server resolves the registry per call: a `--root` pinned at launch
+first, then the `root` named in the call itself, then the client's declared
+roots, then its own working directory.
 
 **Worktrees.** A server process keeps its launch directory for life, so a
 session that moves into a git worktree mid-flight leaves the server serving
@@ -127,11 +128,21 @@ the original checkout. MCP defines `roots` for exactly this, but Claude Code
 does not implement it — it advertises no `roots` capability and never
 answers `roots/list`
 ([anthropics/claude-code#3315](https://github.com/anthropics/claude-code/issues/3315),
-closed as not planned) — so on Claude Code the binding cannot follow the
-session. Start the session inside the worktree, or pass `--root <DIR>` to
-bind deliberately.
+closed as not planned).
 
-What panoptest guarantees instead is that a wrong binding is never silent.
+So say it in the call instead. `start_run` and `start_gate` take an optional
+`root`, and it *binds*: the run resolves the registry of the tree you name,
+whatever directory the server was launched in — a channel that needs nothing
+from the client but the call it was already making. A path with no registry,
+or one across a worktree boundary, is a named error rather than a silent bind
+to some other tree. `expected_branch` covers the other half, where the root
+is right and the checkout is not. Both refuse the call outright instead of
+recording a run, and a launch `--root` that contradicts a call `root` is an
+error naming both trees. Pinning `--root <DIR>` at launch, or starting the
+session inside the worktree, still work.
+
+When nobody passes anything, what panoptest guarantees is that a wrong
+binding is never silent.
 Every run records the config root and the git HEAD, branch, dirty flag and
 worktree it measured; `run_status` reports what the server is bound to now,
 whether the run you are reading came from that same tree, and — when the

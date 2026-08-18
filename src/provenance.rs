@@ -22,8 +22,9 @@ use serde::{Deserialize, Serialize};
 
 /// How the config root was chosen.
 ///
-/// The distinction is the audit trail. `ClientRoot` means the server asked
-/// the caller where it was actually working and was told; `Cwd` means it
+/// The distinction is the audit trail. `ClientRoot` and `Call` both mean the
+/// caller's own location decided the binding — asked for over the roots
+/// protocol, or stated outright in the tool call; `Cwd` means the server
 /// used the directory it happened to be launched in, which goes stale the
 /// moment a session moves. A record that cannot tell those apart cannot
 /// answer the only question that matters after a wrong verdict: was the
@@ -37,6 +38,10 @@ pub enum RootSource {
     Flag,
     /// Taken from the MCP client's declared roots.
     ClientRoot,
+    /// Named by the caller in the tool call itself. The binding follows the
+    /// session because the session said where it is — over the one channel
+    /// every client supports, whatever it does about `roots`.
+    Call,
 }
 
 impl RootSource {
@@ -47,6 +52,7 @@ impl RootSource {
             RootSource::Cwd => "cwd",
             RootSource::Flag => "flag",
             RootSource::ClientRoot => "client_root",
+            RootSource::Call => "call",
         }
     }
 }
@@ -431,12 +437,18 @@ mod tests {
     /// one source would be indistinguishable from two sources.
     #[test]
     fn root_source_has_one_spelling_everywhere() {
-        for source in [RootSource::Cwd, RootSource::Flag, RootSource::ClientRoot] {
+        for source in [
+            RootSource::Cwd,
+            RootSource::Flag,
+            RootSource::ClientRoot,
+            RootSource::Call,
+        ] {
             let json = serde_json::to_string(&source).unwrap();
             assert_eq!(json, format!("\"{}\"", source.as_str()), "{source:?}");
         }
         assert_eq!(RootSource::Cwd.as_str(), "cwd");
         assert_eq!(RootSource::Flag.as_str(), "flag");
         assert_eq!(RootSource::ClientRoot.as_str(), "client_root");
+        assert_eq!(RootSource::Call.as_str(), "call");
     }
 }

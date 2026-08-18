@@ -5,7 +5,9 @@
 //! external tools carry the load-bearing `e2e_` name prefix (they join the
 //! self-e2e filterset).
 
+use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -40,18 +42,25 @@ struct McpClient {
 
 impl McpClient {
     fn spawn(dir: &std::path::Path) -> Self {
-        Self::spawn_inner(dir, Vec::new())
+        Self::spawn_inner(dir, Vec::new(), &[])
     }
 
     /// A client that declares `roots` and answers with `roots`, the way a
     /// session-aware host does.
     fn spawn_with_roots(dir: &std::path::Path, roots: &[&std::path::Path]) -> Self {
-        Self::spawn_inner(dir, roots.iter().map(|p| file_uri(p)).collect())
+        Self::spawn_inner(dir, roots.iter().map(|p| file_uri(p)).collect(), &[])
     }
 
-    fn spawn_inner(dir: &std::path::Path, roots: Vec<String>) -> Self {
+    /// A server pinned at launch with `--root`: the deliberate binding a
+    /// per-call `root` may agree with, but must never silently override.
+    fn spawn_pinned(dir: &std::path::Path, pin: &std::path::Path) -> Self {
+        Self::spawn_inner(dir, Vec::new(), &[OsStr::new("--root"), pin.as_os_str()])
+    }
+
+    fn spawn_inner(dir: &std::path::Path, roots: Vec<String>, extra: &[&OsStr]) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_panoptest"))
             .arg("mcp")
+            .args(extra)
             .current_dir(dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -204,6 +213,104 @@ fn write_registry(dir: &std::path::Path, suites: &str) {
         format!("schema = 1\n\n{suites}"),
     )
     .unwrap();
+}
+
+/// A suite whose command exists on every runner and exits 0 at once. The
+/// name is what the assertions read: a run that reaches the wrong registry
+/// cannot find it.
+fn suite(name: &str) -> String {
+    format!("[suite.{name}]\ncmd = [\"cargo\", \"--version\"]\nparser = \"generic\"\n")
+}
+
+/// Run git in `dir`, failing the test on a non-zero exit.
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .status()
+        .expect("git is required for the binding tests");
+    assert!(status.success(), "git {args:?} failed in {}", dir.display());
+}
+
+/// A committed repository holding `suites`.
+///
+/// Quiesced deliberately: `git commit` may fork `gc --auto`, which outlives
+/// the command that started it and shows up under a parallel runner as a
+/// stray process holding a test's pipe open.
+fn commit_repo(dir: &std::path::Path, suites: &str) {
+    write_registry(dir, suites);
+    git(dir, &["-c", "init.defaultBranch=main", "init", "-q", "."]);
+    git(dir, &["config", "gc.auto", "0"]);
+    git(dir, &["config", "maintenance.auto", "false"]);
+    git(dir, &["add", "-A"]);
+    git(
+        dir,
+        &[
+            "-c",
+            "user.email=test@panoptest.invalid",
+            "-c",
+            "user.name=panoptest tests",
+            "commit",
+            "-q",
+            "-m",
+            "seed",
+        ],
+    );
+}
+
+/// A linked worktree at `.claude/worktrees/<branch>` — nested inside the
+/// checkout it branches from, exactly as Claude Code arranges them — with
+/// `suites` as its own registry, or none at all when `suites` is `None`.
+fn add_worktree(repo: &std::path::Path, branch: &str, suites: Option<&str>) -> PathBuf {
+    let linked = repo.join(".claude").join("worktrees").join(branch);
+    git(
+        repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            branch,
+            linked.to_str().unwrap(),
+        ],
+    );
+    match suites {
+        Some(text) => write_registry(&linked, text),
+        None => std::fs::remove_file(linked.join("panoptest.toml")).unwrap(),
+    }
+    linked
+}
+
+/// The spelling panoptest reports a path in: symlink-resolved, minus
+/// Windows' verbatim prefix — what `provenance::resolve` produces.
+///
+/// Message assertions must use it rather than the path the test spelled.
+/// Comparing against the latter passes on macOS only by accident, because
+/// the resolved `/private/var/…` happens to contain the raw `/var/…` as a
+/// substring; a platform where it did not would fail for no real reason.
+fn reported(path: &std::path::Path) -> String {
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let text = resolved.display().to_string();
+    text.strip_prefix(r"\\?\").unwrap_or(&text).to_string()
+}
+
+/// The text of a refusal, whichever layer produced it.
+///
+/// This server's own refusals are JSON-RPC errors; a request the SDK cannot
+/// even deserialize — an unknown argument — comes back instead as a result
+/// flagged `isError`, which is the MCP spec's shape for a tool-level error.
+/// Both are refusals that started nothing, and a test that knew only one
+/// shape would silently read the other as success.
+fn refusal(response: &Value) -> Option<String> {
+    if let Some(message) = response["error"]["message"].as_str() {
+        return Some(message.to_string());
+    }
+    let result = response.get("result")?;
+    if result["isError"] == json!(true) {
+        return Some(result["content"][0]["text"].as_str()?.to_string());
+    }
+    None
 }
 
 #[test]
@@ -974,45 +1081,11 @@ fn mcp_refuses_an_unresolvable_client_root_instead_of_falling_back() {
     // A committed repo whose nested worktree carries no registry — the
     // shape of a Claude Code worktree branched from before adoption.
     let repo = Scratch::outside_repo("mcp-roots-noreg-repo");
-    write_registry(
+    commit_repo(
         repo.path(),
         "[suite.from_parent_checkout]\ncmd = [\"true\"]\nparser = \"generic\"\n",
     );
-    let git = |args: &[&str]| {
-        let status = Command::new("git")
-            .arg("-C")
-            .arg(repo.path())
-            .args(args)
-            .status()
-            .expect("git is required for this test");
-        assert!(status.success(), "git {args:?}");
-    };
-    git(&["-c", "init.defaultBranch=main", "init", "-q", "."]);
-    // No background gc: a stray maintenance process outlives the command
-    // and reads as a leaked test process under a parallel runner.
-    git(&["config", "gc.auto", "0"]);
-    git(&["config", "maintenance.auto", "false"]);
-    git(&["add", "-A"]);
-    git(&[
-        "-c",
-        "user.email=test@panoptest.invalid",
-        "-c",
-        "user.name=panoptest tests",
-        "commit",
-        "-q",
-        "-m",
-        "seed",
-    ]);
-    let linked = repo.path().join(".claude/worktrees/side");
-    git(&[
-        "worktree",
-        "add",
-        "-q",
-        "-b",
-        "side",
-        linked.to_str().unwrap(),
-    ]);
-    std::fs::remove_file(linked.join("panoptest.toml")).unwrap();
+    let linked = add_worktree(repo.path(), "side", None);
 
     let mut client = McpClient::spawn_with_roots(launch.path(), &[&linked]);
     let listed = client.call_tool("list_suites", json!({}));
@@ -1034,4 +1107,378 @@ fn mcp_refuses_an_unresolvable_client_root_instead_of_falling_back() {
     let again = client.call_tool("list_gates", json!({}));
     assert!(again.get("error").is_some(), "{again}");
     assert_eq!(client.close(), Some(0));
+}
+
+/// The gap v0.3 could not close, closed at the wire.
+///
+/// The server is launched in one checkout; the caller names another in the
+/// call itself. Discriminates against ignoring the parameter and against
+/// asserting without binding: the suite exists ONLY in the worktree, so
+/// either mistake fails with "not registered" instead of running.
+#[test]
+fn mcp_call_root_binds_the_named_worktree() {
+    let launch = Scratch::outside_repo("mcp-call-root-launch");
+    write_registry(launch.path(), &suite("from_launch_dir"));
+    let repo = Scratch::outside_repo("mcp-call-root-repo");
+    commit_repo(repo.path(), &suite("from_parent_checkout"));
+    let side = add_worktree(repo.path(), "side", Some(&suite("from_worktree")));
+
+    let mut client = McpClient::spawn(launch.path());
+    let started = client.call_tool(
+        "start_run",
+        json!({"suite": "from_worktree", "root": side.to_str().unwrap()}),
+    );
+    let body = &started["result"]["structuredContent"];
+    let run_id = body["run_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the call's root must bind: {started}"))
+        .to_string();
+    assert_eq!(body["context"]["root_source"], "call", "{started}");
+    assert_eq!(
+        body["context"]["git"]["branch"], "side",
+        "the record must name the checkout it measured: {started}"
+    );
+    assert_eq!(
+        body["roots"]["outcome"], "call",
+        "a call that names its own root needs nothing from the client: {started}"
+    );
+    assert_eq!(
+        std::fs::canonicalize(body["context"]["config_root"].as_str().unwrap()).unwrap(),
+        std::fs::canonicalize(&side).unwrap()
+    );
+
+    // The evidence landed in the tree the caller named, and in no other.
+    assert!(
+        side.join(".panoptest")
+            .join("runs")
+            .join(&run_id)
+            .join("meta.json")
+            .is_file(),
+        "the run store must be the worktree's"
+    );
+    for other in [launch.path(), repo.path()] {
+        assert!(
+            !other.join(".panoptest").exists(),
+            "a run bound elsewhere wrote to `{}`",
+            other.display()
+        );
+    }
+    poll_until_state(&mut client, &run_id, "finished");
+}
+
+/// A root that resolves nothing is refused, and refusing writes nowhere.
+///
+/// Each probe names a suite the LAUNCH directory has, so a `root` that were
+/// quietly ignored would succeed and record a run there — which is the whole
+/// failure, reached by a new route. Nothing may be recorded in the tree the
+/// caller meant either: a run refused before it started measured nothing,
+/// and has no store it could honestly appear in.
+#[test]
+fn mcp_call_root_that_resolves_nothing_is_refused_and_records_nothing() {
+    let launch = Scratch::outside_repo("mcp-call-root-bad-launch");
+    write_registry(launch.path(), &suite("from_launch_dir"));
+    let bare = Scratch::outside_repo("mcp-call-root-bare");
+    // A registry-bearing checkout whose nested worktree has none: the shape
+    // where climbing out lands on a real, perfectly loadable registry.
+    let repo = Scratch::outside_repo("mcp-call-root-noreg");
+    commit_repo(repo.path(), &suite("from_parent_checkout"));
+    let side = add_worktree(repo.path(), "side", None);
+
+    let mut client = McpClient::spawn(launch.path());
+    for (label, root, needle) in [
+        ("no registry", bare.path().to_path_buf(), "panoptest init"),
+        (
+            "across the worktree boundary",
+            side.clone(),
+            "outside this git worktree",
+        ),
+        (
+            "nonexistent",
+            bare.path().join("no-such-dir"),
+            "not an existing directory",
+        ),
+        ("relative", PathBuf::from("."), "absolute"),
+    ] {
+        let response = client.call_tool(
+            "start_run",
+            json!({"suite": "from_launch_dir", "root": root.to_str().unwrap()}),
+        );
+        let message =
+            refusal(&response).unwrap_or_else(|| panic!("{label} was not refused: {response}"));
+        assert!(message.contains(needle), "{label}: {message}");
+    }
+    for dir in [launch.path(), bare.path(), repo.path(), side.as_path()] {
+        assert!(
+            !dir.join(".panoptest").exists(),
+            "a refused call recorded a run in `{}`",
+            dir.display()
+        );
+    }
+    // The server keeps serving: a refused binding is a per-call error.
+    assert_eq!(
+        suite_names(&client.call_tool("list_suites", json!({}))),
+        ["from_launch_dir"]
+    );
+    assert_eq!(client.close(), Some(0));
+}
+
+/// Two deliberate bindings that disagree are refused, naming both.
+///
+/// Discriminates against silently letting either win: a pin that overrode
+/// the call would run the wrong tree, and a call that overrode the pin would
+/// defeat the point of pinning. The caller told only one of the two trees
+/// could not tell which to change.
+#[test]
+fn mcp_call_root_against_a_different_launch_pin_names_both() {
+    let pinned = Scratch::outside_repo("mcp-call-root-pin");
+    write_registry(pinned.path(), &suite("from_pin"));
+    let other = Scratch::outside_repo("mcp-call-root-other");
+    write_registry(other.path(), &suite("from_other"));
+
+    let mut client = McpClient::spawn_pinned(pinned.path(), pinned.path());
+    let response = client.call_tool(
+        "start_run",
+        json!({"suite": "from_other", "root": other.path().to_str().unwrap()}),
+    );
+    let message =
+        refusal(&response).unwrap_or_else(|| panic!("the conflict was not refused: {response}"));
+    assert!(message.contains("root_mismatch"), "{message}");
+    // Echoed as each side spelled them — the pin as it was passed on argv,
+    // the call root as it arrived in the call — so the caller can match the
+    // refusal against what it wrote. Not `reported()`, which is for paths
+    // panoptest resolved itself.
+    for dir in [pinned.path(), other.path()] {
+        assert!(
+            message.contains(dir.to_str().unwrap()),
+            "both trees must be named; `{}` is missing from: {message}",
+            dir.display()
+        );
+    }
+    for dir in [pinned.path(), other.path()] {
+        assert!(
+            !dir.join(".panoptest").exists(),
+            "a refused conflict recorded a run in `{}`",
+            dir.display()
+        );
+    }
+    // The pin still serves everything else.
+    assert_eq!(
+        suite_names(&client.call_tool("list_suites", json!({}))),
+        ["from_pin"]
+    );
+    assert_eq!(client.close(), Some(0));
+}
+
+/// A pin and a call root that resolve the SAME registry are not a conflict.
+///
+/// Two spellings that a raw comparison would call different: a subdirectory
+/// that only agrees after the walk-up, and a detour through `..` that only
+/// agrees after resolution. Discriminates against comparing paths as given —
+/// which would refuse every benign difference in spelling and leave the
+/// conflict rule firing on agreements. The pin is what bound either way, so
+/// the record says `flag`.
+#[test]
+fn mcp_call_root_agreeing_with_the_launch_pin_is_accepted() {
+    let pinned = Scratch::outside_repo("mcp-call-root-agree");
+    write_registry(pinned.path(), &suite("from_pin"));
+    let nested = pinned.path().join("crates").join("inner");
+    std::fs::create_dir_all(&nested).unwrap();
+
+    let mut client = McpClient::spawn_pinned(pinned.path(), pinned.path());
+    for (label, root) in [
+        ("a subdirectory of the pin", nested.clone()),
+        (
+            "the pin, spelled the long way",
+            nested.join("..").join(".."),
+        ),
+    ] {
+        let started = client.call_tool(
+            "start_run",
+            json!({"suite": "from_pin", "root": root.to_str().unwrap()}),
+        );
+        let body = &started["result"]["structuredContent"];
+        let run_id = body["run_id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{label} must not be refused: {started}"))
+            .to_string();
+        assert_eq!(body["context"]["root_source"], "flag", "{label}: {started}");
+        assert_eq!(body["roots"]["outcome"], "pinned", "{label}: {started}");
+        assert_eq!(
+            std::fs::canonicalize(body["context"]["config_root"].as_str().unwrap()).unwrap(),
+            std::fs::canonicalize(pinned.path()).unwrap(),
+            "{label}"
+        );
+        poll_until_state(&mut client, &run_id, "finished");
+    }
+}
+
+/// The case a root cannot catch: the tree is right and the checkout is not.
+#[test]
+fn mcp_expected_branch_gates_the_start() {
+    let repo = Scratch::outside_repo("mcp-expected-branch");
+    commit_repo(repo.path(), &suite("ok"));
+    let mut client = McpClient::spawn(repo.path());
+
+    let refused = client.call_tool(
+        "start_run",
+        json!({"suite": "ok", "expected_branch": "agent/fix-x"}),
+    );
+    let message =
+        refusal(&refused).unwrap_or_else(|| panic!("the wrong branch ran anyway: {refused}"));
+    for needle in ["branch_mismatch", "agent/fix-x", "main"] {
+        assert!(
+            message.contains(needle),
+            "`{needle}` missing from: {message}"
+        );
+    }
+    assert!(
+        message.contains(&reported(repo.path())),
+        "the resolved root must be named: {message}"
+    );
+    assert!(
+        !repo.path().join(".panoptest").exists(),
+        "a refused assertion recorded a run"
+    );
+
+    // A gate, not a wall: the matching assertion runs.
+    let started = client.call_tool(
+        "start_run",
+        json!({"suite": "ok", "expected_branch": "main"}),
+    );
+    let run_id = started["result"]["structuredContent"]["run_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a matching branch must run: {started}"))
+        .to_string();
+    poll_until_state(&mut client, &run_id, "finished");
+
+    // A detached HEAD has no branch to compare, and saying so beats
+    // comparing against a name git never gave.
+    git(repo.path(), &["checkout", "-q", "--detach"]);
+    let detached = client.call_tool(
+        "start_run",
+        json!({"suite": "ok", "expected_branch": "main"}),
+    );
+    let message = refusal(&detached)
+        .unwrap_or_else(|| panic!("a detached HEAD matched a branch: {detached}"));
+    assert!(message.contains("branch_mismatch"), "{message}");
+    assert!(message.contains("detached"), "{message}");
+}
+
+/// An assertion that cannot be checked must fail, not pass.
+///
+/// Discriminates against treating absent provenance the way the record does
+/// (absent, and fine): a record states what it found, but an assertion
+/// answers a caller's question, and answering "yes" to a question nobody
+/// could check is the instrument lie this crate exists to refuse.
+#[test]
+fn mcp_expected_branch_cannot_pass_vacuously() {
+    let bare = Scratch::outside_repo("mcp-expected-branch-bare");
+    write_registry(bare.path(), &suite("ok"));
+    // A temp dir sits under a repository on some machines; only assert the
+    // contract where the tree genuinely has no git identity.
+    let in_repo = Command::new("git")
+        .arg("-C")
+        .arg(bare.path())
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .is_ok_and(|out| out.status.success());
+    if in_repo {
+        return;
+    }
+    let mut client = McpClient::spawn(bare.path());
+    let response = client.call_tool(
+        "start_run",
+        json!({"suite": "ok", "expected_branch": "main"}),
+    );
+    let message = refusal(&response)
+        .unwrap_or_else(|| panic!("an unverifiable assertion passed: {response}"));
+    assert!(message.contains("branch_mismatch"), "{message}");
+    assert!(message.contains("cannot be verified"), "{message}");
+    assert!(
+        !bare.path().join(".panoptest").exists(),
+        "a refused assertion recorded a run"
+    );
+}
+
+/// An argument nobody understands is refused, never dropped.
+///
+/// A misspelled assertion that silently does nothing is the quiet failure
+/// this crate exists to eliminate — the caller believes a guard is in place
+/// that was never armed. Discriminates against serde's lenient default,
+/// under which both calls below succeed.
+#[test]
+fn mcp_unknown_arguments_are_refused() {
+    let scratch = Scratch::new("mcp-unknown-args");
+    write_registry(scratch.path(), &suite("ok"));
+    let id = "20260101-000000Z-5-000001";
+    seed_finished_run(scratch.path(), id, "");
+    let mut client = McpClient::spawn(scratch.path());
+
+    let typo = client.call_tool(
+        "start_run",
+        json!({"suite": "ok", "expected_brnch": "main"}),
+    );
+    let message = refusal(&typo).unwrap_or_else(|| panic!("a typo'd assertion ran: {typo}"));
+    assert!(message.contains("expected_brnch"), "{message}");
+
+    // Reads follow the run's own tree by design; a `root` offered to one
+    // asks to point it away from the store holding its evidence.
+    let redirect = client.call_tool("run_status", json!({"run_id": id, "root": "/tmp"}));
+    assert!(
+        refusal(&redirect).is_some(),
+        "a read must refuse a root rather than ignore it: {redirect}"
+    );
+    // And the same read without it is perfectly ordinary.
+    let plain = client.call_tool("run_status", json!({"run_id": id}));
+    assert_eq!(
+        plain["result"]["structuredContent"]["state"], "finished",
+        "{plain}"
+    );
+}
+
+/// The tool schema carries the instruction to pass the caller's directory.
+///
+/// This is the delivery mechanism, not documentation: `roots` failed because
+/// the client had to implement something, while the schema is fetched by
+/// every client there is. A silently reworded description would leave the
+/// parameter present and unused, which is the state this whole release
+/// exists to leave behind.
+#[test]
+fn mcp_start_tools_advertise_the_binding_parameters() {
+    let scratch = Scratch::new("mcp-start-schema");
+    write_registry(scratch.path(), "");
+    let mut client = McpClient::spawn(scratch.path());
+    let tools = client.request("tools/list", json!({}));
+    let listed = tools["result"]["tools"].as_array().unwrap();
+
+    for name in ["start_run", "start_gate"] {
+        let tool = listed
+            .iter()
+            .find(|tool| tool["name"] == json!(name))
+            .unwrap_or_else(|| panic!("{name} is not advertised"));
+        assert!(
+            tool["description"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("Pass `root`"),
+            "{name} does not tell the caller to pass its root: {tool}"
+        );
+        let properties = &tool["inputSchema"]["properties"];
+        assert!(
+            properties["expected_branch"].is_object(),
+            "{name} lost expected_branch: {tool}"
+        );
+        let description = properties["root"]["description"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{name}'s root has no description: {tool}"));
+        assert!(
+            description.contains("current working directory"),
+            "{name}'s root must say which directory to pass: {description}"
+        );
+        assert_eq!(
+            tool["inputSchema"]["additionalProperties"],
+            json!(false),
+            "{name} must refuse unknown arguments: {tool}"
+        );
+    }
 }

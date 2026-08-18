@@ -1,9 +1,19 @@
 # PRD: caller-supplied binding — `root` and `expected_branch` on `start_run`
 
-> Status: **proposed**, not scheduled. Written 2026-08-17 at the close of
-> v0.3 (`agent/v0-3-worktree-binding`), which shipped the visibility half
-> of this problem. Nothing here is contract until a kickoff amendment
-> adopts it.
+> Status: **adopted** and shipped in v0.4 (2026-08-18,
+> `agent/v0-4-caller-supplied-binding`). Written 2026-08-17 at the close of
+> v0.3 (`agent/v0-3-worktree-binding`), which shipped the visibility half of
+> this problem. The contract now lives in the v0.4 amendment section of
+> `docs/kickoff-v0.md`; this file is kept as the reasoning that produced it.
+>
+> The open questions below resolved as: **`expected_head` — declined**
+> (YAGNI; callers rarely know their sha, and the detached-HEAD refusal
+> already names it). **Matching pin and call root — accepted silently**,
+> compared by resolved registry rather than as spelled, so a subdirectory of
+> the pin or a detour through `..` agrees; the pin is what bound, so the
+> record says `flag`. One question the PRD did not ask was settled too:
+> every request now refuses unknown arguments, so a misspelled assertion
+> cannot silently disable itself.
 
 ## Problem
 
