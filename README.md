@@ -116,9 +116,29 @@ session: `list_suites`/`list_gates` inspect the registry;
 `start_run`/`start_gate` return a run id immediately; `run_status` polls
 the complete state-aware record; `get_output` retrieves a bounded excerpt,
 and `get_violations` pages the full violation list. MCP output/violation
-retrieval honors its documented 8192-byte hard caps. The server
-resolves the registry from its working directory, so the `.mcp.json` must
-live in the repo whose suites it serves.
+retrieval honors its documented 8192-byte hard caps.
+
+The server resolves the registry per call: the client's declared roots
+first, falling back to its own working directory.
+
+**Worktrees.** A server process keeps its launch directory for life, so a
+session that moves into a git worktree mid-flight leaves the server serving
+the original checkout. MCP defines `roots` for exactly this, but Claude Code
+does not implement it — it advertises no `roots` capability and never
+answers `roots/list`
+([anthropics/claude-code#3315](https://github.com/anthropics/claude-code/issues/3315),
+closed as not planned) — so on Claude Code the binding cannot follow the
+session. Start the session inside the worktree, or pass `--root <DIR>` to
+bind deliberately.
+
+What panoptest guarantees instead is that a wrong binding is never silent.
+Every run records the config root and the git HEAD, branch, dirty flag and
+worktree it measured; `run_status` reports what the server is bound to now,
+whether the run you are reading came from that same tree, and — when the
+client's roots were not followed — why. Registry discovery also refuses to
+climb out of the git worktree it starts in, so a worktree without its own
+`panoptest.toml` is an error naming `panoptest init` rather than a silent
+bind to the parent checkout.
 
 ## Non-goals (v0)
 

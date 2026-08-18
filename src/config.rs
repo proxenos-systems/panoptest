@@ -13,6 +13,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use thiserror::Error;
 
+use crate::provenance::RootSource;
 use crate::template;
 
 pub const DEFAULT_RETENTION_RUNS: u32 = 20;
@@ -29,6 +30,10 @@ pub enum ConfigError {
     Parse(String),
     #[error("panoptest.toml: unsupported schema {0} (this panoptest understands schema 1)")]
     Schema(i64),
+    #[error(
+        "panoptest.toml found at `{found}`, outside this git worktree (`{worktree}`); run `panoptest init` here, or pass --root to bind deliberately"
+    )]
+    OutsideWorktree { found: PathBuf, worktree: PathBuf },
     #[error("suite `{suite}`: {msg}")]
     Suite { suite: String, msg: String },
     #[error("gate `{gate}`: {msg}")]
@@ -98,6 +103,10 @@ pub struct Gate {
 pub struct Registry {
     /// The directory containing `panoptest.toml`.
     pub root: PathBuf,
+    /// How `root` was chosen. Travels into every run this registry
+    /// produces: a record that cannot say how it found its tree cannot be
+    /// audited when it turns out to have found the wrong one.
+    pub root_source: RootSource,
     pub retention_runs: u32,
     pub suites: BTreeMap<String, Suite>,
     pub gates: BTreeMap<String, Gate>,
@@ -163,12 +172,34 @@ struct RawSuite {
 
 // ---- loading ---------------------------------------------------------------
 
-/// Walk upward from `start` to the nearest directory holding `panoptest.toml`.
+/// Walk upward from `start` to the nearest directory holding
+/// `panoptest.toml`, without leaving the git worktree `start` sits in.
+///
+/// The boundary is the whole point. Worktrees commonly live *inside* the
+/// checkout they branch from (Claude Code puts them under
+/// `.claude/worktrees/`), so an unbounded walk from a worktree that has no
+/// registry of its own climbs out and binds to the parent checkout's — and
+/// then reports a confident verdict about a tree the caller never named.
+/// Refusing is the honest answer; the error names the fix.
+///
+/// Outside a repository, or with git unavailable, there is no boundary to
+/// enforce and the walk is unbounded as before: this may not make panoptest
+/// harder to use than it was.
 pub fn discover_root(start: &Path) -> Result<PathBuf, ConfigError> {
+    let boundary = crate::provenance::worktree_root(start).map(|root| resolve(&root));
     let mut dir = start;
     loop {
         if dir.join("panoptest.toml").is_file() {
             return Ok(dir.to_path_buf());
+        }
+        if boundary.as_deref() == Some(resolve(dir).as_path()) {
+            return Err(match nearest_above(dir) {
+                Some(found) => ConfigError::OutsideWorktree {
+                    found,
+                    worktree: dir.to_path_buf(),
+                },
+                None => ConfigError::NotFound(start.to_path_buf()),
+            });
         }
         match dir.parent() {
             Some(parent) => dir = parent,
@@ -177,13 +208,34 @@ pub fn discover_root(start: &Path) -> Result<PathBuf, ConfigError> {
     }
 }
 
+/// Symlink-resolved form for comparison only. `--show-toplevel` resolves
+/// symlinks and the caller's path generally has not (`/var` vs
+/// `/private/var` on macOS), so comparing the two verbatim would never
+/// match and the boundary would silently never apply.
+fn resolve(dir: &Path) -> PathBuf {
+    std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())
+}
+
+/// The nearest `panoptest.toml` strictly above `dir` — used only to say
+/// which registry was refused, so the error can name it.
+fn nearest_above(dir: &Path) -> Option<PathBuf> {
+    let mut cursor = dir.parent()?;
+    loop {
+        if cursor.join("panoptest.toml").is_file() {
+            return Some(cursor.to_path_buf());
+        }
+        cursor = cursor.parent()?;
+    }
+}
+
 /// Load and validate `<root>/panoptest.toml`.
-pub fn load(root: &Path) -> Result<Registry, ConfigError> {
+pub fn load(root: &Path, root_source: RootSource) -> Result<Registry, ConfigError> {
     let path = root.join("panoptest.toml");
     let text = std::fs::read_to_string(&path).map_err(|e| ConfigError::Io(path.clone(), e))?;
     let (retention_runs, suites, gates) = parse_registry(&text)?;
     Ok(Registry {
         root: root.to_path_buf(),
+        root_source,
         retention_runs,
         suites,
         gates,
@@ -550,5 +602,96 @@ suites = ["a", "b"]
         std::fs::write(base.join("panoptest.toml"), "schema = 1\n").unwrap();
         assert_eq!(discover_root(&nested).unwrap(), base);
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A scratch repository holding a registry, plus a linked worktree that
+    /// does not — the shape Claude Code creates under `.claude/worktrees/`.
+    fn repo_with_worktree(name: &str) -> (PathBuf, PathBuf) {
+        let main =
+            std::env::temp_dir().join(format!("panoptest-cfg-wt-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&main);
+        std::fs::create_dir_all(&main).unwrap();
+        let git = |dir: &Path, args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .status()
+                .expect("git is required for the boundary tests");
+            assert!(status.success(), "git {args:?}");
+        };
+        git(&main, &["-c", "init.defaultBranch=main", "init", "-q", "."]);
+        // No background gc: a stray maintenance process outlives the
+        // command and reads as a leaked test process under a parallel
+        // runner.
+        git(&main, &["config", "gc.auto", "0"]);
+        git(&main, &["config", "maintenance.auto", "false"]);
+        std::fs::write(main.join("panoptest.toml"), "schema = 1\n").unwrap();
+        git(&main, &["add", "."]);
+        git(
+            &main,
+            &[
+                "-c",
+                "user.email=test@panoptest.invalid",
+                "-c",
+                "user.name=panoptest tests",
+                "commit",
+                "-q",
+                "-m",
+                "seed",
+            ],
+        );
+        // Nested inside the checkout, exactly as Claude Code arranges them.
+        let linked = main.join(".claude/worktrees/side");
+        git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "side",
+                linked.to_str().unwrap(),
+            ],
+        );
+        std::fs::remove_file(linked.join("panoptest.toml")).unwrap();
+        (main, linked)
+    }
+
+    /// The founding case for the boundary. Discriminates against the
+    /// unbounded walk, which climbs out of the worktree and happily returns
+    /// the parent checkout's registry — a green verdict about a tree the
+    /// caller never named.
+    #[test]
+    fn discover_root_refuses_to_leave_the_worktree() {
+        let (main, linked) = repo_with_worktree("escape");
+        match discover_root(&linked) {
+            Err(ConfigError::OutsideWorktree { found, worktree }) => {
+                assert_eq!(resolve(&found), resolve(&main));
+                assert_eq!(resolve(&worktree), resolve(&linked));
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        let message = discover_root(&linked).unwrap_err().to_string();
+        assert!(message.contains("panoptest init"), "{message}");
+        std::fs::remove_dir_all(&main).unwrap();
+    }
+
+    /// The boundary bounds the walk; it does not break it. A worktree with
+    /// its own registry resolves to itself, from any depth inside it.
+    #[test]
+    fn discover_root_resolves_within_the_worktree() {
+        let (main, linked) = repo_with_worktree("inside");
+        std::fs::write(linked.join("panoptest.toml"), "schema = 1\n").unwrap();
+        assert_eq!(discover_root(&linked).unwrap(), linked);
+
+        let deep = linked.join("crates/inner/src");
+        std::fs::create_dir_all(&deep).unwrap();
+        assert_eq!(
+            resolve(&discover_root(&deep).unwrap()),
+            resolve(&linked),
+            "walking up inside one worktree is normal and must still work"
+        );
+        std::fs::remove_dir_all(&main).unwrap();
     }
 }

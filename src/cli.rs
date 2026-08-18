@@ -3,13 +3,14 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use time::OffsetDateTime;
 
 use crate::parsers::{self, ParseOutcome};
+use crate::provenance::{self, RootSource};
 use crate::runner::{self, RawResult, RunSpec};
 use crate::store::{
     GateMemberRecord, GateMemberState, RunRecord, RunState, RunTarget, Store, env_names,
@@ -26,8 +27,38 @@ use crate::{config, exit, report, template};
     arg_required_else_help = true
 )]
 pub struct Cli {
+    /// Directory holding panoptest.toml, bypassing the upward search
+    #[arg(long, global = true, value_name = "DIR")]
+    pub root: Option<PathBuf>,
+    /// How --root was chosen; recorded in the run. Set by the MCP facade,
+    /// which knows whether it asked the client or fell back to its cwd.
+    #[arg(long, global = true, value_name = "SOURCE", hide = true)]
+    pub root_source: Option<RootSourceArg>,
     #[command(subcommand)]
     pub cmd: Cmd,
+}
+
+/// The clap mirror of [`RootSource`]. Kept separate so the record type
+/// stays free of argv concerns; the spellings are asserted equal in
+/// `provenance`.
+#[derive(Copy, Clone, Debug, ValueEnum)]
+pub enum RootSourceArg {
+    #[value(name = "cwd")]
+    Cwd,
+    #[value(name = "flag")]
+    Flag,
+    #[value(name = "client_root")]
+    ClientRoot,
+}
+
+impl From<RootSourceArg> for RootSource {
+    fn from(arg: RootSourceArg) -> Self {
+        match arg {
+            RootSourceArg::Cwd => RootSource::Cwd,
+            RootSourceArg::Flag => RootSource::Flag,
+            RootSourceArg::ClientRoot => RootSource::ClientRoot,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -133,15 +164,19 @@ pub struct OutputArgs {
 
 /// Run one parsed command to completion and return the process exit code.
 pub fn dispatch(cli: Cli) -> u8 {
+    let selection = RootSelection {
+        root: cli.root.as_deref(),
+        source: cli.root_source.map(RootSource::from),
+    };
     let outcome = match cli.cmd {
-        Cmd::Init => cmd_init().map(|()| exit::EXPECTATION_MET),
-        Cmd::List => cmd_list().map(|()| exit::EXPECTATION_MET),
-        Cmd::Run(args) => cmd_run(args),
-        Cmd::Check(args) => cmd_check(args),
-        Cmd::Runs => cmd_runs().map(|()| exit::EXPECTATION_MET),
-        Cmd::Show(args) => cmd_show(args),
-        Cmd::Output(args) => cmd_output(args).map(|()| exit::EXPECTATION_MET),
-        Cmd::Mcp => crate::mcp::serve().map(|()| exit::EXPECTATION_MET),
+        Cmd::Init => cmd_init(selection).map(|()| exit::EXPECTATION_MET),
+        Cmd::List => cmd_list(selection).map(|()| exit::EXPECTATION_MET),
+        Cmd::Run(args) => cmd_run(args, selection),
+        Cmd::Check(args) => cmd_check(args, selection),
+        Cmd::Runs => cmd_runs(selection).map(|()| exit::EXPECTATION_MET),
+        Cmd::Show(args) => cmd_show(args, selection),
+        Cmd::Output(args) => cmd_output(args, selection).map(|()| exit::EXPECTATION_MET),
+        Cmd::Mcp => crate::mcp::serve(cli.root).map(|()| exit::EXPECTATION_MET),
     };
     match outcome {
         Ok(code) => code,
@@ -156,11 +191,53 @@ fn current_dir() -> Result<std::path::PathBuf, String> {
     std::env::current_dir().map_err(|e| format!("cannot determine the working directory: {e}"))
 }
 
-/// Load the registry for the repo containing the working directory.
-fn load_registry() -> Result<config::Registry, String> {
-    let cwd = current_dir()?;
-    let root = config::discover_root(&cwd).map_err(|e| e.to_string())?;
-    config::load(&root).map_err(|e| e.to_string())
+/// Resolve the config root: `--root` when given, else the upward search
+/// from the working directory.
+///
+/// `--root` is the deliberate escape hatch — it names a directory outright
+/// and so is not subject to the worktree boundary. Someone who spells the
+/// path has said which tree they mean.
+pub fn resolve_root(
+    root_override: Option<&Path>,
+    source_override: Option<RootSource>,
+) -> Result<(PathBuf, RootSource), String> {
+    match root_override {
+        Some(dir) => {
+            if !dir.join("panoptest.toml").is_file() {
+                return Err(format!(
+                    "no panoptest.toml in `{}` (--root names the directory holding it)",
+                    dir.display()
+                ));
+            }
+            // Absent a stated source this is a hand-spelled path; the
+            // facade overrides it with how it actually chose.
+            Ok((
+                dir.to_path_buf(),
+                source_override.unwrap_or(RootSource::Flag),
+            ))
+        }
+        None => {
+            let cwd = current_dir()?;
+            let root = config::discover_root(&cwd).map_err(|e| e.to_string())?;
+            Ok((root, RootSource::Cwd))
+        }
+    }
+}
+
+/// Load the registry for the resolved config root.
+fn load_registry(selection: RootSelection<'_>) -> Result<config::Registry, String> {
+    let (root, source) = resolve_root(selection.root, selection.source)?;
+    config::load(&root, source).map_err(|e| e.to_string())
+}
+
+/// The root selection as the argv stated it, threaded to every command.
+///
+/// Distinct from the MCP facade's `Binding`, which describes what the
+/// server resolved for one call; this is only what the caller asked for.
+#[derive(Copy, Clone)]
+pub struct RootSelection<'a> {
+    pub root: Option<&'a Path>,
+    pub source: Option<RootSource>,
 }
 
 const INIT_TEMPLATE: &str = "\
@@ -181,8 +258,11 @@ schema = 1
 
 const GITIGNORE_LINE: &str = "/.panoptest/";
 
-fn cmd_init() -> Result<(), String> {
-    let cwd = current_dir()?;
+fn cmd_init(selection: RootSelection<'_>) -> Result<(), String> {
+    let cwd = match selection.root {
+        Some(dir) => dir.to_path_buf(),
+        None => current_dir()?,
+    };
     let manifest = cwd.join("panoptest.toml");
     if manifest.exists() {
         return Err("panoptest.toml already exists here; not overwriting".to_string());
@@ -219,8 +299,8 @@ fn append_gitignore_line(path: &Path) -> std::io::Result<bool> {
     Ok(true)
 }
 
-fn cmd_runs() -> Result<(), String> {
-    let registry = load_registry()?;
+fn cmd_runs(selection: RootSelection<'_>) -> Result<(), String> {
+    let registry = load_registry(selection)?;
     let store = Store::open(&registry.root);
     let ids = store.list_roots().map_err(|e| e.to_string())?;
     if ids.is_empty() {
@@ -340,6 +420,7 @@ fn execute_suite(
             cwd: suite.cwd.clone(),
             env_names: env_names(&env),
         },
+        context: Some(provenance::capture(&registry.root, registry.root_source)),
         started: now_rfc3339(),
         finished: None,
         duration_secs: None,
@@ -394,8 +475,8 @@ fn execute_suite(
     Ok(record)
 }
 
-fn cmd_run(args: RunArgs) -> Result<u8, String> {
-    let registry = load_registry()?;
+fn cmd_run(args: RunArgs, selection: RootSelection<'_>) -> Result<u8, String> {
+    let registry = load_registry(selection)?;
     let suite = registry.suite(&args.suite).map_err(|e| e.to_string())?;
     let given = parse_params(&args.params, "suite", &suite.name, &suite.params)?;
     let record = execute_suite(
@@ -415,8 +496,8 @@ fn cmd_run(args: RunArgs) -> Result<u8, String> {
     Ok(record.verdict.as_ref().expect("just set").exit_code())
 }
 
-fn cmd_check(args: CheckArgs) -> Result<u8, String> {
-    let registry = load_registry()?;
+fn cmd_check(args: CheckArgs, selection: RootSelection<'_>) -> Result<u8, String> {
+    let registry = load_registry(selection)?;
     let gate = registry
         .gate(&args.gate)
         .map_err(|e| e.to_string())?
@@ -457,6 +538,7 @@ fn cmd_check(args: CheckArgs) -> Result<u8, String> {
             name: gate.name.clone(),
             members,
         },
+        context: Some(provenance::capture(&registry.root, registry.root_source)),
         started: now_rfc3339(),
         finished: None,
         duration_secs: None,
@@ -557,8 +639,8 @@ fn cmd_check(args: CheckArgs) -> Result<u8, String> {
     Ok(record.verdict.as_ref().expect("just set").exit_code())
 }
 
-fn cmd_show(args: ShowArgs) -> Result<u8, String> {
-    let registry = load_registry()?;
+fn cmd_show(args: ShowArgs, selection: RootSelection<'_>) -> Result<u8, String> {
+    let registry = load_registry(selection)?;
     let store = Store::open(&registry.root);
     let record = store
         .read_record_full(&args.run_id)
@@ -602,8 +684,8 @@ fn cmd_show(args: ShowArgs) -> Result<u8, String> {
     }
 }
 
-fn cmd_output(args: OutputArgs) -> Result<(), String> {
-    let registry = load_registry()?;
+fn cmd_output(args: OutputArgs, selection: RootSelection<'_>) -> Result<(), String> {
+    let registry = load_registry(selection)?;
     let store = Store::open(&registry.root);
     let selection = crate::output::Selection {
         grep: args
@@ -641,8 +723,8 @@ fn cmd_output(args: OutputArgs) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_list() -> Result<(), String> {
-    let registry = load_registry()?;
+fn cmd_list(selection: RootSelection<'_>) -> Result<(), String> {
+    let registry = load_registry(selection)?;
     if registry.suites.is_empty() && registry.gates.is_empty() {
         println!(
             "no suites registered in {}",

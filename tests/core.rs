@@ -121,6 +121,10 @@ fn seed_run(store: &Store, id: &str, finished: bool, started: OffsetDateTime) {
                 cwd: ".".to_string(),
                 env_names: Vec::new(),
             },
+            // Fixtures predate provenance deliberately: `None` is the
+            // shape a pre-0.3 record deserializes to, and these assert the
+            // rest of the view still renders without it.
+            context: None,
             started: started.format(&Rfc3339).unwrap(),
             finished: finished.then(panoptest::store::now_rfc3339),
             duration_secs: finished.then_some(0.1),
@@ -627,4 +631,167 @@ fn list_without_a_registry_exits_1() {
     assert_eq!(out.status.code(), Some(1));
     let text = String::from_utf8_lossy(&out.stderr);
     assert!(text.contains("panoptest init"), "{text}");
+}
+
+/// Run git in `dir`, failing the test loudly if it cannot.
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .status()
+        .expect("git is required for the provenance tests");
+    assert!(status.success(), "git {args:?}");
+}
+
+/// A scratch consumer that is its own repository, so HEAD is the fixture's
+/// and not the enclosing checkout's.
+fn committed_repo(name: &str, suites: &str) -> Scratch {
+    let scratch = Scratch::new(name);
+    write_registry(scratch.path(), suites);
+    git(
+        scratch.path(),
+        &["-c", "init.defaultBranch=main", "init", "-q", "."],
+    );
+    // No background gc: a stray maintenance process outlives the command
+    // and reads as a leaked test process under a parallel runner.
+    git(scratch.path(), &["config", "gc.auto", "0"]);
+    git(scratch.path(), &["config", "maintenance.auto", "false"]);
+    git(scratch.path(), &["add", "-A"]);
+    git(
+        scratch.path(),
+        &[
+            "-c",
+            "user.email=test@panoptest.invalid",
+            "-c",
+            "user.name=panoptest tests",
+            "commit",
+            "-q",
+            "-m",
+            "seed",
+        ],
+    );
+    scratch
+}
+
+/// A verdict must be able to name the tree it came from.
+///
+/// Discriminates against a record carrying only the suite and the counts:
+/// in that shape a run against the wrong worktree is byte-for-byte
+/// indistinguishable from a run against the right one, which is how a
+/// wrong binding stays silent.
+#[test]
+fn run_record_names_the_config_root_and_the_commit() {
+    let scratch = committed_repo(
+        "run-provenance",
+        "[suite.ok]\ncmd = [\"cargo\", \"--version\"]\nparser = \"generic\"\n",
+    );
+    let out = bin()
+        .args(["run", "ok", "--json"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let context = &json["context"];
+
+    assert_eq!(
+        std::fs::canonicalize(context["config_root"].as_str().unwrap()).unwrap(),
+        std::fs::canonicalize(scratch.path()).unwrap()
+    );
+    assert_eq!(context["root_source"], "cwd", "no --root was passed");
+
+    let head = Command::new("git")
+        .arg("-C")
+        .arg(scratch.path())
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    let head = String::from_utf8(head.stdout).unwrap().trim().to_string();
+    assert_eq!(context["git"]["head"], head);
+    assert_eq!(context["git"]["branch"], "main");
+    assert_eq!(
+        context["git"]["dirty"], false,
+        "the run's own store is excluded from the dirty check, so a run \
+         against a committed tree reports clean"
+    );
+    assert!(
+        context["git"]["common_dir"]
+            .as_str()
+            .unwrap()
+            .ends_with(".git")
+    );
+}
+
+/// `--root` binds deliberately and says so, and it is not subject to the
+/// worktree boundary. Discriminates against a --root that changes where
+/// the run happens without changing what the record claims about it.
+#[test]
+fn root_flag_binds_deliberately_and_is_recorded() {
+    let scratch = committed_repo(
+        "run-root-flag",
+        "[suite.ok]\ncmd = [\"cargo\", \"--version\"]\nparser = \"generic\"\n",
+    );
+    let elsewhere = Scratch::new("run-root-flag-elsewhere");
+    let out = bin()
+        .args(["run", "ok", "--json", "--root"])
+        .arg(scratch.path())
+        .current_dir(elsewhere.path())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["context"]["root_source"], "flag");
+    assert_eq!(
+        std::fs::canonicalize(json["context"]["config_root"].as_str().unwrap()).unwrap(),
+        std::fs::canonicalize(scratch.path()).unwrap()
+    );
+}
+
+/// A worktree without its own registry must refuse, not silently bind to
+/// the checkout above it. Discriminates against the unbounded walk-up,
+/// which returns a confident green about a tree the caller never named.
+#[test]
+fn a_worktree_without_a_registry_refuses_instead_of_climbing_out() {
+    let scratch = committed_repo(
+        "run-worktree-escape",
+        "[suite.ok]\ncmd = [\"cargo\", \"--version\"]\nparser = \"generic\"\n",
+    );
+    // Nested under the checkout, the way Claude Code arranges worktrees.
+    let linked = scratch.path().join(".claude/worktrees/side");
+    git(
+        scratch.path(),
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "side",
+            linked.to_str().unwrap(),
+        ],
+    );
+    std::fs::remove_file(linked.join("panoptest.toml")).unwrap();
+
+    let out = bin()
+        .args(["run", "ok"])
+        .current_dir(&linked)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "stderr: {stderr}");
+    assert!(
+        stderr.contains("outside this git worktree"),
+        "the refusal must name why: {stderr}"
+    );
+    assert!(stderr.contains("panoptest init"), "and the fix: {stderr}");
+
+    // The escape hatch still works when it is spelled deliberately.
+    let out = bin()
+        .args(["run", "ok", "--root"])
+        .arg(scratch.path())
+        .current_dir(&linked)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
 }

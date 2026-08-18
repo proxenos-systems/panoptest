@@ -4,6 +4,59 @@ All notable changes to panoptest are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## [0.3.0] — 2026-08-17
+
+- The MCP facade now resolves its registry from the client's declared
+  `roots` rather than from its own working directory, falling back to the
+  old upward search when a client declares none. A server process keeps the
+  directory it was launched in for its whole life, so once a session moved
+  into a git worktree the facade went on serving the original checkout —
+  running real suites against the wrong tree and returning a confident green
+  about it. The answer is pulled on every call and deliberately not cached:
+  a host broadcasts `roots/list_changed` when its added directories change
+  but not when the session simply changes directory, so a cache keyed on
+  that notification would go stale exactly when it mattered. All `roots`
+  handling is confined to a single function, since SEP-2577 deprecates the
+  mechanism with no successor in the SDK yet.
+- Known limitation, and the honest scope of the above: **Claude Code does
+  not implement `roots`.** Version 2.1.234 advertises no such capability and
+  never answers `roots/list`
+  ([anthropics/claude-code#3315](https://github.com/anthropics/claude-code/issues/3315),
+  closed as *not planned*; earlier versions advertised it and then hung), so
+  there the binding still cannot follow a session into a worktree. Start the
+  session in the worktree, or pass `--root`. A client that advertises roots
+  and then does not serve them costs one stall per session rather than one
+  per call — the non-answer is remembered, since a capability is fixed for
+  the life of a connection.
+- Registry discovery no longer walks out of the git worktree it starts in.
+  Worktrees commonly sit *inside* the checkout they branch from, so a
+  worktree without its own `panoptest.toml` used to resolve the parent
+  checkout's — the same wrong-tree verdict, reachable with no MCP involved
+  at all. It is now a named error pointing at `panoptest init`. Outside a
+  repository, or with git unavailable, discovery is unbounded as before.
+- Run records gain `context`: the resolved `config_root`, how it was chosen
+  (`cwd` | `flag` | `client_root`), and a best-effort git block with `head`,
+  `branch`, `dirty`, `worktree_root`, and `common_dir`. The last two name a
+  checkout exactly — two worktrees of one repository share the common dir
+  and differ in the worktree root. `dirty` is recorded because a run
+  measures the working tree rather than the commit; panoptest's own run
+  store is excluded from that check so it never reads its own artifacts as
+  tree changes. Records remain `schema = 1`; pre-0.3 records read back with
+  no context and are not migrated.
+- `run_status` gains a `binding` object beside `state` and `record`, naming
+  the root the server is bound to now, how it was chosen, and whether the
+  run being read measured that same tree. `record` is untouched and stays
+  byte-identical to the CLI's `--json`. `start_run` and `start_gate` return
+  the run's context with the id, so a wrong binding shows up at bind time
+  rather than after a verdict.
+- Reads of a run started by this server follow that run's own tree, so
+  polling and output retrieval survive a mid-session move; an unknown run
+  now names the tree that was searched instead of only saying it is missing.
+- New global `--root <DIR>` binds the registry deliberately, bypassing both
+  the upward search and the worktree boundary.
+- No new dependencies: git is invoked as an argv array through
+  `std::process::Command`, and provenance is best-effort throughout.
+
 ## [0.2.1] — 2026-08-17
 
 - Fixed: a `parser = "nextest"` suite could not run at all in a repository

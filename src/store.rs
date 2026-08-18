@@ -19,6 +19,7 @@ use thiserror::Error;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
+use crate::provenance::RunContext;
 use crate::verdict::Verdict;
 
 /// Unfinished runs younger than this are presumed live and never pruned.
@@ -111,6 +112,10 @@ pub struct RunRecord {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_run_id: Option<String>,
     pub target: RunTarget,
+    /// Which tree this run measured. `None` only for records written
+    /// before provenance existed — absent, never guessed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<RunContext>,
     /// RFC 3339 (UTC, `Z`).
     pub started: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -635,6 +640,10 @@ mod tests {
                 cwd: ".".to_string(),
                 env_names: Vec::new(),
             },
+            // Fixtures predate provenance deliberately: `None` is the
+            // shape a pre-0.3 record deserializes to, and these assert the
+            // rest of the view still renders without it.
+            context: None,
             started: started.format(&Rfc3339).unwrap(),
             finished: finished.then(now_rfc3339),
             duration_secs: finished.then_some(1.0),
