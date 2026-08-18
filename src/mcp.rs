@@ -149,17 +149,32 @@ struct StartRunResponse {
 
 /// How the server is bound right now, and whether the run being read
 /// measured that same tree.
+///
+/// Tagged the way [`RootsReport`] is, and with the same `outcome` key, so
+/// the caller reads one vocabulary rather than two. (`outcome` rather than
+/// `state`, which the reply already uses for the run's own.) A binding that
+/// could not be resolved is a distinct answer from a binding that disagrees
+/// with the record, and collapsing the two would leave the caller unable to
+/// tell "you are somewhere else now" from "you are nowhere at all".
 #[derive(Serialize)]
-struct Binding {
-    config_root: String,
-    source: RootSource,
-    /// Whether the record's own config root matches the binding above.
-    /// `None` for records written before provenance existed — unknown, and
-    /// said so rather than guessed.
-    matches_record: Option<bool>,
-    /// How the client's roots figured in this binding, including why they
-    /// were passed over if they were.
-    roots: RootsReport,
+#[serde(tag = "outcome", rename_all = "snake_case")]
+enum Binding {
+    Bound {
+        config_root: String,
+        source: RootSource,
+        /// Whether the record's own config root matches the binding above.
+        /// `None` for records written before provenance existed — unknown,
+        /// and said so rather than guessed.
+        matches_record: Option<bool>,
+        /// How the client's roots figured in this binding, including why
+        /// they were passed over if they were.
+        roots: RootsReport,
+    },
+    /// No live binding could be resolved. The run still reads — it is
+    /// followed to its own tree — but there is nothing to compare it
+    /// against, and `detail` carries the reason verbatim rather than
+    /// leaving an absence to be guessed at.
+    Unresolved { detail: String },
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -656,14 +671,23 @@ impl PanoptestMcp {
         Ok(Bound { registry, roots })
     }
 
-    /// Open the store a run's artifacts actually live in, and say which
-    /// tree that was — a run started before the session moved is still
-    /// readable, and the caller is told where it came from.
-    fn store_for(&self, run_id: &str, registry: &config::Registry) -> (Store, PathBuf) {
-        let root = self
-            .root_for(run_id)
-            .unwrap_or_else(|| registry.root.clone());
-        (Store::open(&root), root)
+    /// The tree a read must look in: the run's own if this server started
+    /// it, else whatever the live binding resolves — and only then does
+    /// resolving have to succeed.
+    ///
+    /// The order is the whole fix. A run whose tree we hold is not made
+    /// unreadable by a binding that has nothing to do with it: resolving
+    /// first meant a session that moved into a registry-less worktree could
+    /// not read back the run it had started seconds earlier, which is
+    /// exactly the promise "reads follow the run" was supposed to keep. A
+    /// run this server never started is findable only through the live
+    /// binding, so there a resolution failure is still fatal — correctly,
+    /// since there is no store to read.
+    async fn read_root(&self, peer: &Peer<RoleServer>, run_id: &str) -> Result<PathBuf, ErrorData> {
+        match self.root_for(run_id) {
+            Some(root) => Ok(root),
+            None => Ok(self.resolve_registry(peer).await?.registry.root),
+        }
     }
 
     async fn start_cli(
@@ -761,7 +785,15 @@ impl PanoptestMcp {
 
 /// What the server is bound to for this call, and whether the run being
 /// read came from that same tree.
-fn binding(bound: &Bound, record: &RunRecord) -> Binding {
+fn binding(bound: Result<&Bound, &ErrorData>, record: &RunRecord) -> Binding {
+    let bound = match bound {
+        Ok(bound) => bound,
+        Err(error) => {
+            return Binding::Unresolved {
+                detail: error.message.to_string(),
+            };
+        }
+    };
     // Rendered through the same resolution the record used, so the two can
     // be compared by eye as well as by `matches_record`. Reporting one
     // directory as `/var/…` here and `/private/var/…` there would make the
@@ -773,7 +805,7 @@ fn binding(bound: &Bound, record: &RunRecord) -> Binding {
         .context
         .as_ref()
         .map(|context| context.config_root == config_root);
-    Binding {
+    Binding::Bound {
         config_root,
         source: bound.registry.root_source,
         matches_record,
@@ -963,9 +995,17 @@ impl PanoptestMcp {
         peer: Peer<RoleServer>,
         Parameters(req): Parameters<RunStatusRequest>,
     ) -> Result<CallToolResult, ErrorData> {
-        let bound = self.resolve_registry(&peer).await?;
-        let registry = &bound.registry;
-        let (store, searched) = self.store_for(&req.run_id, registry);
+        // The one read with something to report, so it still asks — but a
+        // binding it cannot resolve is now something to state, not something
+        // to fail on. Only a run this server never started depends on it.
+        let known = self.root_for(&req.run_id);
+        let bound = self.resolve_registry(&peer).await;
+        let searched = match (known, bound.as_ref()) {
+            (Some(root), _) => root,
+            (None, Ok(bound)) => bound.registry.root.clone(),
+            (None, Err(error)) => return Err(error.clone()),
+        };
+        let store = Store::open(&searched);
         // Observe BEFORE reading: if the child already exited, its finished
         // record (written before exit) is guaranteed on disk for the read.
         let observed = self.observe(&req.run_id);
@@ -983,7 +1023,11 @@ impl PanoptestMcp {
             Observed::Exited => finished_or_interrupted(&record),
             Observed::Foreign => record.state(OffsetDateTime::now_utc()),
         };
-        Ok(status_result(state, &record, binding(&bound, &record)))
+        Ok(status_result(
+            state,
+            &record,
+            binding(bound.as_ref(), &record),
+        ))
     }
 
     #[tool(
@@ -995,8 +1039,6 @@ impl PanoptestMcp {
         peer: Peer<RoleServer>,
         Parameters(req): Parameters<GetOutputRequest>,
     ) -> Result<Json<OutputResponse>, ErrorData> {
-        let bound = self.resolve_registry(&peer).await?;
-        let registry = &bound.registry;
         let stream = match req.stream.as_deref() {
             None | Some("stdout") => StreamKind::Stdout,
             Some("stderr") => StreamKind::Stderr,
@@ -1034,9 +1076,7 @@ impl PanoptestMcp {
                     .min(MCP_HARD_CAP_BYTES),
             ),
         };
-        let root = self
-            .root_for(&req.run_id)
-            .unwrap_or_else(|| registry.root.clone());
+        let root = self.read_root(&peer, &req.run_id).await?;
         let run_id = req.run_id.clone();
         let path = req.path.clone();
         // A multi-hundred-MB mutants log must not stall the reactor.
@@ -1063,11 +1103,7 @@ impl PanoptestMcp {
         peer: Peer<RoleServer>,
         Parameters(req): Parameters<GetViolationsRequest>,
     ) -> Result<Json<ViolationsResponse>, ErrorData> {
-        let bound = self.resolve_registry(&peer).await?;
-        let registry = &bound.registry;
-        let root = self
-            .root_for(&req.run_id)
-            .unwrap_or_else(|| registry.root.clone());
+        let root = self.read_root(&peer, &req.run_id).await?;
         let run_id = req.run_id.clone();
         let offset = req.offset.unwrap_or(0);
         let limit = req
@@ -1105,9 +1141,7 @@ impl PanoptestMcp {
         peer: Peer<RoleServer>,
         Parameters(req): Parameters<CancelRunRequest>,
     ) -> Result<Json<CancelRunResponse>, ErrorData> {
-        let bound = self.resolve_registry(&peer).await?;
-        let registry = &bound.registry;
-        let (store, _) = self.store_for(&req.run_id, registry);
+        let store = Store::open(&self.read_root(&peer, &req.run_id).await?);
         // Take the child out under the lock (the entry tombstones to Done
         // right here); the killing happens outside it.
         let child = {
