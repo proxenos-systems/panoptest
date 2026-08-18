@@ -83,12 +83,14 @@ pub struct GitContext {
 
 /// Record where this run resolved and what tree sits there.
 ///
-/// The config root is symlink-resolved so it is spelled the same way as
-/// `worktree_root`, which git resolves whether we ask it to or not. Left
-/// raw, a record could read `/var/…` beside `/private/var/…` for one
-/// directory — and `config_root` differing from `worktree_root` is
-/// *meaningful* (a registry may legitimately sit in a subdirectory of the
-/// checkout), so a spelling artifact must not be able to imitate it.
+/// The config root and every git-emitted directory pass through
+/// [`resolve`], because the two sources spell paths differently when left
+/// alone: git resolves symlinks on its own (`/var/…` comes back
+/// `/private/var/…`) but answers with forward slashes on Windows, where
+/// `canonicalize` spells the same directory with backslashes. And
+/// `config_root` differing from `worktree_root` is *meaningful* (a
+/// registry may legitimately sit in a subdirectory of the checkout), so a
+/// spelling artifact must not be able to imitate it.
 pub fn capture(config_root: &Path, root_source: RootSource) -> RunContext {
     RunContext {
         config_root: resolve(config_root).display().to_string(),
@@ -151,7 +153,7 @@ fn capture_git(root: &Path) -> Option<GitContext> {
     )?;
     let mut lines = out.lines();
     let head = lines.next()?.to_string();
-    let worktree_root = lines.next()?.to_string();
+    let worktree_root = resolve(Path::new(lines.next()?)).display().to_string();
     let common_dir = normalize_common_dir(root, lines.next()?);
     // Detached HEAD: `--abbrev-ref` has no name to give and echoes the
     // literal "HEAD".
