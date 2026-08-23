@@ -108,6 +108,22 @@ struct GateInfo {
     description: Option<String>,
 }
 
+// The two listings are wrapped in an object rather than returned as a bare
+// array because MCP's `structuredContent` is specified as a JSON *object*.
+// A top-level array validates against no object schema, so a strict client
+// rejects the whole response before it reaches the caller — the tool reads
+// as broken rather than as returning an odd shape. The element shape inside
+// is unchanged.
+#[derive(Serialize, JsonSchema)]
+struct SuiteListResponse {
+    suites: Vec<SuiteInfo>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct GateListResponse {
+    gates: Vec<GateInfo>,
+}
+
 // Every request below refuses unknown arguments rather than ignoring them.
 // A misspelled `expected_branch` would otherwise silently disable the
 // assertion it was meant to make — the caller believing a guard is armed
@@ -1177,11 +1193,14 @@ impl PanoptestMcp {
     }
 
     #[tool(description = "List the suites registered in panoptest.toml")]
-    async fn list_suites(&self, peer: Peer<RoleServer>) -> Result<Json<Vec<SuiteInfo>>, ErrorData> {
+    async fn list_suites(
+        &self,
+        peer: Peer<RoleServer>,
+    ) -> Result<Json<SuiteListResponse>, ErrorData> {
         let bound = self.resolve_registry(&peer).await?;
         let registry = &bound.registry;
-        Ok(Json(
-            registry
+        Ok(Json(SuiteListResponse {
+            suites: registry
                 .suites
                 .values()
                 .map(|s| SuiteInfo {
@@ -1192,15 +1211,18 @@ impl PanoptestMcp {
                     description: s.description.clone(),
                 })
                 .collect(),
-        ))
+        }))
     }
 
     #[tool(description = "List the named gates registered in panoptest.toml")]
-    async fn list_gates(&self, peer: Peer<RoleServer>) -> Result<Json<Vec<GateInfo>>, ErrorData> {
+    async fn list_gates(
+        &self,
+        peer: Peer<RoleServer>,
+    ) -> Result<Json<GateListResponse>, ErrorData> {
         let bound = self.resolve_registry(&peer).await?;
         let registry = &bound.registry;
-        Ok(Json(
-            registry
+        Ok(Json(GateListResponse {
+            gates: registry
                 .gates
                 .values()
                 .map(|gate| GateInfo {
@@ -1210,7 +1232,7 @@ impl PanoptestMcp {
                     description: gate.description.clone(),
                 })
                 .collect(),
-        ))
+        }))
     }
 }
 
