@@ -4,6 +4,21 @@ All notable changes to panoptest are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## [0.4.2] — 2026-08-23
+
+- `list_suites` and `list_gates` are usable again from a strict MCP client.
+  Both returned their listing as a bare JSON array in `structuredContent`,
+  which MCP specifies as an object; a client that validates the response
+  rejects the whole call, so the two tools read as broken rather than as
+  returning an odd shape — Claude Code refuses them with a schema error and
+  the caller never sees the registry. Each listing is now wrapped in an
+  object under the name of what it lists: `{"suites": [...]}` and
+  `{"gates": [...]}`. The element shape inside is unchanged, and this is a
+  patch rather than a minor because the previous shape was unusable by any
+  spec-conformant consumer — there was nothing compatible to break. The
+  guard is the advertised `outputSchema`, which is what a client validates
+  against and which covers every tool, run or not.
+
 ## [0.4.1] — 2026-08-18
 
 - Reads of a run this server started no longer require a live binding they do

@@ -348,6 +348,32 @@ fn mcp_initialize_names_the_server_and_lists_tools() {
     assert_eq!(client.close(), Some(0));
 }
 
+/// MCP specifies `structuredContent` as a JSON *object*. A tool that answers
+/// with a bare array validates against no object schema, so a strict client
+/// rejects the whole response and the tool reads as broken — which is how
+/// `list_suites` and `list_gates` shipped through 0.4.1. The guard is the
+/// advertised `outputSchema`, because that is what a client validates
+/// against and it covers every tool at once, run or not.
+#[test]
+fn mcp_every_tool_declares_an_object_output_schema() {
+    let scratch = Scratch::new("mcp-output-schema");
+    write_registry(scratch.path(), "");
+    let mut client = McpClient::spawn(scratch.path());
+    let tools = client.request("tools/list", json!({}));
+    for tool in tools["result"]["tools"].as_array().unwrap() {
+        let name = tool["name"].as_str().unwrap();
+        let Some(schema) = tool.get("outputSchema") else {
+            continue; // A tool may decline to declare one; none may declare a non-object.
+        };
+        assert_eq!(
+            schema["type"],
+            json!("object"),
+            "`{name}` declares a non-object outputSchema: {schema}"
+        );
+    }
+    assert_eq!(client.close(), Some(0));
+}
+
 #[test]
 fn mcp_list_suites_returns_the_frozen_shape() {
     let scratch = Scratch::new("mcp-list-suites");
@@ -366,7 +392,7 @@ fn mcp_list_suites_returns_the_frozen_shape() {
     );
     let mut client = McpClient::spawn(scratch.path());
     let response = client.call_tool("list_suites", json!({}));
-    let suites = &response["result"]["structuredContent"];
+    let suites = &response["result"]["structuredContent"]["suites"];
     // BTreeMap order: msweep before ok.
     assert_eq!(
         suites[0],
@@ -403,7 +429,7 @@ fn mcp_lists_and_starts_named_gates() {
     let mut client = McpClient::spawn(scratch.path());
     let listed = client.call_tool("list_gates", json!({}));
     assert_eq!(
-        listed["result"]["structuredContent"][0],
+        listed["result"]["structuredContent"]["gates"][0],
         json!({
             "name": "verify",
             "suites": ["ok"],
@@ -906,9 +932,9 @@ fn mcp_no_registry_is_a_per_call_error_and_the_server_survives() {
 
 /// Suite names from a `list_suites` result, sorted.
 fn suite_names(result: &Value) -> Vec<String> {
-    result["result"]["structuredContent"]
+    result["result"]["structuredContent"]["suites"]
         .as_array()
-        .expect("list_suites returns an array")
+        .expect("list_suites returns a `suites` array")
         .iter()
         .map(|suite| suite["name"].as_str().unwrap().to_string())
         .collect()
