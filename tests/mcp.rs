@@ -1610,6 +1610,15 @@ fn mcp_reads_survive_a_move_into_a_registryless_worktree() {
             .contains("outside this git worktree"),
         "the reason must be named, not left as an absence: {binding}"
     );
+    // The format hint belongs to an isError answer, not to a note beside a
+    // run that read fine.
+    assert!(
+        !binding["detail"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("expected: schema"),
+        "the binding note must not carry the registry format hint: {binding}"
+    );
 
     // A read of a run whose tree we hold needs nothing from the client.
     let asked = client.roots_requests;

@@ -50,9 +50,9 @@
 //! a `panoptest.toml` that cannot be found or loaded — the refusal rides
 //! back as a normal tool result flagged `isError`, not a JSON-RPC protocol
 //! error: the spec reserves protocol errors for malformed requests, and
-//! clients treat them as a broken server (Hermes trips a circuit breaker
-//! after three, locking the tools away for a minute precisely when the
-//! agent most needs to read the error). See [`ResolutionError`].
+//! clients treat them as a broken server (some circuit-break the tools
+//! after a few, locking them away precisely when the agent most needs to
+//! read the error). See [`ResolutionError`].
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -308,9 +308,9 @@ const CONFIG_FORMAT_HINT: &str = "expected: schema = 1, then one [suite.<name>] 
 ///
 /// The split is the MCP spec's: a JSON-RPC protocol error is for a
 /// *malformed request*. A `panoptest.toml` the model can rewrite is not one,
-/// and clients treat protocol errors as a broken server — Hermes counts
-/// them toward a circuit breaker and locks the tools for a minute after
-/// three, which is exactly when the agent most needs to read the error. So
+/// and clients treat protocol errors as a broken server — some count them
+/// toward a circuit breaker that locks the tools away, which is exactly
+/// when the agent most needs to read the error. So
 /// a found-or-load failure of `panoptest.toml` comes back as a normal tool
 /// result flagged `isError`, its text naming the fix; request-level
 /// failures (a relative root, two bindings that disagree, a malformed call)
@@ -319,17 +319,15 @@ const CONFIG_FORMAT_HINT: &str = "expected: schema = 1, then one [suite.<name>] 
 enum ResolutionError {
     /// A failure the wire keeps reporting as a JSON-RPC protocol error.
     Protocol(ErrorData),
-    /// `panoptest.toml` was not found or refused to load: the error
-    /// message, then [`CONFIG_FORMAT_HINT`].
+    /// `panoptest.toml` was not found or refused to load: the bare error
+    /// message. [`CONFIG_FORMAT_HINT`] joins it only on the way out as a
+    /// tool result, so a binding note beside a healthy record stays one
+    /// line.
     Config(String),
 }
 
 impl ResolutionError {
-    fn config(msg: impl std::fmt::Display) -> Self {
-        Self::Config(format!("{msg}\n{CONFIG_FORMAT_HINT}"))
-    }
-
-    /// The message carried on either channel, for reporting beside a
+    /// The bare message carried on either channel, for reporting beside a
     /// record (see [`binding`]).
     fn message(&self) -> &str {
         match self {
@@ -347,7 +345,7 @@ impl From<ErrorData> for ResolutionError {
 
 impl From<config::ConfigError> for ResolutionError {
     fn from(error: config::ConfigError) -> Self {
-        Self::config(error)
+        Self::Config(error.to_string())
     }
 }
 
@@ -355,9 +353,10 @@ impl IntoCallToolResult for ResolutionError {
     fn into_call_tool_result(self) -> Result<CallToolResponse, ErrorData> {
         match self {
             Self::Protocol(error) => Err(error),
-            Self::Config(message) => {
-                Ok(CallToolResult::error(vec![ContentBlock::text(message)]).into())
-            }
+            Self::Config(message) => Ok(CallToolResult::error(vec![ContentBlock::text(format!(
+                "{message}\n{CONFIG_FORMAT_HINT}"
+            ))])
+            .into()),
         }
     }
 }
