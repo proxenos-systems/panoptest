@@ -37,6 +37,35 @@ impl Scratch {
     }
 }
 
+/// Whether `pid` is still a live process, with `libc::kill(pid, 0)` as the
+/// liveness probe.
+///
+/// A signalled grandchild can sit unreaped as a zombie when PID 1 is not a
+/// real init (dev containers, CI sandboxes): `kill -0` succeeds there even
+/// though the process is gone. Reading `/proc` treats that as dead, which
+/// is what "survived the kill" is actually asking.
+#[cfg(unix)]
+#[allow(dead_code)] // compiled per test binary; not every binary uses it
+pub fn pid_is_live(pid: libc::pid_t) -> bool {
+    // SAFETY: kill(pid, 0) performs error checking only — it sends no
+    // signal — on a pid this test read from its own child's output.
+    if unsafe { libc::kill(pid, 0) } != 0 {
+        return false;
+    }
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => {
+            // The comm field is `(`..`)` and may hold spaces; the state
+            // character is the first field after it closes.
+            match stat.rfind(')') {
+                Some(close) => !stat[close + 1..].trim_start().starts_with('Z'),
+                None => true,
+            }
+        }
+        // Raced with the reap, or a platform without procfs: trust kill.
+        Err(_) => true,
+    }
+}
+
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);

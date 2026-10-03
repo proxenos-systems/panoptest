@@ -551,24 +551,18 @@ fn sigint_kills_group_and_leaves_no_verdict() {
 
     // What the terminal would do on Ctrl-C: SIGINT to the CLI only (the tool
     // group left the foreground group at spawn).
-    let sent = Command::new("kill")
-        .args(["-INT", &cli.id().to_string()])
-        .status()
-        .unwrap();
-    assert!(sent.success());
+    // SAFETY: kill sends SIGINT only to the pid of the CLI child this test
+    // itself spawned and owns.
+    let sent = unsafe { libc::kill(cli.id() as libc::pid_t, libc::SIGINT) };
+    assert_eq!(sent, 0, "sending SIGINT to the CLI failed");
     let status = cli.wait().unwrap();
     assert_eq!(status.signal(), Some(2), "CLI should die BY the signal");
 
     // The whole tool group died with it (retry: delivery is asynchronous)...
+    let bg_pid: libc::pid_t = bg_pid.trim().parse().expect("a numeric pid");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
-        let alive = Command::new("kill")
-            .args(["-0", &bg_pid])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .unwrap()
-            .success();
-        if !alive {
+        if !common::pid_is_live(bg_pid) {
             break;
         }
         assert!(

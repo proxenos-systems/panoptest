@@ -288,18 +288,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// True once `kill -0` stops reaching the pid. The retry loop absorbs
-    /// asynchronous SIGKILL delivery and the init reap of the orphan.
+    /// True once signal 0 stops reaching the pid. The retry loop absorbs
+    /// asynchronous SIGKILL delivery; the zombie check absorbs the missing
+    /// reap when PID 1 is not a real init (a signalled grandchild stays
+    /// waitable there, and `kill -0` succeeds on a zombie).
     #[cfg(unix)]
     fn pid_dies(pid: &str) -> bool {
+        let pid: libc::pid_t = pid.trim().parse().expect("a numeric pid");
         for _ in 0..100 {
-            let alive = Command::new("kill")
-                .args(["-0", pid])
-                .stderr(Stdio::null())
-                .status()
-                .map(|s| s.success())
+            // SAFETY: kill(pid, 0) performs error checking only — it sends
+            // no signal — on a pid this test read from the tool's own
+            // stdout, never a group or an arbitrary caller-supplied value.
+            let reachable = unsafe { libc::kill(pid, 0) } == 0;
+            let zombie = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .ok()
+                .and_then(|stat| {
+                    stat.rfind(')')
+                        .map(|close| stat[close + 1..].trim_start().starts_with('Z'))
+                })
                 .unwrap_or(false);
-            if !alive {
+            if !reachable || zombie {
                 return true;
             }
             std::thread::sleep(Duration::from_millis(50));
