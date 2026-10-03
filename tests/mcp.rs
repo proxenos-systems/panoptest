@@ -295,13 +295,16 @@ fn reported(path: &std::path::Path) -> String {
     text.strip_prefix(r"\\?\").unwrap_or(&text).to_string()
 }
 
-/// The text of a refusal, whichever layer produced it.
+/// The text of a refusal, whichever channel carried it.
 ///
-/// This server's own refusals are JSON-RPC errors; a request the SDK cannot
-/// even deserialize — an unknown argument — comes back instead as a result
-/// flagged `isError`, which is the MCP spec's shape for a tool-level error.
-/// Both are refusals that started nothing, and a test that knew only one
-/// shape would silently read the other as success.
+/// A `panoptest.toml` that cannot be found or loaded is a tool result
+/// flagged `isError` — the spec's shape for an error the model can fix, and
+/// what keeps clients from counting it toward a broken-server circuit
+/// breaker. Request-level refusals (a relative `root`, two bindings that
+/// disagree) stay JSON-RPC errors, and a request the SDK cannot even
+/// deserialize — an unknown argument — comes back as an `isError` result
+/// too. A test that knew only one shape would silently read the other as
+/// success.
 fn refusal(response: &Value) -> Option<String> {
     if let Some(message) = response["error"]["message"].as_str() {
         return Some(message.to_string());
@@ -891,15 +894,10 @@ fn e2e_mcp_cancel_kills_the_whole_group() {
 
     // Everything died: the tool (group leader) and its background child.
     for pid in [&tool_pid, &bg_pid] {
+        let pid: libc::pid_t = pid.trim().parse().expect("a numeric pid");
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
-            let alive = Command::new("kill")
-                .args(["-0", pid])
-                .stderr(Stdio::null())
-                .status()
-                .unwrap()
-                .success();
-            if !alive {
+            if !common::pid_is_live(pid) {
                 break;
             }
             assert!(
@@ -920,13 +918,62 @@ fn e2e_mcp_cancel_kills_the_whole_group() {
 fn mcp_no_registry_is_a_per_call_error_and_the_server_survives() {
     let scratch = Scratch::outside_repo("mcp-no-registry");
     let mut client = McpClient::spawn(scratch.path());
+    // A registry the caller could still create is a tool result flagged
+    // isError, not a protocol error a client would read as a broken server.
     let response = client.call_tool("list_suites", json!({}));
-    let message = response["error"]["message"].as_str().unwrap_or_default();
+    assert!(response.get("error").is_none(), "{response}");
+    let message = refusal(&response).expect("a tool-level refusal");
     assert!(message.contains("panoptest init"), "{response}");
+    assert!(message.contains("[suite.<name>]"), "{response}");
 
     // The error was per-call: the server still answers.
     let again = client.call_tool("list_suites", json!({}));
-    assert!(again["error"]["message"].is_string(), "{again}");
+    assert!(refusal(&again).is_some(), "{again}");
+    assert_eq!(client.close(), Some(0));
+}
+
+/// The defect this exists for: a bad `panoptest.toml` is the model's to
+/// fix, so the answer must ride back as a normal tool result flagged
+/// `isError` — a JSON-RPC protocol error reads as a broken server, and
+/// clients circuit-break the tools on three of them. Discriminates against
+/// any config-load failure reaching `ErrorData`: every assertion below is
+/// the shape that makes a wrong registry fixable rather than fatal.
+#[test]
+fn mcp_bad_config_is_an_is_error_tool_result_naming_the_format() {
+    let bad = Scratch::outside_repo("mcp-bad-config");
+    // The wrong shape agents actually write: an array of tables.
+    std::fs::write(
+        bad.path().join("panoptest.toml"),
+        "schema = 1\n\n[[suites]]\nname = \"ok\"\ncmd = [\"cargo\", \"--version\"]\n",
+    )
+    .unwrap();
+    let launch = Scratch::outside_repo("mcp-bad-config-launch");
+    write_registry(launch.path(), &suite("from_launch_dir"));
+
+    let mut client = McpClient::spawn(launch.path());
+    let response = client.call_tool(
+        "start_run",
+        json!({"suite": "ok", "root": bad.path().to_str().unwrap()}),
+    );
+    assert!(
+        response.get("error").is_none(),
+        "a config problem must not be a protocol error: {response}"
+    );
+    let result = &response["result"];
+    assert_eq!(result["isError"], json!(true), "{response}");
+    let text = result["content"][0]["text"]
+        .as_str()
+        .expect("an isError result carries its message as text");
+    // The parser's own complaint, then the shape the file should have had.
+    assert!(text.contains("[suite.<name>]"), "{text}");
+    // Nothing was recorded: the refusal came before any spawn.
+    assert!(!bad.path().join(".panoptest").exists());
+    assert!(!launch.path().join(".panoptest").exists());
+    // The server keeps serving.
+    assert_eq!(
+        suite_names(&client.call_tool("list_suites", json!({}))),
+        ["from_launch_dir"]
+    );
     assert_eq!(client.close(), Some(0));
 }
 
@@ -1119,11 +1166,7 @@ fn mcp_refuses_an_unresolvable_client_root_instead_of_falling_back() {
 
     let mut client = McpClient::spawn_with_roots(launch.path(), &[&linked]);
     let listed = client.call_tool("list_suites", json!({}));
-    let message = listed["error"]["message"].as_str().unwrap_or_default();
-    assert!(
-        listed.get("error").is_some(),
-        "an unresolvable client root must be an error, not a silent fallback: {listed}"
-    );
+    let message = refusal(&listed).expect("a refusal, not a silent fallback");
     assert!(
         message.contains("outside this git worktree"),
         "the refusal must name why: {message}"
@@ -1135,7 +1178,7 @@ fn mcp_refuses_an_unresolvable_client_root_instead_of_falling_back() {
 
     // The server keeps serving: a bad binding is a per-call error.
     let again = client.call_tool("list_gates", json!({}));
-    assert!(again.get("error").is_some(), "{again}");
+    assert!(refusal(&again).is_some(), "{again}");
     assert_eq!(client.close(), Some(0));
 }
 

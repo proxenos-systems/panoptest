@@ -46,7 +46,13 @@
 //!
 //! A missing registry is a per-call error and the server keeps serving —
 //! dying at startup would read as "failed to connect" in the client
-//! instead of naming `panoptest init`.
+//! instead of naming `panoptest init`. Where the caller can still fix it —
+//! a `panoptest.toml` that cannot be found or loaded — the refusal rides
+//! back as a normal tool result flagged `isError`, not a JSON-RPC protocol
+//! error: the spec reserves protocol errors for malformed requests, and
+//! clients treat them as a broken server (Hermes trips a circuit breaker
+//! after three, locking the tools away for a minute precisely when the
+//! agent most needs to read the error). See [`ResolutionError`].
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -56,8 +62,11 @@ use std::time::Duration;
 
 use rmcp::{
     ErrorData, Json, Peer, RoleServer, ServerHandler, ServiceExt,
-    handler::server::{router::tool::ToolRouter, wrapper::Parameters},
-    model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerInfo},
+    handler::server::{router::tool::ToolRouter, tool::IntoCallToolResult, wrapper::Parameters},
+    model::{
+        CallToolResponse, CallToolResult, ContentBlock, Implementation, ServerCapabilities,
+        ServerInfo,
+    },
     tool, tool_handler, tool_router,
     transport::stdio,
 };
@@ -287,6 +296,72 @@ fn invalid(msg: impl Into<String>) -> ErrorData {
     ErrorData::invalid_params(msg.into(), None)
 }
 
+/// The one short line that turns a registry failure into a fixable answer:
+/// the agent that just wrote a bad `panoptest.toml` is told the shape the
+/// file was supposed to have, rather than only the parser's complaint.
+const CONFIG_FORMAT_HINT: &str = "expected: schema = 1, then one [suite.<name>] table per suite \
+                                  (cmd, parser, expect; optional timeout, env, description) and \
+                                  optional [gate.<name>] tables (suites)";
+
+/// Why a call could not resolve a registry — and which channel carries the
+/// answer back.
+///
+/// The split is the MCP spec's: a JSON-RPC protocol error is for a
+/// *malformed request*. A `panoptest.toml` the model can rewrite is not one,
+/// and clients treat protocol errors as a broken server — Hermes counts
+/// them toward a circuit breaker and locks the tools for a minute after
+/// three, which is exactly when the agent most needs to read the error. So
+/// a found-or-load failure of `panoptest.toml` comes back as a normal tool
+/// result flagged `isError`, its text naming the fix; request-level
+/// failures (a relative root, two bindings that disagree, a malformed call)
+/// stay protocol errors.
+#[derive(Clone)]
+enum ResolutionError {
+    /// A failure the wire keeps reporting as a JSON-RPC protocol error.
+    Protocol(ErrorData),
+    /// `panoptest.toml` was not found or refused to load: the error
+    /// message, then [`CONFIG_FORMAT_HINT`].
+    Config(String),
+}
+
+impl ResolutionError {
+    fn config(msg: impl std::fmt::Display) -> Self {
+        Self::Config(format!("{msg}\n{CONFIG_FORMAT_HINT}"))
+    }
+
+    /// The message carried on either channel, for reporting beside a
+    /// record (see [`binding`]).
+    fn message(&self) -> &str {
+        match self {
+            Self::Protocol(error) => error.message.as_ref(),
+            Self::Config(message) => message,
+        }
+    }
+}
+
+impl From<ErrorData> for ResolutionError {
+    fn from(error: ErrorData) -> Self {
+        Self::Protocol(error)
+    }
+}
+
+impl From<config::ConfigError> for ResolutionError {
+    fn from(error: config::ConfigError) -> Self {
+        Self::config(error)
+    }
+}
+
+impl IntoCallToolResult for ResolutionError {
+    fn into_call_tool_result(self) -> Result<CallToolResponse, ErrorData> {
+        match self {
+            Self::Protocol(error) => Err(error),
+            Self::Config(message) => {
+                Ok(CallToolResult::error(vec![ContentBlock::text(message)]).into())
+            }
+        }
+    }
+}
+
 /// Why the binding is what it is.
 ///
 /// Every degradation to the working directory is named. Falling back
@@ -368,22 +443,22 @@ enum ClientBinding {
 /// Past those, resolution is the same walk-up every other surface uses,
 /// under the same worktree boundary: a stale root fails as a named error,
 /// never as a confident verdict about a tree the caller did not mean.
-fn resolve_call_root(dir: &Path) -> Result<PathBuf, ErrorData> {
+fn resolve_call_root(dir: &Path) -> Result<PathBuf, ResolutionError> {
     if !dir.is_absolute() {
-        return Err(invalid(format!(
+        return Err(ResolutionError::Protocol(invalid(format!(
             "root `{}` is relative; pass the absolute path of your working directory (a \
              relative path could only resolve against this server's own directory, which is \
              what `root` exists to bypass)",
             dir.display()
-        )));
+        ))));
     }
     if !dir.is_dir() {
-        return Err(invalid(format!(
+        return Err(ResolutionError::Protocol(invalid(format!(
             "root `{}` is not an existing directory",
             dir.display()
-        )));
+        ))));
     }
-    config::discover_root(dir).map_err(|e| invalid(e.to_string()))
+    Ok(config::discover_root(dir)?)
 }
 
 /// Ask the client where it is actually working.
@@ -572,7 +647,7 @@ impl PanoptestMcp {
     /// The reads are those tools, deliberately: they follow the run's own
     /// tree, and a caller-supplied root there could only point a read away
     /// from the store holding the evidence it is asking about.
-    async fn resolve_registry(&self, peer: &Peer<RoleServer>) -> Result<Bound, ErrorData> {
+    async fn resolve_registry(&self, peer: &Peer<RoleServer>) -> Result<Bound, ResolutionError> {
         self.resolve(peer, None).await
     }
 
@@ -583,7 +658,7 @@ impl PanoptestMcp {
         &self,
         peer: &Peer<RoleServer>,
         call_root: Option<&Path>,
-    ) -> Result<Bound, ErrorData> {
+    ) -> Result<Bound, ResolutionError> {
         let declared = peer
             .peer_info()
             .is_some_and(|info| info.capabilities.roots.is_some());
@@ -593,8 +668,7 @@ impl PanoptestMcp {
             let root = resolve_call_root(dir)?;
             match &self.pinned_root {
                 None => {
-                    let registry = config::load(&root, RootSource::Call)
-                        .map_err(|e| invalid(e.to_string()))?;
+                    let registry = config::load(&root, RootSource::Call)?;
                     return Ok(Bound {
                         registry,
                         roots: report(RootsOutcome::Call),
@@ -608,7 +682,7 @@ impl PanoptestMcp {
                     // disagree, and it names both trees: a caller told only
                     // one of them cannot tell which to change.
                     if crate::provenance::resolve(&root) != crate::provenance::resolve(pin) {
-                        return Err(invalid(format!(
+                        return Err(ResolutionError::Protocol(invalid(format!(
                             "root_mismatch: this server is pinned to `{}` by --root, but the \
                              call named `{}` (registry `{}`) — two deliberate bindings \
                              disagree; drop the call's root, or serve that tree from a server \
@@ -616,7 +690,7 @@ impl PanoptestMcp {
                             pin.display(),
                             dir.display(),
                             root.display(),
-                        )));
+                        ))));
                     }
                     // Agreement, so nothing is in dispute: the pin binds, and
                     // the record says `flag` — this binding would be the same
@@ -626,8 +700,7 @@ impl PanoptestMcp {
         }
 
         if let Some(root) = &self.pinned_root {
-            let registry =
-                config::load(root, RootSource::Flag).map_err(|e| invalid(e.to_string()))?;
+            let registry = config::load(root, RootSource::Flag)?;
             return Ok(Bound {
                 registry,
                 roots: report(RootsOutcome::Pinned),
@@ -647,14 +720,13 @@ impl PanoptestMcp {
             Some(refusal) => refusal,
             None => match client_root(peer).await {
                 ClientBinding::Root(root) => {
-                    let registry = config::load(&root, RootSource::ClientRoot)
-                        .map_err(|e| invalid(e.to_string()))?;
+                    let registry = config::load(&root, RootSource::ClientRoot)?;
                     return Ok(Bound {
                         registry,
                         roots: report(RootsOutcome::Used),
                     });
                 }
-                ClientBinding::Unresolved(error) => return Err(invalid(error.to_string())),
+                ClientBinding::Unresolved(error) => return Err(error.into()),
                 ClientBinding::Absent(reason) => {
                     // Only a refusal or a hang says the client will never
                     // serve roots. An answer we could not use says nothing
@@ -678,12 +750,15 @@ impl PanoptestMcp {
     /// directory this process was launched in. Correct when the session has
     /// not moved, and the only thing available when the client will not say
     /// where it is.
-    fn bind_to_cwd(&self, roots: RootsReport) -> Result<Bound, ErrorData> {
+    fn bind_to_cwd(&self, roots: RootsReport) -> Result<Bound, ResolutionError> {
         let cwd = std::env::current_dir().map_err(|e| {
-            ErrorData::internal_error(format!("cannot determine the working directory: {e}"), None)
+            ResolutionError::Protocol(ErrorData::internal_error(
+                format!("cannot determine the working directory: {e}"),
+                None,
+            ))
         })?;
-        let root = config::discover_root(&cwd).map_err(|e| invalid(e.to_string()))?;
-        let registry = config::load(&root, RootSource::Cwd).map_err(|e| invalid(e.to_string()))?;
+        let root = config::discover_root(&cwd)?;
+        let registry = config::load(&root, RootSource::Cwd)?;
         Ok(Bound { registry, roots })
     }
 
@@ -699,7 +774,11 @@ impl PanoptestMcp {
     /// run this server never started is findable only through the live
     /// binding, so there a resolution failure is still fatal — correctly,
     /// since there is no store to read.
-    async fn read_root(&self, peer: &Peer<RoleServer>, run_id: &str) -> Result<PathBuf, ErrorData> {
+    async fn read_root(
+        &self,
+        peer: &Peer<RoleServer>,
+        run_id: &str,
+    ) -> Result<PathBuf, ResolutionError> {
         match self.root_for(run_id) {
             Some(root) => Ok(root),
             None => Ok(self.resolve_registry(peer).await?.registry.root),
@@ -712,10 +791,13 @@ impl PanoptestMcp {
         name: &str,
         params: &BTreeMap<String, String>,
         bound: &Bound,
-    ) -> Result<Json<StartRunResponse>, ErrorData> {
+    ) -> Result<Json<StartRunResponse>, ResolutionError> {
         let registry = &bound.registry;
         let exe = std::env::current_exe().map_err(|e| {
-            ErrorData::internal_error(format!("cannot locate the panoptest binary: {e}"), None)
+            ResolutionError::Protocol(ErrorData::internal_error(
+                format!("cannot locate the panoptest binary: {e}"),
+                None,
+            ))
         })?;
         let mut cmd = Command::new(exe);
         cmd.arg(subcommand).arg(name);
@@ -739,7 +821,10 @@ impl PanoptestMcp {
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| {
-            ErrorData::internal_error(format!("cannot spawn the runner: {e}"), None)
+            ResolutionError::Protocol(ErrorData::internal_error(
+                format!("cannot spawn the runner: {e}"),
+                None,
+            ))
         })?;
         let stderr = child.stderr.take().expect("stderr was piped");
         let mut lines = tokio::io::BufReader::new(stderr).lines();
@@ -777,23 +862,23 @@ impl PanoptestMcp {
                 if message.is_empty() {
                     message = "the runner exited without releasing a run id".to_string();
                 }
-                Err(invalid(message))
+                Err(ResolutionError::Protocol(invalid(message)))
             }
             Ok(Err(e)) => {
                 let _ = child.start_kill();
                 let _ = tokio::time::timeout(EXIT_TIMEOUT, child.wait()).await;
-                Err(ErrorData::internal_error(
+                Err(ResolutionError::Protocol(ErrorData::internal_error(
                     format!("cannot read the runner's stderr: {e}"),
                     None,
-                ))
+                )))
             }
             Err(_) => {
                 let _ = child.start_kill();
                 let _ = tokio::time::timeout(EXIT_TIMEOUT, child.wait()).await;
-                Err(ErrorData::internal_error(
+                Err(ResolutionError::Protocol(ErrorData::internal_error(
                     "timed out waiting for the runner to release a run id",
                     None,
-                ))
+                )))
             }
         }
     }
@@ -801,12 +886,12 @@ impl PanoptestMcp {
 
 /// What the server is bound to for this call, and whether the run being
 /// read came from that same tree.
-fn binding(bound: Result<&Bound, &ErrorData>, record: &RunRecord) -> Binding {
+fn binding(bound: Result<&Bound, &ResolutionError>, record: &RunRecord) -> Binding {
     let bound = match bound {
         Ok(bound) => bound,
         Err(error) => {
             return Binding::Unresolved {
-                detail: error.message.to_string(),
+                detail: error.message().to_string(),
             };
         }
     };
@@ -972,7 +1057,7 @@ impl PanoptestMcp {
         &self,
         peer: Peer<RoleServer>,
         Parameters(req): Parameters<StartRunRequest>,
-    ) -> Result<Json<StartRunResponse>, ErrorData> {
+    ) -> Result<Json<StartRunResponse>, ResolutionError> {
         let bound = self
             .resolve(&peer, req.root.as_deref().map(Path::new))
             .await?;
@@ -991,7 +1076,7 @@ impl PanoptestMcp {
         &self,
         peer: Peer<RoleServer>,
         Parameters(req): Parameters<StartGateRequest>,
-    ) -> Result<Json<StartRunResponse>, ErrorData> {
+    ) -> Result<Json<StartRunResponse>, ResolutionError> {
         let bound = self
             .resolve(&peer, req.root.as_deref().map(Path::new))
             .await?;
@@ -1010,7 +1095,7 @@ impl PanoptestMcp {
         &self,
         peer: Peer<RoleServer>,
         Parameters(req): Parameters<RunStatusRequest>,
-    ) -> Result<CallToolResult, ErrorData> {
+    ) -> Result<CallToolResult, ResolutionError> {
         // The one read with something to report, so it still asks — but a
         // binding it cannot resolve is now something to state, not something
         // to fail on. Only a run this server never started depends on it.
@@ -1054,7 +1139,7 @@ impl PanoptestMcp {
         &self,
         peer: Peer<RoleServer>,
         Parameters(req): Parameters<GetOutputRequest>,
-    ) -> Result<Json<OutputResponse>, ErrorData> {
+    ) -> Result<Json<OutputResponse>, ResolutionError> {
         let stream = match req.stream.as_deref() {
             None | Some("stdout") => StreamKind::Stdout,
             Some("stderr") => StreamKind::Stderr,
@@ -1062,13 +1147,14 @@ impl PanoptestMcp {
             Some(other) => {
                 return Err(invalid(format!(
                     "unknown stream `{other}` (stdout | stderr | artifact)"
-                )));
+                ))
+                .into());
             }
         };
         // Re-enforce what clap enforces for the CLI: the selection rules
         // hold on every surface.
         if req.head.is_some() && req.tail.is_some() {
-            return Err(invalid("head and tail are mutually exclusive"));
+            return Err(invalid("head and tail are mutually exclusive").into());
         }
         let grep = req
             .grep
@@ -1118,7 +1204,7 @@ impl PanoptestMcp {
         &self,
         peer: Peer<RoleServer>,
         Parameters(req): Parameters<GetViolationsRequest>,
-    ) -> Result<Json<ViolationsResponse>, ErrorData> {
+    ) -> Result<Json<ViolationsResponse>, ResolutionError> {
         let root = self.read_root(&peer, &req.run_id).await?;
         let run_id = req.run_id.clone();
         let offset = req.offset.unwrap_or(0);
@@ -1156,7 +1242,7 @@ impl PanoptestMcp {
         &self,
         peer: Peer<RoleServer>,
         Parameters(req): Parameters<CancelRunRequest>,
-    ) -> Result<Json<CancelRunResponse>, ErrorData> {
+    ) -> Result<Json<CancelRunResponse>, ResolutionError> {
         let store = Store::open(&self.read_root(&peer, &req.run_id).await?);
         // Take the child out under the lock (the entry tombstones to Done
         // right here); the killing happens outside it.
@@ -1171,7 +1257,7 @@ impl PanoptestMcp {
                     Supervised::Done => unreachable!("matched Running above"),
                 },
                 Some(_) => {
-                    return Err(invalid(format!("run {} has already ended", req.run_id)));
+                    return Err(invalid(format!("run {} has already ended", req.run_id)).into());
                 }
                 // The frozen text scopes cancel to "the child's" group: for
                 // a run we never started we hold no child, and a stale
@@ -1181,7 +1267,8 @@ impl PanoptestMcp {
                         "run {} was not started by this MCP server; cancel_run only reaches \
                          the server's own runs",
                         req.run_id
-                    )));
+                    ))
+                    .into());
                 }
             }
         };
@@ -1196,7 +1283,7 @@ impl PanoptestMcp {
     async fn list_suites(
         &self,
         peer: Peer<RoleServer>,
-    ) -> Result<Json<SuiteListResponse>, ErrorData> {
+    ) -> Result<Json<SuiteListResponse>, ResolutionError> {
         let bound = self.resolve_registry(&peer).await?;
         let registry = &bound.registry;
         Ok(Json(SuiteListResponse {
@@ -1218,7 +1305,7 @@ impl PanoptestMcp {
     async fn list_gates(
         &self,
         peer: Peer<RoleServer>,
-    ) -> Result<Json<GateListResponse>, ErrorData> {
+    ) -> Result<Json<GateListResponse>, ResolutionError> {
         let bound = self.resolve_registry(&peer).await?;
         let registry = &bound.registry;
         Ok(Json(GateListResponse {
