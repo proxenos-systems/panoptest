@@ -6,7 +6,7 @@
 //! ([`read_excerpt`]) with its own default and hard cap.
 
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use regex::Regex;
@@ -33,6 +33,10 @@ pub struct Selection {
     pub tail: Option<usize>,
     /// `None` = unbounded (CLI default; the MCP facade always sets a cap).
     pub max_bytes: Option<usize>,
+    /// Byte position in the source stream to start reading from (`0` = the
+    /// start). Forward reads only: a tail read ignores it, and the MCP
+    /// facade refuses the combination.
+    pub offset: u64,
 }
 
 pub struct Excerpt {
@@ -41,6 +45,14 @@ pub struct Excerpt {
     /// Size of the whole source, before selection — so a reader always
     /// knows how much they are NOT seeing.
     pub total_bytes: usize,
+    /// Where a forward read stopped short of the source's end — at the byte
+    /// cap or the `head` limit — as a byte position in the source: pass it
+    /// back as `offset` to read on. `None` once the read reached the end
+    /// (and always for a tail read). Without `grep`, successive pages
+    /// concatenate to exactly the stream, a line cut by the cap resuming
+    /// mid-line. With `grep`, pages hold whole matching lines; a single
+    /// matching line longer than the cap is cut and its rest skipped.
+    pub next_offset: Option<u64>,
 }
 
 /// Largest index `<= index` that lands on a char boundary of `s`.
@@ -112,7 +124,7 @@ pub fn read_excerpt(
 ) -> Result<Excerpt, String> {
     store.read_record(run_id).map_err(|e| e.to_string())?;
     let file = resolve_stream_path(&store.run_dir(run_id), stream, path)?;
-    let input =
+    let mut input =
         std::fs::File::open(&file).map_err(|e| format!("cannot read `{}`: {e}", file.display()))?;
     let total_bytes = input
         .metadata()
@@ -120,6 +132,12 @@ pub fn read_excerpt(
         .len()
         .try_into()
         .unwrap_or(usize::MAX);
+    if selection.tail.is_none() && selection.offset > 0 {
+        // Past the end is not an error: it reads as nothing left.
+        input
+            .seek(SeekFrom::Start(selection.offset))
+            .map_err(|e| format!("cannot read `{}`: {e}", file.display()))?;
+    }
     stream_excerpt(BufReader::new(input), total_bytes, selection)
         .map_err(|e| format!("cannot read `{}`: {e}", file.display()))
 }
@@ -135,27 +153,50 @@ fn decoded_line(bytes: &[u8]) -> String {
     line
 }
 
-fn append_line_bounded(text: &mut String, line: &str, cap: Option<usize>) -> bool {
+/// Append `line` and its newline within `cap`. `None` when all of it fit;
+/// otherwise `Some(take)`, the bytes of `line` that did (the newline never
+/// did).
+fn append_line_bounded(text: &mut String, line: &str, cap: Option<usize>) -> Option<usize> {
     let wanted = line.len().saturating_add(1);
     let Some(cap) = cap else {
         text.push_str(line);
         text.push('\n');
-        return false;
+        return None;
     };
     let remaining = cap.saturating_sub(text.len());
     if wanted <= remaining {
         text.push_str(line);
         text.push('\n');
-        return false;
+        return None;
     }
-    if remaining > 0 {
-        let take = floor_char_boundary(line, remaining.min(line.len()));
-        text.push_str(&line[..take]);
-        if take == line.len() && text.len() < cap {
-            text.push('\n');
+    let take = floor_char_boundary(line, remaining.min(line.len()));
+    text.push_str(&line[..take]);
+    Some(take)
+}
+
+/// How many bytes of the raw `source` line spell the first `decoded` bytes
+/// of its lossy decoding — the two differ only where the source is not
+/// UTF-8, and a resumable offset must count the source. `decoded` lies on a
+/// char boundary of the decoding, so it never splits a replacement char.
+fn source_prefix_len(source: &[u8], decoded: usize) -> usize {
+    let (mut source_len, mut decoded_len) = (0, 0);
+    for chunk in source.utf8_chunks() {
+        let valid = chunk.valid().len();
+        if decoded_len + valid >= decoded {
+            return source_len + (decoded - decoded_len);
+        }
+        decoded_len += valid;
+        source_len += valid;
+        if !chunk.invalid().is_empty() {
+            // Lossy decoding spells each invalid sequence as one U+FFFD.
+            decoded_len += char::REPLACEMENT_CHARACTER.len_utf8();
+            if decoded_len > decoded {
+                return source_len;
+            }
+            source_len += chunk.invalid().len();
         }
     }
-    true
+    source_len
 }
 
 fn stream_excerpt(
@@ -198,7 +239,7 @@ fn stream_excerpt(
             .sum::<usize>();
         let mut text = String::new();
         for (line, _) in lines {
-            if append_line_bounded(&mut text, &line, selection.max_bytes) {
+            if append_line_bounded(&mut text, &line, selection.max_bytes).is_some() {
                 break;
             }
         }
@@ -206,18 +247,25 @@ fn stream_excerpt(
             text,
             truncated: selection.max_bytes.is_some_and(|cap| selected_bytes > cap),
             total_bytes,
+            next_offset: None,
         });
     }
 
     let mut text = String::new();
     let mut selected = 0usize;
     let mut truncated = false;
+    let mut next_offset = None;
+    // The source position of the next unread byte.
+    let mut position = selection.offset;
     let mut bytes = Vec::new();
     loop {
         bytes.clear();
-        if input.read_until(b'\n', &mut bytes)? == 0 {
+        let line_start = position;
+        let read = input.read_until(b'\n', &mut bytes)?;
+        if read == 0 {
             break;
         }
+        position += read as u64;
         let line = decoded_line(&bytes);
         if selection
             .grep
@@ -227,11 +275,33 @@ fn stream_excerpt(
             continue;
         }
         if selection.head.is_some_and(|head| selected >= head) {
+            next_offset = Some(line_start);
+            break;
+        }
+        // A grep page holds whole lines: the rest of a cut line would not
+        // match the pattern on its own, so resuming inside it would drop
+        // it. Only a matching line that alone exceeds the cap is cut, and
+        // then its remainder is skipped (the page says `truncated`).
+        if selection.grep.is_some()
+            && !text.is_empty()
+            && selection
+                .max_bytes
+                .is_some_and(|cap| text.len() + line.len() + 1 > cap)
+        {
+            truncated = true;
+            next_offset = Some(line_start);
             break;
         }
         selected += 1;
-        if append_line_bounded(&mut text, &line, selection.max_bytes) {
+        if let Some(take) = append_line_bounded(&mut text, &line, selection.max_bytes) {
             truncated = true;
+            next_offset = Some(if selection.grep.is_some() {
+                position
+            } else {
+                // Resume exactly where the emitted text stopped: mid-line,
+                // or at the newline the cap left out.
+                line_start + source_prefix_len(&bytes, take) as u64
+            });
             break;
         }
     }
@@ -239,6 +309,7 @@ fn stream_excerpt(
         text,
         truncated,
         total_bytes,
+        next_offset,
     })
 }
 
@@ -271,6 +342,7 @@ pub fn excerpt(source: &str, selection: &Selection) -> Excerpt {
         text,
         truncated,
         total_bytes,
+        next_offset: None,
     }
 }
 
@@ -284,6 +356,7 @@ mod tests {
             head: None,
             tail: None,
             max_bytes,
+            offset: 0,
         }
     }
 
@@ -313,6 +386,7 @@ mod tests {
                 head: None,
                 tail: Some(2),
                 max_bytes: None,
+                offset: 0,
             },
         );
         assert_eq!(ex.text, "keep 2\nkeep 3\n");
@@ -329,6 +403,7 @@ mod tests {
                 head: Some(2),
                 tail: None,
                 max_bytes: None,
+                offset: 0,
             },
         );
         assert_eq!(ex.text, "a\nb\n");
@@ -359,8 +434,127 @@ mod tests {
                 head: None,
                 tail: None,
                 max_bytes: None,
+                offset: 0,
             },
         );
         assert_eq!(ex.text, "");
+    }
+
+    /// One forward page through `source`, the way `read_excerpt` reads a
+    /// file: positioned at `offset`, then streamed.
+    fn page(source: &[u8], grep: Option<&str>, max_bytes: usize, offset: u64) -> Excerpt {
+        let mut input = std::io::Cursor::new(source);
+        input.set_position(offset);
+        let selection = Selection {
+            grep: grep.map(|re| Regex::new(re).unwrap()),
+            head: None,
+            tail: None,
+            max_bytes: Some(max_bytes),
+            offset,
+        };
+        stream_excerpt(input, source.len(), &selection).unwrap()
+    }
+
+    /// Read every page; return the concatenated text.
+    fn read_all(source: &[u8], grep: Option<&str>, max_bytes: usize) -> String {
+        let (mut text, mut offset, mut pages) = (String::new(), 0, 0);
+        loop {
+            let excerpt = page(source, grep, max_bytes, offset);
+            assert!(
+                excerpt.text.len() <= max_bytes,
+                "the cap holds on every page"
+            );
+            text.push_str(&excerpt.text);
+            pages += 1;
+            assert!(pages < 10_000, "paging made no progress");
+            match excerpt.next_offset {
+                Some(next) => {
+                    assert!(next > offset, "next_offset must advance");
+                    offset = next;
+                }
+                None => return text,
+            }
+        }
+    }
+
+    /// The point of `offset`: a stream larger than the cap can be read
+    /// whole, in capped pages, with nothing skipped or repeated — a cut
+    /// mid-line resumes mid-line, and a cut on a multi-byte char backs off
+    /// and resumes before it. Discriminates against a reader with only
+    /// head and tail, which can never reach the middle.
+    #[test]
+    fn capped_pages_concatenate_to_the_whole_stream() {
+        let mut source = String::new();
+        for index in 0..400 {
+            source.push_str(&format!(
+                "line {index:03} héllo 🦀 {}\n",
+                "x".repeat(index % 50)
+            ));
+        }
+        source.push_str("a final line without a newline");
+        for cap in [64, 100, 4096, 8192] {
+            let mut expected = source.clone();
+            expected.push('\n');
+            assert_eq!(
+                read_all(source.as_bytes(), None, cap),
+                expected,
+                "cap {cap}"
+            );
+        }
+    }
+
+    /// Paging composes with grep: every matching line arrives exactly once.
+    #[test]
+    fn grep_pages_cover_every_match_once() {
+        let mut source = String::new();
+        for index in 0..300 {
+            let tag = if index % 3 == 0 { "MISSED" } else { "caught" };
+            source.push_str(&format!("{tag} src/lib.rs:{index}: replace a with b\n"));
+        }
+        let text = read_all(source.as_bytes(), Some("^MISSED"), 512);
+        let expected: String = source
+            .lines()
+            .filter(|line| line.starts_with("MISSED"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert_eq!(text, expected);
+    }
+
+    /// Offsets count the SOURCE bytes even where lossy decoding changes the
+    /// length (an invalid byte decodes to a 3-byte U+FFFD).
+    #[test]
+    fn offsets_count_source_bytes_through_invalid_utf8() {
+        let mut source = Vec::new();
+        for _ in 0..200 {
+            source.extend_from_slice(b"ok \xff\xfe bad bytes \xc3 here\n");
+        }
+        let expected: String = String::from_utf8_lossy(&source).into_owned();
+        assert_eq!(read_all(&source, None, 37), expected);
+    }
+
+    /// A head-limited read says where the next line starts; a read that
+    /// reached the end says there is no more.
+    #[test]
+    fn head_reports_where_it_stopped() {
+        let source = b"a\nb\nc\n";
+        let mut input = std::io::Cursor::new(&source[..]);
+        input.set_position(0);
+        let selection = Selection {
+            grep: None,
+            head: Some(2),
+            tail: None,
+            max_bytes: Some(4096),
+            offset: 0,
+        };
+        let excerpt = stream_excerpt(input, source.len(), &selection).unwrap();
+        assert_eq!(excerpt.text, "a\nb\n");
+        assert_eq!(excerpt.next_offset, Some(4));
+        assert_eq!(page(source, None, 4096, 4).text, "c\n");
+        assert_eq!(page(source, None, 4096, 4).next_offset, None);
+        assert_eq!(
+            page(source, None, 4096, 99).text,
+            "",
+            "past the end is empty"
+        );
     }
 }

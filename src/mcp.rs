@@ -73,7 +73,6 @@ use rmcp::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use time::OffsetDateTime;
 use tokio::io::AsyncBufReadExt;
 use tokio::process::{Child, Command};
 
@@ -200,6 +199,15 @@ enum Binding {
     /// against, and `detail` carries the reason verbatim rather than
     /// leaving an absence to be guessed at.
     Unresolved { detail: String },
+    /// The run was bound by its own call's `root`, and this server resolves
+    /// no binding of its own to compare it with. Nothing is wrong: a server
+    /// launched outside any registry, serving runs that each name their
+    /// tree, is the recommended setup, and the record's `context` already
+    /// says which tree was measured. So no error text and no advice — the
+    /// resolution error is the server's, not the run's, and following its
+    /// `panoptest init` advice would create a stray registry that then
+    /// disagrees with every call-bound record.
+    CallBound,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -246,6 +254,11 @@ struct GetOutputRequest {
     tail: Option<u64>,
     /// Byte cap on the excerpt (default 4096; hard cap 8192)
     max_bytes: Option<u64>,
+    /// Byte position in the stream to start reading from (default 0). Pass
+    /// the previous reply's `next_offset` to read the next page: without
+    /// grep the pages concatenate to the whole stream, with grep to every
+    /// matching line. Not with `tail`.
+    offset: Option<u64>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -256,6 +269,10 @@ struct OutputResponse {
     /// Size of the whole source stream before selection — what you are NOT
     /// seeing.
     total_bytes: u64,
+    /// Where this read stopped short of the end of the stream (the byte cap
+    /// or `head`): pass it as `offset` to read on. `null` once the read
+    /// reached the end.
+    next_offset: Option<u64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -556,8 +573,9 @@ fn hex_nibble(byte: u8) -> Option<u8> {
 
 /// One supervised CLI child. Entries transition to `Done` and are NEVER
 /// removed: removal would drop a just-finished (or just-cancelled) run back
-/// onto the store's grace-window heuristic, which reports a dead run as
-/// running for up to an hour — exactly the dishonesty the frozen
+/// onto the store's read-time liveness test, which reports a dead run as
+/// running until its heartbeat goes stale (two minutes; an hour for a
+/// record with no heartbeat) — exactly the dishonesty the frozen
 /// `run_status` clause forbids.
 enum Supervised {
     // Boxed: a tokio Child is ~272 bytes on Windows, dwarfing `Done`.
@@ -888,6 +906,14 @@ impl PanoptestMcp {
 fn binding(bound: Result<&Bound, &ResolutionError>, record: &RunRecord) -> Binding {
     let bound = match bound {
         Ok(bound) => bound,
+        Err(_)
+            if record
+                .context
+                .as_ref()
+                .is_some_and(|context| context.root_source == RootSource::Call) =>
+        {
+            return Binding::CallBound;
+        }
         Err(error) => {
             return Binding::Unresolved {
                 detail: error.message().to_string(),
@@ -968,11 +994,24 @@ fn status_result(state: RunState, record: &RunRecord, binding: Binding) -> CallT
     // canonical verdict object and must stay byte-identical to the CLI's
     // (honesty test 10). Where the server is bound right now is a fact
     // about this call, not about the run.
-    let mut result = CallToolResult::structured(json!({
+    let mut reply = json!({
         "state": state_str,
         "record": parsed,
         "binding": binding,
-    }));
+    });
+    // The record inlines a bounded preview. Say outright when it is not the
+    // whole list, and which tool holds the rest: a caller that takes the
+    // preview for the evidence leaves the protocol to read files instead.
+    if let Some(verdict) = &record.verdict
+        && (verdict.violations.len() as u64) < verdict.violations_total
+    {
+        reply["more_violations"] = json!({
+            "shown": verdict.violations.len(),
+            "total": verdict.violations_total,
+            "tool": "get_violations",
+        });
+    }
+    let mut result = CallToolResult::structured(reply);
     result.content = vec![ContentBlock::text(canonical)];
     result
 }
@@ -1088,7 +1127,10 @@ impl PanoptestMcp {
 
     #[tool(
         description = "State of a run (running | finished | interrupted) plus, once a record \
-                       exists, the same canonical verdict JSON `panoptest show --json` prints"
+                       exists, the same canonical verdict JSON `panoptest show --json` prints. \
+                       The record's violations are a preview (at most 5 items / 2 KiB); when it \
+                       is shorter than `violations_total`, `more_violations` says so and \
+                       get_violations pages the rest."
     )]
     async fn run_status(
         &self,
@@ -1121,7 +1163,7 @@ impl PanoptestMcp {
             // interrupted NOW — never the store's grace-window guess. The
             // server never fabricates a verdict it did not observe.
             Observed::Exited => finished_or_interrupted(&record),
-            Observed::Foreign => record.state(OffsetDateTime::now_utc()),
+            Observed::Foreign => store.run_state(&record, &store.clock()),
         };
         Ok(status_result(
             state,
@@ -1132,7 +1174,9 @@ impl PanoptestMcp {
 
     #[tool(
         description = "Bounded excerpt from a stored run's stdout, stderr, or an artifact file \
-                       (grep/head/tail selection; default 4096 bytes, hard cap 8192)"
+                       (grep/head/tail selection; default 4096 bytes, hard cap 8192). A read \
+                       that stops short returns `next_offset`; pass it back as `offset` to \
+                       page through the whole stream."
     )]
     async fn get_output(
         &self,
@@ -1155,6 +1199,12 @@ impl PanoptestMcp {
         if req.head.is_some() && req.tail.is_some() {
             return Err(invalid("head and tail are mutually exclusive").into());
         }
+        if req.offset.is_some() && req.tail.is_some() {
+            return Err(invalid(
+                "offset and tail are mutually exclusive (offset pages forward; tail reads the end)",
+            )
+            .into());
+        }
         let grep = req
             .grep
             .as_deref()
@@ -1176,6 +1226,7 @@ impl PanoptestMcp {
                     .unwrap_or(MCP_DEFAULT_MAX_BYTES)
                     .min(MCP_HARD_CAP_BYTES),
             ),
+            offset: req.offset.unwrap_or(0),
         };
         let root = self.read_root(&peer, &req.run_id).await?;
         let run_id = req.run_id.clone();
@@ -1192,6 +1243,7 @@ impl PanoptestMcp {
             text: excerpt.text,
             truncated: excerpt.truncated,
             total_bytes: excerpt.total_bytes as u64,
+            next_offset: excerpt.next_offset,
         }))
     }
 

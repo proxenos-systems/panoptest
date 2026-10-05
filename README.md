@@ -6,11 +6,11 @@
 > *Quis custodiet ipsos custodes?* Your tests watch your code; panoptest
 > watches the tests.
 
-**Status: v0.2.0, pre-alpha.** The core engine and MCP facade are
+**Status: v0.5.0, pre-alpha.** The core engine and MCP facade are
 self-hosting. Named gates make mutation testing part of the same required
 verification contract as ordinary tests. The original design record lives
-in [docs/kickoff-v0.md](docs/kickoff-v0.md); its v0.2 amendments supersede
-the early frozen sketches.
+in [docs/kickoff-v0.md](docs/kickoff-v0.md); its dated amendment sections
+(v0.2 through v0.5) supersede the early frozen sketches.
 
 ## Why
 
@@ -54,8 +54,16 @@ panoptest treats a test run as an **instrument reading**, not a text stream.
 - **Parsers** — cargo-nextest, cargo-mutants, and a generic exit-code parser
   (which honestly marks its verdicts as weak evidence). Recognized nextest
   commands receive a per-run JUnit/store configuration, so concurrent runs
-  cannot consume each other's reports. Cargo-mutants exit 3 is an
-  instrument error (`mutant_timeout`), never an all-caught success.
+  cannot consume each other's reports. A suite that does not build, or whose
+  test binaries cannot be listed, reads `build_failed` or `list_failed`
+  (nextest exit 101 / 104), not `unparseable_output`, which is kept for output
+  panoptest genuinely could not read. Cargo-mutants exit 3 is an instrument
+  error (`mutant_timeout`), never an all-caught success; its record still
+  lists the missed mutants and, marked `timeout: `, the timed-out ones, for
+  `get_violations` to page. Under nextest's default fail-fast profile the
+  counts cover only the tests that ran; the record then carries `not_run`, the
+  selected tests nextest cancelled. Pass `--no-fail-fast` (or configure the
+  profile) when you want a census of the suite.
 
 ## Registry and gates
 
@@ -81,6 +89,34 @@ Run the whole contract with:
 ```console
 panoptest check integrity --param file=src/verdict.rs
 ```
+
+### Bounding what a run writes
+
+A run's logs and artifacts land in the run store inside your repository, and
+nothing bounds them by default. Usually that is fine. It stops being fine
+when a mutant turns a loop counter into an infinite loop (`i += 1` →
+`i *= 1`) in code whose tests print: each such mutant's log grows until
+cargo-mutants' per-mutant timeout kills it — one real sweep left 20 GB in
+a single run directory, its largest log 5.4 GB — and a full disk then fails
+whatever else shares it. An opt-in budget caps it:
+
+```toml
+[limits]
+artifact_budget = "10G"       # default for every suite (K | M | G, binary)
+
+[suite.mutants]
+cmd = ["cargo", "mutants", "--file", "{file}", "--test-tool=nextest"]
+params = ["file"]
+parser = "mutants"
+expect = "all-caught"
+artifact_budget = "2G"        # a suite's own value wins
+```
+
+The runner measures the run directory once a second; past the budget it
+kills the tool's process group and records `instrument_error` with reason
+`artifact_budget_exceeded`. It is a cap on the run store, not on the tool's
+scratch space elsewhere (cargo-mutants' build copies under `$TMPDIR` are not
+counted), and retention still counts runs, not bytes.
 
 ## Exit codes (frozen)
 
@@ -116,7 +152,42 @@ session: `list_suites`/`list_gates` inspect the registry;
 `start_run`/`start_gate` return a run id immediately; `run_status` polls
 the complete state-aware record; `get_output` retrieves a bounded excerpt,
 and `get_violations` pages the full violation list. MCP output/violation
-retrieval honors its documented 8192-byte hard caps.
+retrieval honors its documented 8192-byte hard caps, and neither cap
+limits what you can reach: a `get_output` read that stops short returns
+`next_offset`, which you pass back as `offset` to read the next page, so a
+stream of any size can be read whole. `run_status` inlines at most five
+violations; when that preview is shorter than `violations_total`, the reply
+carries `more_violations` naming `get_violations`.
+
+### A suite's environment
+
+A suite runs in the environment panoptest itself was started with, plus the
+suite's own `env` table merged over it. Under MCP that is the environment
+your client launched `panoptest mcp` with, as it was at launch — not the
+agent's shell. Clients commonly hand a stdio server a filtered environment
+(a few variables such as `PATH`, `HOME` and the locale), and anything the
+agent adds to its own `PATH` later in the session never reaches the server.
+When a suite cannot find `cargo` or a proxy setting is missing, fix it in
+the client's MCP-server configuration (the `env` of the `panoptest` entry),
+not by hard-coding one machine's `PATH` into the committed
+`panoptest.toml`. A `spawn_failed` run says which `PATH` it searched, in
+the error and in the run's `stderr.log`.
+
+### What a run stores
+
+Everything a run produced is under `.panoptest/runs/<run-id>/`, and the
+artifacts are readable over MCP as `get_output` with `stream: "artifact"`
+and a `path` relative to `artifacts/`:
+
+| Path | What |
+|---|---|
+| `meta.json` | the record `run_status` returns (violations as a preview) |
+| `violations.jsonl` | the full violation list `get_violations` pages |
+| `stdout.log`, `stderr.log` | the tool's output, verbatim |
+| `heartbeat` | refreshed every 30 s while the run's supervisor lives; an unfinished run whose heartbeat is over two minutes old, by the store filesystem's clock, reads `interrupted` |
+| `prune-candidate` | left by `prune` on first finding a heartbeat stale; the run is deleted only if a later prune finds the heartbeat unchanged |
+| `artifacts/nextest/panoptest_isolated/junit.xml` | the JUnit report of a recognized `cargo nextest run`, failure messages included |
+| `artifacts/mutants.out/` | cargo-mutants' own output: `missed.txt`, `caught.txt`, `timeout.txt`, `unviable.txt`, `outcomes.json`, per-mutant `log/` |
 
 The server resolves the registry per call: a `--root` pinned at launch
 first, then the `root` named in the call itself, then the client's declared
@@ -149,7 +220,10 @@ whether the run you are reading came from that same tree, and — when the
 client's roots were not followed — why. Reads of runs this server started
 follow those runs' own trees, so they keep working even once nothing resolves
 a binding any more; `run_status` reports that as
-`binding.outcome: "unresolved"` with the reason, rather than failing. Registry discovery also refuses to
+`binding.outcome: "unresolved"` with the reason, rather than failing — or,
+for a run bound by its own call's `root` on a server with no binding of its
+own, `binding.outcome: "call_bound"`, which is the recommended setup and
+carries no error. Registry discovery also refuses to
 climb out of the git worktree it starts in, so a worktree without its own
 `panoptest.toml` is an error naming `panoptest init` rather than a silent
 bind to the parent checkout.

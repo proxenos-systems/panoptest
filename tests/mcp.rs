@@ -17,7 +17,7 @@ use panoptest::verdict::{Counts, Evidence, Verdict, VerdictKind};
 use serde_json::{Value, json};
 
 mod common;
-use common::Scratch;
+use common::{Scratch, git};
 
 /// A minimal MCP client over the spawned binary's stdio. One JSON object
 /// per `\n`-terminated line in each direction.
@@ -222,41 +222,10 @@ fn suite(name: &str) -> String {
     format!("[suite.{name}]\ncmd = [\"cargo\", \"--version\"]\nparser = \"generic\"\n")
 }
 
-/// Run git in `dir`, failing the test on a non-zero exit.
-fn git(dir: &std::path::Path, args: &[&str]) {
-    let status = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .status()
-        .expect("git is required for the binding tests");
-    assert!(status.success(), "git {args:?} failed in {}", dir.display());
-}
-
 /// A committed repository holding `suites`.
-///
-/// Quiesced deliberately: `git commit` may fork `gc --auto`, which outlives
-/// the command that started it and shows up under a parallel runner as a
-/// stray process holding a test's pipe open.
 fn commit_repo(dir: &std::path::Path, suites: &str) {
     write_registry(dir, suites);
-    git(dir, &["-c", "init.defaultBranch=main", "init", "-q", "."]);
-    git(dir, &["config", "gc.auto", "0"]);
-    git(dir, &["config", "maintenance.auto", "false"]);
-    git(dir, &["add", "-A"]);
-    git(
-        dir,
-        &[
-            "-c",
-            "user.email=test@panoptest.invalid",
-            "-c",
-            "user.name=panoptest tests",
-            "commit",
-            "-q",
-            "-m",
-            "seed",
-        ],
-    );
+    git::init_committed(dir);
 }
 
 /// A linked worktree at `.claude/worktrees/<branch>` — nested inside the
@@ -264,7 +233,7 @@ fn commit_repo(dir: &std::path::Path, suites: &str) {
 /// `suites` as its own registry, or none at all when `suites` is `None`.
 fn add_worktree(repo: &std::path::Path, branch: &str, suites: Option<&str>) -> PathBuf {
     let linked = repo.join(".claude").join("worktrees").join(branch);
-    git(
+    git::run(
         repo,
         &[
             "worktree",
@@ -690,6 +659,94 @@ fn mcp_get_output_clamps_both_caps() {
         "default cap breached"
     );
     assert_eq!(body["truncated"], true, "{default}");
+}
+
+/// The middle of a stream larger than the cap is reachable over MCP:
+/// `next_offset` pages through it under the frozen 8 KiB cap, and the pages
+/// concatenate to the whole stream. Discriminates against the pre-0.5
+/// facade, which had no `offset` at all (an unknown argument, refused) and
+/// so could reach only a head and a tail.
+#[test]
+fn mcp_get_output_pages_through_a_stream_larger_than_the_cap() {
+    let scratch = Scratch::new("mcp-output-offset");
+    write_registry(scratch.path(), "");
+    let id = "20260101-000000Z-8-000001";
+    let stdout: String = (0..2000)
+        .map(|index| format!("MISSED src/lib.rs:{index}: replace a with b\n"))
+        .collect();
+    assert!(stdout.len() > 4 * 8192);
+    seed_finished_run(scratch.path(), id, &stdout);
+    let mut client = McpClient::spawn(scratch.path());
+
+    let mut text = String::new();
+    let mut offset = 0u64;
+    let mut pages = 0;
+    loop {
+        let response = client.call_tool(
+            "get_output",
+            json!({"run_id": id, "max_bytes": 999_999, "offset": offset}),
+        );
+        let body = &response["result"]["structuredContent"];
+        let page = body["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{response}"));
+        assert!(page.len() <= 8192, "the hard cap holds on every page");
+        assert_eq!(body["total_bytes"], stdout.len());
+        text.push_str(page);
+        pages += 1;
+        match body["next_offset"].as_u64() {
+            Some(next) => offset = next,
+            None => {
+                assert!(body["next_offset"].is_null(), "{response}");
+                break;
+            }
+        }
+        assert!(pages < 100, "paging made no progress");
+    }
+    assert!(pages >= 5, "{pages} pages");
+    assert_eq!(text, stdout, "the pages must reassemble the stream exactly");
+
+    // Forward paging and a tail read do not compose.
+    let refused = client.call_tool("get_output", json!({"run_id": id, "offset": 10, "tail": 3}));
+    assert!(refused["error"]["message"].is_string(), "{refused}");
+}
+
+/// `run_status` inlines a bounded preview of the violations; when it is not
+/// the whole list, the reply says so and names the tool that pages the
+/// rest. A caller that took the preview for the evidence used to leave the
+/// protocol and read the run directory instead.
+#[test]
+fn mcp_run_status_names_get_violations_beside_a_short_preview() {
+    let scratch = Scratch::new("mcp-status-preview");
+    write_registry(scratch.path(), "");
+    let id = "20260101-000000Z-9-000001";
+    seed_finished_run(scratch.path(), id, "");
+    let store = Store::open(scratch.path());
+    let mut record = store.read_record(id).unwrap();
+    let violations: Vec<String> = (0..12).map(|index| format!("t::failed_{index}")).collect();
+    let verdict = record.verdict.as_mut().unwrap();
+    verdict.kind = VerdictKind::Violated;
+    verdict.violations_total = violations.len() as u64;
+    verdict.violations = violations;
+    store.write_record(&record).unwrap();
+    let complete = "20260101-000000Z-9-000002";
+    seed_finished_run(scratch.path(), complete, "");
+
+    let mut client = McpClient::spawn(scratch.path());
+    let status = client.call_tool("run_status", json!({"run_id": id}));
+    let structured = &status["result"]["structuredContent"];
+    assert_eq!(
+        structured["more_violations"],
+        json!({"shown": 5, "total": 12, "tool": "get_violations"}),
+        "{status}"
+    );
+    let status = client.call_tool("run_status", json!({"run_id": complete}));
+    assert!(
+        status["result"]["structuredContent"]
+            .get("more_violations")
+            .is_none(),
+        "a complete preview needs no pointer: {status}"
+    );
 }
 
 #[test]
@@ -1239,6 +1296,48 @@ fn mcp_call_root_binds_the_named_worktree() {
     poll_until_state(&mut client, &run_id, "finished");
 }
 
+/// A call-bound run read from a server that has no binding of its own.
+///
+/// The recommended setup for a server launched outside the tree it
+/// measures: every run names its `root`, and the server itself never
+/// resolves a registry. Its `run_status` used to carry `unresolved` with the
+/// registry-discovery error and its `panoptest init` advice beside every
+/// such run — an error for a problem the caller does not have, whose fix
+/// would plant a stray registry. Discriminates against that: the outcome is
+/// `call_bound`, with no error text at all.
+#[test]
+fn mcp_a_call_bound_run_reads_without_an_error_note() {
+    let launch = Scratch::outside_repo("mcp-call-bound-launch");
+    let tree = Scratch::outside_repo("mcp-call-bound-tree");
+    write_registry(tree.path(), &suite("ok"));
+
+    let mut client = McpClient::spawn(launch.path());
+    let started = client.call_tool(
+        "start_run",
+        json!({"suite": "ok", "root": tree.path().to_str().unwrap()}),
+    );
+    let run_id = started["result"]["structuredContent"]["run_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the call's root must bind: {started}"))
+        .to_string();
+    let done = poll_until_state(&mut client, &run_id, "finished");
+    let structured = &done["result"]["structuredContent"];
+    assert_eq!(structured["record"]["context"]["root_source"], "call");
+    assert_eq!(
+        structured["binding"],
+        json!({"outcome": "call_bound"}),
+        "{done}"
+    );
+    assert!(
+        !done.to_string().contains("panoptest init"),
+        "no advice for a problem the caller does not have: {done}"
+    );
+    assert!(
+        !launch.path().join("panoptest.toml").exists(),
+        "nothing may create a registry in the launch directory"
+    );
+}
+
 /// A root that resolves nothing is refused, and refusing writes nowhere.
 ///
 /// Each probe names a suite the LAUNCH directory has, so a `root` that were
@@ -1426,7 +1525,7 @@ fn mcp_expected_branch_gates_the_start() {
 
     // A detached HEAD has no branch to compare, and saying so beats
     // comparing against a name git never gave.
-    git(repo.path(), &["checkout", "-q", "--detach"]);
+    git::run(repo.path(), &["checkout", "-q", "--detach"]);
     let detached = client.call_tool(
         "start_run",
         json!({"suite": "ok", "expected_branch": "main"}),
@@ -1449,9 +1548,7 @@ fn mcp_expected_branch_cannot_pass_vacuously() {
     write_registry(bare.path(), &suite("ok"));
     // A temp dir sits under a repository on some machines; only assert the
     // contract where the tree genuinely has no git identity.
-    let in_repo = Command::new("git")
-        .arg("-C")
-        .arg(bare.path())
+    let in_repo = git::command(bare.path())
         .args(["rev-parse", "--show-toplevel"])
         .output()
         .is_ok_and(|out| out.status.success());

@@ -5,6 +5,145 @@
 > Sections marked **FROZEN** are contract; changing one is a deliberate
 > decision recorded in this file, not a refactor.
 
+## v0.5 contract amendments — 2026-10-04
+
+A field run — agents driving panoptest over MCP against a few dozen
+third-party repositories — filed nine findings (`docs/future/`), each fixed
+under a ruled option. Those that touch a frozen clause or a contract
+vocabulary are recorded here. Records stay `schema = 1`; every addition is
+additive and older records read unchanged. These supersede conflicting
+text below:
+
+- **nextest counts say when they are partial.** A run nextest cancelled
+  (its fail-fast default stops scheduling after the first failure) prints
+  `M/N tests run:`, and the summary parser now reads that form: M is `run`,
+  and `TestCounts` gains an optional `not_run` = N − M. On the junit path,
+  where the report silently omits cancelled tests, `not_run` comes from the
+  same summary on stderr, or from the `warning: K/N tests were not run`
+  line. It is present only when the runner reported a cancellation. The
+  verdict is unchanged (a failure was observed either way, and fail-fast is
+  the consumer's choice); what changes is that a partial count can no
+  longer pass for a census, and that a cancelled failure behind a wrapper
+  panoptest does not recognise (`cargo +stable nextest run`) reads
+  `violated` instead of `unparseable_output`.
+- **Two new `Reason` strings, `build_failed` and `list_failed`** (additive
+  to the contract vocabulary). The nextest parser now reads nextest's exit
+  code before any artifact, as the mutants parser does: exit 101 (the
+  build failed) is `build_failed`, exit 104 (a test binary failed while
+  listing its tests) is `list_failed`. Both are `InstrumentError` — nothing
+  was tested — but they name the suite's build rather than panoptest's
+  parser. `unparseable_output` is kept for genuine parse failures. The
+  values are nextest's documented `BUILD_FAILED` /
+  `TEST_LIST_CREATION_FAILED` codes, reproduced against 0.9.137.
+- **A `mutant_timeout` record keeps the evidence it gathered.** Cargo-mutants
+  exit 3 with timed-out mutants stays `InstrumentError(mutant_timeout)`, as
+  the v0.2 amendment froze it: a timed-out mutant has no verdict, so no
+  all-caught claim can be made. But the counts on such a record are
+  complete, and the record now carries the names too: the missed mutants
+  verbatim (byte-identical to a violated run's entries), then the
+  timed-out mutants from `timeout.txt`, each prefixed `timeout: `. They
+  land in `violations.jsonl` like any violation list, so `get_violations`
+  pages them. This is the first `InstrumentError` that carries
+  violations; every other reason still carries none. The compact renderer
+  labels each line (`missed:` / `timeout:`) and, for this reason only,
+  says the reading is incomplete rather than that it measured nothing.
+- **`run_status`'s `binding` gains a third outcome, `call_bound`**, amending
+  the v0.4.1 clause that made it a tagged outcome. When the record being
+  read was bound by its call's own `root` (`root_source: "call"`) and this
+  server resolves no binding of its own, the reply is
+  `{"outcome": "call_bound"}` — no `detail`, no advice. `unresolved` was
+  designed for a session that *moved* somewhere unresolvable; a server
+  launched outside any registry, serving runs that each named their tree,
+  is the setup the README recommends, and reporting the server's
+  discovery error beside every such run read as an error for a problem the
+  caller did not have (its `panoptest init` advice would create a stray
+  registry that then disagrees with every call-bound record). `bound` and
+  `unresolved` are unchanged, and a call-bound run read from a server that
+  *does* resolve a binding still reports `bound` with `matches_record`.
+- **`get_output` pages; the 8 KiB cap stays.** The M3 signature gains an
+  optional `offset` (a byte position in the stream; default 0) and the
+  reply gains `next_offset`: where a forward read stopped short of the end
+  (the byte cap or `head`), `null` once it reached the end. Without
+  `grep`, pages concatenate to exactly the stream (a line cut by the cap
+  resumes mid-line; offsets count source bytes, also through invalid
+  UTF-8); with `grep`, pages hold whole matching lines, and a single
+  matching line longer than the cap is cut and its rest skipped. `offset`
+  with `tail` is refused. The per-call caps (default 4096, hard 8192) are
+  unchanged: the cap protects the caller's context, and paging means it no
+  longer also decides which part of the evidence is reachable.
+- **`run_status` points past its preview.** Beside `state`, `record` and
+  `binding`, the reply carries `more_violations: {shown, total, tool:
+  "get_violations"}` when the record's inlined preview (at most five items
+  / 2 KiB) is shorter than `violations_total`; absent otherwise. `record`
+  is untouched and stays byte-identical to the CLI's `--json`.
+- **A `spawn_failed` run names the `PATH` it searched**, in the error and
+  in the run's own `stderr.log` (under MCP the CLI's stderr is drained, so
+  the store is the only place a caller can read it). The run-store rule
+  that env *values* never land in the store governs `meta.json`'s
+  structured fields and is unchanged there; `stderr.log` already holds
+  whatever the tool prints, and this one line is written only when the
+  program could not be started at all — `PATH` is the lookup that failed.
+  A program spelled with a directory is not looked up, and the message
+  says nothing about `PATH`. Recording the resolved `argv[0]` path in
+  `meta.json` was considered and not done: matching the OS's own lookup
+  (Windows `PATHEXT`, the executable bit) would be a reimplementation whose
+  answer could differ from the spawn it claims to describe.
+- **Run liveness is a heartbeat, not an age** (amends "FROZEN — run store":
+  the one-hour rule for unfinished runs). The process that supervises a run
+  — the CLI that spawned the tool and will write the verdict, and for a gate
+  the CLI running it — rewrites `<run_dir>/heartbeat` every 30 s for the
+  run's whole life, the first beat landing before the run's first record. A
+  reader that did not spawn the run (`runs`, `show`, a second MCP server, a
+  restarted one) reads an unfinished record as `running` while the
+  heartbeat's mtime is at most 120 s old (`HEARTBEAT_STALE_SECS`, four
+  intervals: room for a host saturated by the sweep it supervises, for a
+  shared mount's attribute cache, and for coarse mtimes) and as
+  `interrupted` once it is older. Age no longer matters either way: a run
+  killed ten minutes in reads interrupted two minutes later, and an
+  eight-hour mutation sweep that is still beating reads running. Liveness is
+  the file's mtime and never a pid, so it holds when the store is read from
+  another host or PID namespace over a shared mount. The mtime is judged by
+  the clock that stamped it, not the reader's: on a shared mount every mtime
+  is stamped by the filesystem's clock (measured: a VM guest whose clock was
+  set 300 s behind its host; the shared filesystem stamped every mtime with
+  the host's clock), and a reader ahead of that clock by more than 120 s
+  would read a live run as interrupted and could prune it. So each judging
+  call (`runs`, `show`, `run_status` on a run the server did not start,
+  `prune`) rewrites one probe file at the store root,
+  `.panoptest/clock-probe`, and takes "now" from its mtime. Where the probe
+  cannot be written (a read-only store) the reader falls back to its wall
+  clock, and `prune` then never deletes a run on its heartbeat. The legacy
+  age rule compares the wall-clock `started` stamp and so stays on the wall
+  clock; the fallback for a run whose `meta.json` is unreadable compares the
+  directory's mtime and uses the probe. `prune` uses the same test, so a run
+  with a fresh heartbeat is never pruned, however old. And `prune` deletes a
+  run on its heartbeat only on a second look: the first prune that finds the
+  heartbeat stale records a candidacy (`<run_dir>/prune-candidate`: the
+  heartbeat mtime and the probe time it was seen at), and a later prune
+  deletes only if the heartbeat mtime is still exactly the recorded one at
+  least 120 s of probe time later. Any beat in between re-arms the
+  candidacy, and a fresh heartbeat withdraws it. A live supervisor beats
+  every 30 s, so it cannot leave its heartbeat untouched for that long:
+  whatever stamps the mtimes and however skewed any clock is, the guard
+  never deletes a live run. Finished runs and heartbeat-less records keep
+  their one-look rules. A record with **no** heartbeat file — written before
+  0.5 — keeps the one-hour rule unchanged. The heartbeat is an additive
+  run-store file, like `tool.pid`.
+- **An opt-in per-run artifact budget, off by default.** The registry gains
+  a suite key `artifact_budget` and a `[limits] artifact_budget` default
+  (`<positive integer><K|M|G>`, binary multiples; zero and bare numbers
+  refused; a suite's own value wins; absent everywhere means no cap — there
+  is no default value). While a run executes, the runner measures its run
+  directory once a second (`BUDGET_SAMPLE_INTERVAL`; files only, symlinks
+  not followed); past the budget it kills the tool's process group exactly
+  as the wall-clock cap does, and the run is
+  `InstrumentError(artifact_budget_exceeded)` — a new, additive `Reason`.
+  Like a timeout, nothing is parsed from a killed run's half-written
+  artifacts. The overshoot is whatever the tool writes in one sample
+  interval. Retention is unchanged — it still counts runs, not bytes: a
+  size-aware prune would need its own policy for which runs to sacrifice,
+  and the budget already bounds what a retained run can hold.
+
 ## v0.4.1 contract amendments — 2026-08-18
 
 v0.3 promised that reads follow the run rather than the binding. They did

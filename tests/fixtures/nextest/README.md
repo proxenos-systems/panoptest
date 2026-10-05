@@ -23,6 +23,16 @@ Real captures (stderr of `cargo nextest run --color never` with
   the calling environment; pins that the parser strips escapes rather than
   trusting consumers to set CARGO_TERM_COLOR.
 
+- `summary-cancelled.txt` — captured 2026-10-04 (cargo-nextest 0.9.137)
+  from a scratch crate of 5 tests whose first fails, run as
+  `cargo +stable nextest run -j 1` (tool exit 100). Fail-fast cancels the
+  rest: the Summary reads `1/5 tests run:` and a `warning: 4/5 tests were
+  not run` line follows.
+- `summary-cancelled-skipped.txt` — the same crate with one test filtered
+  out by `-E` (`1/4 tests run: ..., 1 skipped`); pins that N counts
+  selected tests only. The capture's `Compiling` line, which named the
+  scratch path, is removed.
+
 Synthetic (marked so; shaped on the real captures + nextest docs, not
 reproduced locally):
 

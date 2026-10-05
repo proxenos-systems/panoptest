@@ -21,3 +21,13 @@ pub mod runner;
 pub mod store;
 pub mod template;
 pub mod verdict;
+
+/// Fixture helpers shared with the integration tests — one definition each
+/// of a drop-guarded scratch directory and of a `git` isolated from the
+/// machine's configuration, rather than a copy per test module.
+#[cfg(test)]
+#[path = "../tests/common"]
+mod test_support {
+    pub mod git;
+    pub mod scratch;
+}

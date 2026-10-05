@@ -12,7 +12,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 mod common;
-use common::Scratch;
+use common::{Scratch, git};
 
 fn bin() -> Command {
     Command::new(env!("CARGO_BIN_EXE_panoptest"))
@@ -179,6 +179,58 @@ fn store_prune_never_deletes_live_runs() {
     }
     // ...and the stale unfinished run (interrupted, past the grace window).
     assert!(!exists(&id(0)), "stale unfinished run should be pruned");
+}
+
+/// A reader that did not spawn the run reads its liveness from the
+/// heartbeat. Discriminates against the age rule both ways, end to end:
+/// a ten-minute-old run whose supervisor stopped beating used to read
+/// "still running" (exit 1) for the rest of its hour, and an eight-hour run
+/// that is still beating used to read interrupted.
+#[test]
+fn show_reads_liveness_from_the_heartbeat() {
+    let scratch = Scratch::new("show-heartbeat");
+    std::fs::write(scratch.path().join("panoptest.toml"), "schema = 1\n").unwrap();
+    let store = Store::open(scratch.path());
+    let now = OffsetDateTime::now_utc();
+    let beat_at = |id: &str, at: OffsetDateTime| {
+        let path = store.run_dir(id).join(panoptest::store::HEARTBEAT_FILE);
+        std::fs::write(&path, "beat\n").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::from(at))
+            .unwrap();
+    };
+    let stopped = "20260101-010000Z-1-000001";
+    seed_run(&store, stopped, false, now - time::Duration::minutes(10));
+    beat_at(stopped, now - time::Duration::minutes(5));
+    let beating = "20260101-020000Z-1-000001";
+    seed_run(&store, beating, false, now - time::Duration::hours(8));
+    beat_at(beating, now);
+
+    let show = |id: &str| {
+        bin()
+            .args(["show", id])
+            .current_dir(scratch.path())
+            .output()
+            .unwrap()
+    };
+    let out = show(stopped);
+    assert_eq!(
+        out.status.code(),
+        Some(4),
+        "a run whose heartbeat stopped is interrupted: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let out = show(beating);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "a beating run is still running, however old: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains("still running"));
 }
 
 #[test]
@@ -627,44 +679,12 @@ fn list_without_a_registry_exits_1() {
     assert!(text.contains("panoptest init"), "{text}");
 }
 
-/// Run git in `dir`, failing the test loudly if it cannot.
-fn git(dir: &std::path::Path, args: &[&str]) {
-    let status = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .status()
-        .expect("git is required for the provenance tests");
-    assert!(status.success(), "git {args:?}");
-}
-
 /// A scratch consumer that is its own repository, so HEAD is the fixture's
 /// and not the enclosing checkout's.
 fn committed_repo(name: &str, suites: &str) -> Scratch {
     let scratch = Scratch::new(name);
     write_registry(scratch.path(), suites);
-    git(
-        scratch.path(),
-        &["-c", "init.defaultBranch=main", "init", "-q", "."],
-    );
-    // No background gc: a stray maintenance process outlives the command
-    // and reads as a leaked test process under a parallel runner.
-    git(scratch.path(), &["config", "gc.auto", "0"]);
-    git(scratch.path(), &["config", "maintenance.auto", "false"]);
-    git(scratch.path(), &["add", "-A"]);
-    git(
-        scratch.path(),
-        &[
-            "-c",
-            "user.email=test@panoptest.invalid",
-            "-c",
-            "user.name=panoptest tests",
-            "commit",
-            "-q",
-            "-m",
-            "seed",
-        ],
-    );
+    git::init_committed(scratch.path());
     scratch
 }
 
@@ -695,9 +715,7 @@ fn run_record_names_the_config_root_and_the_commit() {
     );
     assert_eq!(context["root_source"], "cwd", "no --root was passed");
 
-    let head = Command::new("git")
-        .arg("-C")
-        .arg(scratch.path())
+    let head = git::command(scratch.path())
         .args(["rev-parse", "HEAD"])
         .output()
         .unwrap();
@@ -754,7 +772,7 @@ fn a_worktree_without_a_registry_refuses_instead_of_climbing_out() {
     );
     // Nested under the checkout, the way Claude Code arranges worktrees.
     let linked = scratch.path().join(".claude/worktrees/side");
-    git(
+    git::run(
         scratch.path(),
         &[
             "worktree",
@@ -788,4 +806,66 @@ fn a_worktree_without_a_registry_refuses_instead_of_climbing_out() {
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(0));
+}
+
+/// A suite whose program cannot be found reads `spawn_failed`, and the run's
+/// own stderr.log names the PATH the lookup searched — the one place an MCP
+/// caller can read it, since the facade drains the CLI's stderr.
+#[test]
+fn a_spawn_failure_names_the_searched_path_in_the_run_store() {
+    let scratch = Scratch::new("run-spawn-path");
+    write_registry(
+        scratch.path(),
+        "[suite.missing]\ncmd = [\"panoptest-no-such-tool\"]\nparser = \"generic\"\n\
+         env = { PATH = \"/nowhere/bin\" }\n",
+    );
+    let out = bin()
+        .args(["run", "missing", "--json"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(4));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["verdict"]["reason"], "spawn_failed");
+    let stderr_log = scratch
+        .path()
+        .join(json["run_dir"].as_str().unwrap())
+        .join("stderr.log");
+    let stored = std::fs::read_to_string(stderr_log).unwrap();
+    assert!(
+        stored.contains("cannot spawn `panoptest-no-such-tool`")
+            && stored.contains("searched PATH=/nowhere/bin"),
+        "{stored}"
+    );
+}
+
+/// An opt-in artifact budget ends a run that would otherwise write without
+/// bound, and the record names why. The writer never stops on its own;
+/// without the budget only the 60 s cap would end it, as `timeout`.
+#[cfg(unix)]
+#[test]
+fn an_artifact_budget_ends_a_runaway_run() {
+    let scratch = Scratch::new("run-artifact-budget");
+    write_registry(
+        scratch.path(),
+        "[suite.runaway]\n\
+         cmd = [\"sh\", \"-c\", \"while :; do echo panoptest-budget; done\"]\n\
+         parser = \"generic\"\n\
+         timeout = \"60s\"\n\
+         artifact_budget = \"64K\"\n",
+    );
+    let out = bin()
+        .args(["run", "runaway", "--json"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(4), "{stderr}");
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["verdict"]["kind"], "instrument_error");
+    assert_eq!(json["verdict"]["reason"], "artifact_budget_exceeded");
+    assert!(
+        json["duration_secs"].as_f64().unwrap() < 30.0,
+        "the budget, not the cap, must end it"
+    );
 }

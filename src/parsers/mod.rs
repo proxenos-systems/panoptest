@@ -31,10 +31,12 @@ pub enum ParseOutcome {
         source: TestEvidenceSource,
     },
     /// A mutation run with structural counts (mutants parser). `missed`
-    /// holds one human-readable line per surviving mutant.
+    /// and `timed_out` hold one human-readable line per surviving and per
+    /// timed-out mutant, verbatim from the tool's `*.txt` files.
     Mutants {
         counts: MutantCounts,
         missed: Vec<String>,
+        timed_out: Vec<String>,
     },
     /// Exit code only — no proof anything was selected (generic parser).
     Weak,
@@ -74,7 +76,7 @@ pub fn prepare(
 pub fn parse(prepared: &Prepared, run_dir: &Path, tool_exit: Option<i32>) -> ParseOutcome {
     match prepared {
         Prepared::Generic => ParseOutcome::Weak,
-        Prepared::Nextest(prep) => nextest::parse(prep, run_dir),
+        Prepared::Nextest(prep) => nextest::parse(prep, run_dir, tool_exit),
         Prepared::Mutants(prep) => mutants::parse(prep, tool_exit),
     }
 }

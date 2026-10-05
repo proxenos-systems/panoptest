@@ -1,0 +1,1 @@
+src/lib.rs:14:9: replace += with *= in count_up

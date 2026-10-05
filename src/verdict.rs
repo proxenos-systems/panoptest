@@ -46,6 +46,17 @@ pub enum Reason {
     Interrupted,
     /// A member of a gate ended in an instrument error.
     MemberInstrumentError,
+    /// The test runner reported that the build failed (nextest exit 101):
+    /// nothing was tested. A fact about the suite's build, not about
+    /// panoptest's reading of the tool.
+    BuildFailed,
+    /// The test runner could not list the tests (nextest exit 104: a test
+    /// binary failed when asked for its tests), so none were run.
+    ListFailed,
+    /// The run wrote more into its run directory than the suite's opt-in
+    /// `artifact_budget` allows, and was killed. Like a timeout, a killed
+    /// run's artifacts may be half-written: nothing is parsed.
+    ArtifactBudgetExceeded,
 }
 
 impl Reason {
@@ -62,6 +73,9 @@ impl Reason {
             Reason::ToolError => "tool_error",
             Reason::Interrupted => "interrupted",
             Reason::MemberInstrumentError => "member_instrument_error",
+            Reason::BuildFailed => "build_failed",
+            Reason::ListFailed => "list_failed",
+            Reason::ArtifactBudgetExceeded => "artifact_budget_exceeded",
         }
     }
 }
@@ -81,6 +95,13 @@ pub struct TestCounts {
     pub passed: u64,
     pub failed: u64,
     pub skipped: u64,
+    /// Selected tests the runner never started because it cancelled the
+    /// run (nextest's fail-fast default stops scheduling after the first
+    /// failure). Present only when the runner reported a cancellation, so
+    /// a partial count cannot be mistaken for a census of the suite; absent
+    /// means none was reported, not that none happened on an older record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_run: Option<u64>,
 }
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -161,6 +182,30 @@ fn broken(reason: Reason, evidence: Evidence, counts: Counts) -> Verdict {
     )
 }
 
+/// Prefix marking a timed-out mutant among a `mutant_timeout` record's
+/// violations. Missed lines stay verbatim — byte-identical to a violated
+/// run's — and each timed-out line says what it is, so a page read out of
+/// context is never ambiguous.
+pub const TIMED_OUT_PREFIX: &str = "timeout: ";
+
+/// The evidence a `mutant_timeout` reading still holds: the missed mutants
+/// (verbatim, first) and then the timed-out ones (prefixed). The reading
+/// stays an instrument error — a timed-out mutant has no verdict, so no
+/// all-caught claim can be made — but the counts are complete, and an
+/// instrument error that discarded the names it had already measured would
+/// send every reader to stdout for them.
+fn timeout_evidence(missed: &[String], timed_out: &[String]) -> Vec<String> {
+    missed
+        .iter()
+        .cloned()
+        .chain(
+            timed_out
+                .iter()
+                .map(|line| format!("{TIMED_OUT_PREFIX}{line}")),
+        )
+        .collect()
+}
+
 /// The frozen expectation semantics (docs/kickoff-v0.md, "FROZEN — verdicts
 /// and exit codes"): map what the parser proved and what the process did
 /// onto a three-valued verdict. Disagreement between counts and the tool's
@@ -175,6 +220,9 @@ pub fn decide(expect: Expect, outcome: &ParseOutcome, raw: &RawResult) -> Verdic
     // parser on timeout; this guard makes the engine safe on its own.)
     if raw.timed_out {
         return broken(Reason::Timeout, evidence, Counts::default());
+    }
+    if raw.budget_exceeded {
+        return broken(Reason::ArtifactBudgetExceeded, evidence, Counts::default());
     }
     match (expect, outcome) {
         (_, ParseOutcome::Broken(reason)) => broken(*reason, evidence, Counts::default()),
@@ -215,7 +263,14 @@ pub fn decide(expect: Expect, outcome: &ParseOutcome, raw: &RawResult) -> Verdic
             }
         }
 
-        (Expect::AllCaught, ParseOutcome::Mutants { counts, missed }) => {
+        (
+            Expect::AllCaught,
+            ParseOutcome::Mutants {
+                counts,
+                missed,
+                timed_out,
+            },
+        ) => {
             let c = Counts {
                 tests: None,
                 mutants: Some(*counts),
@@ -230,7 +285,13 @@ pub fn decide(expect: Expect, outcome: &ParseOutcome, raw: &RawResult) -> Verdic
                 Some(2) if counts.missed > 0 => {
                     make(VerdictKind::Violated, None, evidence, c, missed.clone())
                 }
-                Some(3) if counts.timeout > 0 => broken(Reason::MutantTimeout, evidence, c),
+                Some(3) if counts.timeout > 0 => make(
+                    VerdictKind::InstrumentError,
+                    Some(Reason::MutantTimeout),
+                    evidence,
+                    c,
+                    timeout_evidence(missed, timed_out),
+                ),
                 Some(0) if counts.missed == 0 && counts.timeout == 0 => {
                     make(VerdictKind::Met, None, evidence, c, Vec::new())
                 }
@@ -296,6 +357,23 @@ mod tests {
             "\"zero_selected\""
         );
         assert_eq!(serde_json::to_string(&Evidence::Weak).unwrap(), "\"weak\"");
+        // `as_str` and the serialized form are one vocabulary.
+        for reason in [
+            Reason::BuildFailed,
+            Reason::ListFailed,
+            Reason::ArtifactBudgetExceeded,
+        ] {
+            assert_eq!(
+                serde_json::to_string(&reason).unwrap(),
+                format!("\"{}\"", reason.as_str())
+            );
+        }
+        assert_eq!(Reason::BuildFailed.as_str(), "build_failed");
+        assert_eq!(Reason::ListFailed.as_str(), "list_failed");
+        assert_eq!(
+            Reason::ArtifactBudgetExceeded.as_str(),
+            "artifact_budget_exceeded"
+        );
     }
 
     #[test]
@@ -323,6 +401,7 @@ mod tests {
         RawResult {
             tool_exit,
             timed_out,
+            budget_exceeded: false,
             duration_secs: 1.0,
         }
     }
@@ -334,6 +413,7 @@ mod tests {
                 passed: run - failed,
                 failed,
                 skipped: 0,
+                not_run: None,
             },
             failed: names.iter().map(|s| s.to_string()).collect(),
             source: TestEvidenceSource::Junit,
@@ -351,6 +431,9 @@ mod tests {
             },
             missed: (0..missed)
                 .map(|i| format!("src/lib.rs:{i}: mutant"))
+                .collect(),
+            timed_out: (0..timeout)
+                .map(|i| format!("src/slow.rs:{i}: mutant"))
                 .collect(),
         }
     }
@@ -436,6 +519,7 @@ mod tests {
                 passed: 0,
                 failed: 1,
                 skipped: 0,
+                not_run: None,
             },
             failed: vec!["impossible".to_string()],
             source: TestEvidenceSource::Junit,
@@ -481,6 +565,22 @@ mod tests {
         );
     }
 
+    /// A run killed for outgrowing its budget measured nothing, however
+    /// its half-written artifacts parse.
+    #[test]
+    fn budget_kill_overrides_any_parse_outcome() {
+        let mut killed = raw(None, false);
+        killed.budget_exceeded = true;
+        let v = decide(Expect::AllCaught, &mutants_outcome(5, 0, 0, 0), &killed);
+        assert_eq!(
+            kind_reason(&v),
+            (
+                VerdictKind::InstrumentError,
+                Some(Reason::ArtifactBudgetExceeded)
+            )
+        );
+    }
+
     /// Honesty test 4 (unit): zero mutants generated is an instrument error
     /// even though the tool itself exits 0.
     #[test]
@@ -523,6 +623,34 @@ mod tests {
             kind_reason(&v),
             (VerdictKind::InstrumentError, Some(Reason::MutantTimeout))
         );
+    }
+
+    /// A timed-out mutant keeps the reading an instrument error, but the
+    /// evidence the run did gather stays on the record: the missed mutants
+    /// verbatim, then the timed-out ones, each marked. Discriminates against
+    /// the pre-0.5 path, which built the verdict with no violations at all,
+    /// so `get_violations` returned nothing for a run with known survivors.
+    #[test]
+    fn mutant_timeout_keeps_the_missed_and_timed_out_names() {
+        let v = decide(
+            Expect::AllCaught,
+            &mutants_outcome(5, 2, 0, 1),
+            &raw(Some(3), false),
+        );
+        assert_eq!(
+            kind_reason(&v),
+            (VerdictKind::InstrumentError, Some(Reason::MutantTimeout))
+        );
+        assert_eq!(
+            v.violations,
+            [
+                "src/lib.rs:0: mutant",
+                "src/lib.rs:1: mutant",
+                "timeout: src/slow.rs:0: mutant",
+            ]
+        );
+        assert_eq!(v.violations_total, 3);
+        assert_eq!(v.counts.mutants.unwrap().missed, 2);
     }
 
     /// Counts and the tool's own exit code must agree; disagreement is never

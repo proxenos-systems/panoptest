@@ -1,0 +1,29 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.10s
+────────────
+ Nextest run ID 05882298-a72e-4d93-9e0a-cfb594422635 with nextest profile: default
+    Starting 4 tests across 1 binary (1 test skipped)
+        FAIL [   0.016s] (1/4) ff tests::a_fails
+  stdout ───
+
+    running 1 test
+    test tests::a_fails ... FAILED
+
+    failures:
+
+    failures:
+        tests::a_fails
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+  stderr ───
+
+    thread 'tests::a_fails' (35165550) panicked at src/lib.rs:3:28:
+    boom
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+  Cancelling due to test failure: 
+────────────
+     Summary [   0.017s] 1/4 tests run: 0 passed, 1 failed, 1 skipped
+        FAIL [   0.016s] (1/4) ff tests::a_fails
+warning: 3/4 tests were not run due to test failure (run with --no-fail-fast to run all tests, or run with --max-fail)
+error: test run failed
