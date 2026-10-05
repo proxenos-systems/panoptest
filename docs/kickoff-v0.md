@@ -76,6 +76,18 @@ text below:
   "get_violations"}` when the record's inlined preview (at most five items
   / 2 KiB) is shorter than `violations_total`; absent otherwise. `record`
   is untouched and stays byte-identical to the CLI's `--json`.
+- **A `spawn_failed` run names the `PATH` it searched**, in the error and
+  in the run's own `stderr.log` (under MCP the CLI's stderr is drained, so
+  the store is the only place a caller can read it). The run-store rule
+  that env *values* never land in the store governs `meta.json`'s
+  structured fields and is unchanged there; `stderr.log` already holds
+  whatever the tool prints, and this one line is written only when the
+  program could not be started at all — `PATH` is the lookup that failed.
+  A program spelled with a directory is not looked up, and the message
+  says nothing about `PATH`. Recording the resolved `argv[0]` path in
+  `meta.json` was considered and not done: matching the OS's own lookup
+  (Windows `PATHEXT`, the executable bit) would be a reimplementation whose
+  answer could differ from the spawn it claims to describe.
 
 ## v0.4.1 contract amendments — 2026-08-18
 

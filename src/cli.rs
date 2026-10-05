@@ -457,7 +457,7 @@ fn execute_suite(
         }
         Err(err) => {
             let reason = match err {
-                runner::RunnerError::Spawn(_, _) => Reason::SpawnFailed,
+                runner::RunnerError::Spawn { .. } => Reason::SpawnFailed,
                 _ => Reason::ToolError,
             };
             eprintln!("panoptest: {err}");

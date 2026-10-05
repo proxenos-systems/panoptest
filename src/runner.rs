@@ -38,10 +38,43 @@ use crate::store::TOOL_PID_FILE;
 pub enum RunnerError {
     #[error("cannot create `{0}`: {1}")]
     Io(PathBuf, std::io::Error),
-    #[error("cannot spawn `{0}`: {1}")]
-    Spawn(String, std::io::Error),
+    /// The program could not be started. `searched` is the `PATH` the
+    /// lookup used, when the program was a bare name: under MCP that is
+    /// the environment the *client* launched the server with, which is
+    /// often not the agent's own shell — and without it named, a missing
+    /// directory is invisible.
+    #[error("cannot spawn `{program}`: {error}{}", searched_note(.searched))]
+    Spawn {
+        program: String,
+        error: std::io::Error,
+        searched: Option<String>,
+    },
     #[error("waiting on the child failed: {0}")]
     Wait(std::io::Error),
+}
+
+fn searched_note(searched: &Option<String>) -> String {
+    match searched {
+        Some(path) => format!(" (searched PATH={path})"),
+        None => String::new(),
+    }
+}
+
+/// The `PATH` a bare program name is looked up in: the suite's own `PATH`
+/// override if it sets one (std searches the child's `PATH` then), else
+/// this process's. `None` when the name carries a directory, which is not
+/// looked up at all.
+fn searched_path(program: &str, env: &BTreeMap<String, String>) -> Option<String> {
+    if program.contains('/') || (cfg!(windows) && program.contains('\\')) {
+        return None;
+    }
+    let path = match env.get("PATH") {
+        Some(path) => path.clone(),
+        None => std::env::var_os("PATH")
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+    };
+    Some(path)
 }
 
 /// Everything needed to spawn one run: the templated argv, an absolute
@@ -177,9 +210,22 @@ pub fn execute_with_pid_mirror(
     signals::install();
 
     let started = Instant::now();
-    let mut child = command
-        .spawn()
-        .map_err(|e| RunnerError::Spawn(spec.argv[0].clone(), e))?;
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            let err = RunnerError::Spawn {
+                program: spec.argv[0].clone(),
+                searched: searched_path(&spec.argv[0], &spec.env),
+                error,
+            };
+            // Into the run's own stderr.log as well: under MCP the CLI's
+            // stderr is drained and discarded, so a message printed only
+            // there would never reach the caller. Best-effort, like
+            // tool.pid.
+            let _ = std::fs::write(run_dir.join("stderr.log"), format!("panoptest: {err}\n"));
+            return Err(err);
+        }
+    };
 
     // Best-effort: only an out-of-process cancel depends on this file; the
     // in-process kills below hold the child handle directly.
@@ -253,7 +299,44 @@ mod tests {
     fn missing_program_is_a_spawn_error() {
         let dir = scratch("spawn-fail");
         let err = execute(&spec(&["panoptest-no-such-tool"], &dir, None), &dir).unwrap_err();
-        assert!(matches!(err, RunnerError::Spawn(_, _)), "{err}");
+        assert!(matches!(err, RunnerError::Spawn { .. }), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A program that cannot be found names the PATH it was looked up in —
+    /// the suite's own override when it sets one — in the error and in the
+    /// run's stderr.log, which is all an MCP caller can read. Discriminates
+    /// against the pre-0.5 message, `cannot spawn `x`: <io error>`, which
+    /// gave no hint that the lookup ran in someone else's environment.
+    #[test]
+    fn a_spawn_failure_names_the_path_it_searched() {
+        let dir = scratch("spawn-path");
+        let mut spec = spec(&["panoptest-no-such-tool"], &dir, None);
+        let searched = dir.join("only-here").display().to_string();
+        spec.env.insert("PATH".to_string(), searched.clone());
+        let err = execute(&spec, &dir).unwrap_err();
+        let message = err.to_string();
+        assert!(
+            message.contains(&format!("searched PATH={searched}")),
+            "{message}"
+        );
+        let stored = std::fs::read_to_string(dir.join("stderr.log")).unwrap();
+        assert!(stored.contains(&message), "{stored}");
+
+        // A program spelled with a directory is not looked up in PATH, and
+        // the message does not pretend it was.
+        let missing = dir.join("no-such-dir").join("tool");
+        let err = execute(
+            &super::RunSpec {
+                argv: vec![missing.display().to_string()],
+                cwd: dir.clone(),
+                env: BTreeMap::new(),
+                timeout: None,
+            },
+            &dir,
+        )
+        .unwrap_err();
+        assert!(!err.to_string().contains("searched PATH"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

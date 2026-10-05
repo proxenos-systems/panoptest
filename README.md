@@ -131,6 +131,20 @@ stream of any size can be read whole. `run_status` inlines at most five
 violations; when that preview is shorter than `violations_total`, the reply
 carries `more_violations` naming `get_violations`.
 
+### A suite's environment
+
+A suite runs in the environment panoptest itself was started with, plus the
+suite's own `env` table merged over it. Under MCP that is the environment
+your client launched `panoptest mcp` with, as it was at launch — not the
+agent's shell. Clients commonly hand a stdio server a filtered environment
+(a few variables such as `PATH`, `HOME` and the locale), and anything the
+agent adds to its own `PATH` later in the session never reaches the server.
+When a suite cannot find `cargo` or a proxy setting is missing, fix it in
+the client's MCP-server configuration (the `env` of the `panoptest` entry),
+not by hard-coding one machine's `PATH` into the committed
+`panoptest.toml`. A `spawn_failed` run says which `PATH` it searched, in
+the error and in the run's `stderr.log`.
+
 ### What a run stores
 
 Everything a run produced is under `.panoptest/runs/<run-id>/`, and the

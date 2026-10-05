@@ -755,3 +755,34 @@ fn a_worktree_without_a_registry_refuses_instead_of_climbing_out() {
         .unwrap();
     assert_eq!(out.status.code(), Some(0));
 }
+
+/// A suite whose program cannot be found reads `spawn_failed`, and the run's
+/// own stderr.log names the PATH the lookup searched — the one place an MCP
+/// caller can read it, since the facade drains the CLI's stderr.
+#[test]
+fn a_spawn_failure_names_the_searched_path_in_the_run_store() {
+    let scratch = Scratch::new("run-spawn-path");
+    write_registry(
+        scratch.path(),
+        "[suite.missing]\ncmd = [\"panoptest-no-such-tool\"]\nparser = \"generic\"\n\
+         env = { PATH = \"/nowhere/bin\" }\n",
+    );
+    let out = bin()
+        .args(["run", "missing", "--json"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(4));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["verdict"]["reason"], "spawn_failed");
+    let stderr_log = scratch
+        .path()
+        .join(json["run_dir"].as_str().unwrap())
+        .join("stderr.log");
+    let stored = std::fs::read_to_string(stderr_log).unwrap();
+    assert!(
+        stored.contains("cannot spawn `panoptest-no-such-tool`")
+            && stored.contains("searched PATH=/nowhere/bin"),
+        "{stored}"
+    );
+}
