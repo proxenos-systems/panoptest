@@ -47,6 +47,19 @@ text below:
   violations; every other reason still carries none. The compact renderer
   labels each line (`missed:` / `timeout:`) and, for this reason only,
   says the reading is incomplete rather than that it measured nothing.
+- **`run_status`'s `binding` gains a third outcome, `call_bound`**, amending
+  the v0.4.1 clause that made it a tagged outcome. When the record being
+  read was bound by its call's own `root` (`root_source: "call"`) and this
+  server resolves no binding of its own, the reply is
+  `{"outcome": "call_bound"}` — no `detail`, no advice. `unresolved` was
+  designed for a session that *moved* somewhere unresolvable; a server
+  launched outside any registry, serving runs that each named their tree,
+  is the setup the README recommends, and reporting the server's
+  discovery error beside every such run read as an error for a problem the
+  caller did not have (its `panoptest init` advice would create a stray
+  registry that then disagrees with every call-bound record). `bound` and
+  `unresolved` are unchanged, and a call-bound run read from a server that
+  *does* resolve a binding still reports `bound` with `matches_record`.
 
 ## v0.4.1 contract amendments — 2026-08-18
 

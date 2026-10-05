@@ -200,6 +200,15 @@ enum Binding {
     /// against, and `detail` carries the reason verbatim rather than
     /// leaving an absence to be guessed at.
     Unresolved { detail: String },
+    /// The run was bound by its own call's `root`, and this server resolves
+    /// no binding of its own to compare it with. Nothing is wrong: a server
+    /// launched outside any registry, serving runs that each name their
+    /// tree, is the recommended setup, and the record's `context` already
+    /// says which tree was measured. So no error text and no advice — the
+    /// resolution error is the server's, not the run's, and following its
+    /// `panoptest init` advice would create a stray registry that then
+    /// disagrees with every call-bound record.
+    CallBound,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -888,6 +897,14 @@ impl PanoptestMcp {
 fn binding(bound: Result<&Bound, &ResolutionError>, record: &RunRecord) -> Binding {
     let bound = match bound {
         Ok(bound) => bound,
+        Err(_)
+            if record
+                .context
+                .as_ref()
+                .is_some_and(|context| context.root_source == RootSource::Call) =>
+        {
+            return Binding::CallBound;
+        }
         Err(error) => {
             return Binding::Unresolved {
                 detail: error.message().to_string(),

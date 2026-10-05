@@ -1208,6 +1208,48 @@ fn mcp_call_root_binds_the_named_worktree() {
     poll_until_state(&mut client, &run_id, "finished");
 }
 
+/// A call-bound run read from a server that has no binding of its own.
+///
+/// The recommended setup for a server launched outside the tree it
+/// measures: every run names its `root`, and the server itself never
+/// resolves a registry. Its `run_status` used to carry `unresolved` with the
+/// registry-discovery error and its `panoptest init` advice beside every
+/// such run — an error for a problem the caller does not have, whose fix
+/// would plant a stray registry. Discriminates against that: the outcome is
+/// `call_bound`, with no error text at all.
+#[test]
+fn mcp_a_call_bound_run_reads_without_an_error_note() {
+    let launch = Scratch::outside_repo("mcp-call-bound-launch");
+    let tree = Scratch::outside_repo("mcp-call-bound-tree");
+    write_registry(tree.path(), &suite("ok"));
+
+    let mut client = McpClient::spawn(launch.path());
+    let started = client.call_tool(
+        "start_run",
+        json!({"suite": "ok", "root": tree.path().to_str().unwrap()}),
+    );
+    let run_id = started["result"]["structuredContent"]["run_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the call's root must bind: {started}"))
+        .to_string();
+    let done = poll_until_state(&mut client, &run_id, "finished");
+    let structured = &done["result"]["structuredContent"];
+    assert_eq!(structured["record"]["context"]["root_source"], "call");
+    assert_eq!(
+        structured["binding"],
+        json!({"outcome": "call_bound"}),
+        "{done}"
+    );
+    assert!(
+        !done.to_string().contains("panoptest init"),
+        "no advice for a problem the caller does not have: {done}"
+    );
+    assert!(
+        !launch.path().join("panoptest.toml").exists(),
+        "nothing may create a registry in the launch directory"
+    );
+}
+
 /// A root that resolves nothing is refused, and refusing writes nowhere.
 ///
 /// Each probe names a suite the LAUNCH directory has, so a `root` that were

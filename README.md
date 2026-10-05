@@ -157,7 +157,10 @@ whether the run you are reading came from that same tree, and — when the
 client's roots were not followed — why. Reads of runs this server started
 follow those runs' own trees, so they keep working even once nothing resolves
 a binding any more; `run_status` reports that as
-`binding.outcome: "unresolved"` with the reason, rather than failing. Registry discovery also refuses to
+`binding.outcome: "unresolved"` with the reason, rather than failing — or,
+for a run bound by its own call's `root` on a server with no binding of its
+own, `binding.outcome: "call_bound"`, which is the recommended setup and
+carries no error. Registry discovery also refuses to
 climb out of the git worktree it starts in, so a worktree without its own
 `panoptest.toml` is an error naming `panoptest init` rather than a silent
 bind to the parent checkout.
