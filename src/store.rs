@@ -49,6 +49,49 @@ pub const HEARTBEAT_INTERVAL: std::time::Duration = std::time::Duration::from_se
 /// this window; a heartbeat stamped in the reader's future reads fresh.
 pub const HEARTBEAT_STALE_SECS: i64 = 4 * HEARTBEAT_INTERVAL.as_secs() as i64;
 
+/// File at the store root (`.panoptest/clock-probe`, beside `runs/` and
+/// never inside a run dir) that a reader rewrites to learn the time by the
+/// store filesystem's own clock: see [`Store::clock`].
+pub const CLOCK_PROBE_FILE: &str = "clock-probe";
+
+/// The time a liveness judgement is made at, by both clocks it needs.
+///
+/// A heartbeat's mtime is stamped by whatever stamps mtimes on the store's
+/// filesystem — on a shared mount that is the host's clock, not the
+/// writer's or the reader's (measured: a VM guest whose clock was set 300 s
+/// behind its host saw every mtime on the shared filesystem stamped with
+/// the host's clock). Comparing it with the reader's wall clock turns any
+/// skew past [`HEARTBEAT_STALE_SECS`] into a wrong answer: a reader ahead
+/// of the filesystem reads a live run as interrupted, and could prune it.
+/// So mtimes are compared with `filesystem` — the mtime of a probe the
+/// reader has just written — and only `started` stamps, which a writer's
+/// wall clock produced, are compared with `wall`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct StoreClock {
+    /// This process's wall clock.
+    pub wall: OffsetDateTime,
+    /// The store filesystem's clock, read back from the probe; `None` when
+    /// the probe could not be written or read (a read-only store).
+    pub filesystem: Option<OffsetDateTime>,
+}
+
+impl StoreClock {
+    /// A clock with no filesystem reading: mtimes fall back to the wall
+    /// clock, and [`Store::prune`] then never deletes on a heartbeat.
+    pub fn wall_only(wall: OffsetDateTime) -> StoreClock {
+        StoreClock {
+            wall,
+            filesystem: None,
+        }
+    }
+
+    /// What file mtimes are compared with: the filesystem's clock when it
+    /// could be read, else the wall clock.
+    pub fn mtime_now(&self) -> OffsetDateTime {
+        self.filesystem.unwrap_or(self.wall)
+    }
+}
+
 /// File in each run dir naming the spawned tool's pid, written best-effort
 /// by the runner right after spawn. An out-of-process supervisor (the MCP
 /// facade's `cancel_run`) reads it to reach the tool's process group.
@@ -177,26 +220,31 @@ pub enum RunState {
 }
 
 impl RunRecord {
-    /// Classify against `now`, given the mtime of the run's heartbeat file
-    /// if it has one ([`Store::heartbeat`]). A fresh heartbeat is a live
-    /// supervisor however long the run has taken; a stale one is a dead
-    /// supervisor however young the run is. With no heartbeat file (a
-    /// record from before 0.5) the age rule applies unchanged. A record
-    /// whose `started` cannot be parsed is `Interrupted` under that rule
-    /// (conservative: it can never present as a verdict).
-    pub fn state(&self, now: OffsetDateTime, heartbeat: Option<OffsetDateTime>) -> RunState {
+    /// Classify against `clock`, given the mtime of the run's heartbeat
+    /// file if it has one ([`Store::heartbeat`]). A fresh heartbeat is a
+    /// live supervisor however long the run has taken; a stale one is a
+    /// dead supervisor however young the run is. The heartbeat is judged by
+    /// the filesystem's clock ([`StoreClock::mtime_now`]), the one that
+    /// stamped it. With no heartbeat file (a record from before 0.5) the
+    /// age rule applies unchanged, against the wall clock, because
+    /// `started` is a wall-clock stamp. A record whose `started` cannot be
+    /// parsed is `Interrupted` under that rule (conservative: it can never
+    /// present as a verdict).
+    pub fn state(&self, clock: &StoreClock, heartbeat: Option<OffsetDateTime>) -> RunState {
         if self.finished.is_some() && self.verdict.is_some() {
             return RunState::Finished;
         }
         if let Some(beat) = heartbeat {
-            return if (now - beat).whole_seconds() <= HEARTBEAT_STALE_SECS {
+            return if (clock.mtime_now() - beat).whole_seconds() <= HEARTBEAT_STALE_SECS {
                 RunState::Running
             } else {
                 RunState::Interrupted
             };
         }
         match OffsetDateTime::parse(&self.started, &Rfc3339) {
-            Ok(started) if (now - started).whole_seconds() < LIVE_GRACE_SECS => RunState::Running,
+            Ok(started) if (clock.wall - started).whole_seconds() < LIVE_GRACE_SECS => {
+                RunState::Running
+            }
             _ => RunState::Interrupted,
         }
     }
@@ -270,6 +318,8 @@ pub fn now_rfc3339() -> String {
 }
 
 pub struct Store {
+    /// `.panoptest/`: the store root, holding `runs/` and the clock probe.
+    store_dir: PathBuf,
     runs_dir: PathBuf,
 }
 
@@ -299,6 +349,7 @@ impl Store {
     /// Open the store for the repo rooted at `root` (the panoptest.toml dir).
     pub fn open(root: &Path) -> Store {
         Store {
+            store_dir: root.join(".panoptest"),
             runs_dir: root.join(".panoptest").join("runs"),
         }
     }
@@ -358,8 +409,27 @@ impl Store {
     /// [`RunRecord::state`] with this store's heartbeat for the run — the
     /// one liveness test every reader that did not spawn the run uses,
     /// pruning included.
-    pub fn run_state(&self, record: &RunRecord, now: OffsetDateTime) -> RunState {
-        record.state(now, self.heartbeat(&record.run_id))
+    pub fn run_state(&self, record: &RunRecord, clock: &StoreClock) -> RunState {
+        record.state(clock, self.heartbeat(&record.run_id))
+    }
+
+    /// Read the time by the store filesystem's clock: rewrite the probe
+    /// file at the store root and read back its mtime, which the same
+    /// clock that stamps every heartbeat has just stamped. One probe per
+    /// reading call (`runs`, `show`, `run_status`, `prune`), never per run.
+    /// Falls back to the wall clock alone when the probe cannot be written
+    /// or read — a read-only store, or no store yet. The rewrite replaces
+    /// the file's contents in place (no rename), so it also works on
+    /// Windows while another reader holds the file open.
+    pub fn clock(&self) -> StoreClock {
+        let wall = OffsetDateTime::now_utc();
+        let probe = self.store_dir.join(CLOCK_PROBE_FILE);
+        let filesystem = std::fs::write(&probe, format!("{}\n", now_rfc3339()))
+            .ok()
+            .and_then(|()| probe.metadata().ok())
+            .and_then(|meta| meta.modified().ok())
+            .map(OffsetDateTime::from);
+        StoreClock { wall, filesystem }
     }
 
     /// Atomically reserve a unique run directory and create its artifacts
@@ -613,8 +683,16 @@ impl Store {
     /// Prune to the newest `retention` runs. `protect` (the run being
     /// started) is never pruned; neither is any run that still reads live
     /// ([`Store::run_state`]: a fresh heartbeat, or a young heartbeat-less
-    /// record) — its verdict may yet land.
+    /// record) — its verdict may yet land. Judged by [`Store::clock`].
     pub fn prune(&self, retention: u32, protect: &str) {
+        self.prune_at(retention, protect, &self.clock());
+    }
+
+    /// [`Store::prune`] at a given clock (tests inject skew here). Without
+    /// a filesystem reading, a run whose liveness rests on its heartbeat is
+    /// never deleted: a stale-looking heartbeat judged by the wall clock may
+    /// only be skew, and deleting a live run's directory cannot be undone.
+    pub fn prune_at(&self, retention: u32, protect: &str, clock: &StoreClock) {
         let Ok(ids) = self.list() else { return };
         let roots: Vec<String> = ids
             .iter()
@@ -625,24 +703,29 @@ impl Store {
             })
             .cloned()
             .collect();
-        let now = OffsetDateTime::now_utc();
+        let mtime_now = clock.mtime_now();
         for id in roots.iter().skip(retention as usize) {
             if id == protect {
                 continue;
             }
+            let heartbeat = self.heartbeat(id);
             let prunable = match self.read_record(id) {
-                Ok(record) => self.run_state(&record, now) != RunState::Running,
-                // No readable meta: a fresh heartbeat still says live; else
-                // fall back to the directory's mtime for the grace check,
-                // so a mid-write run is still safe.
-                Err(_) => {
-                    let beating = self
-                        .heartbeat(id)
-                        .is_some_and(|beat| (now - beat).whole_seconds() <= HEARTBEAT_STALE_SECS);
-                    !beating
-                        && dir_age_secs(&self.run_dir(id), now)
-                            .is_some_and(|age| age >= LIVE_GRACE_SECS)
-                }
+                Ok(record) => match record.state(clock, heartbeat) {
+                    RunState::Running => false,
+                    RunState::Finished => true,
+                    RunState::Interrupted => heartbeat.is_none() || clock.filesystem.is_some(),
+                },
+                // No readable meta: a heartbeat still decides, as above;
+                // without one, fall back to the directory's mtime for the
+                // grace check, so a mid-write run is still safe.
+                Err(_) => match heartbeat {
+                    Some(beat) => {
+                        clock.filesystem.is_some()
+                            && (mtime_now - beat).whole_seconds() > HEARTBEAT_STALE_SECS
+                    }
+                    None => dir_age_secs(&self.run_dir(id), mtime_now)
+                        .is_some_and(|age| age >= LIVE_GRACE_SECS),
+                },
             };
             if prunable {
                 for child_id in &ids {
@@ -790,14 +873,18 @@ mod tests {
     #[test]
     fn a_heartbeatless_record_follows_the_age_rule() {
         let now = OffsetDateTime::now_utc();
-        assert_eq!(record(now, true).state(now, None), RunState::Finished);
-        assert_eq!(record(now, false).state(now, None), RunState::Running);
+        let clock = StoreClock::wall_only(now);
+        assert_eq!(record(now, true).state(&clock, None), RunState::Finished);
+        assert_eq!(record(now, false).state(&clock, None), RunState::Running);
         let old = now - Duration::hours(2);
-        assert_eq!(record(old, false).state(now, None), RunState::Interrupted);
+        assert_eq!(
+            record(old, false).state(&clock, None),
+            RunState::Interrupted
+        );
         // Unparseable start stamp: never presented as anything but interrupted.
         let mut broken = record(now, false);
         broken.started = "not-a-timestamp".to_string();
-        assert_eq!(broken.state(now, None), RunState::Interrupted);
+        assert_eq!(broken.state(&clock, None), RunState::Interrupted);
     }
 
     /// The heartbeat decides, whatever the run's age. Discriminates against
@@ -807,18 +894,19 @@ mod tests {
     #[test]
     fn the_heartbeat_decides_liveness_whatever_the_age() {
         let now = OffsetDateTime::now_utc();
+        let clock = StoreClock::wall_only(now);
         let young = record(now - Duration::minutes(5), false);
         let stale = now - Duration::seconds(HEARTBEAT_STALE_SECS + 1);
-        assert_eq!(young.state(now, Some(stale)), RunState::Interrupted);
+        assert_eq!(young.state(&clock, Some(stale)), RunState::Interrupted);
         let long = record(now - Duration::hours(8), false);
         let fresh = now - Duration::seconds(10);
-        assert_eq!(long.state(now, Some(fresh)), RunState::Running);
+        assert_eq!(long.state(&clock, Some(fresh)), RunState::Running);
         // The threshold itself still reads live.
         let edge = now - Duration::seconds(HEARTBEAT_STALE_SECS);
-        assert_eq!(young.state(now, Some(edge)), RunState::Running);
+        assert_eq!(young.state(&clock, Some(edge)), RunState::Running);
         // A finished record is finished, beating or not.
         assert_eq!(
-            record(now, true).state(now, Some(stale)),
+            record(now, true).state(&clock, Some(stale)),
             RunState::Finished
         );
     }
@@ -918,19 +1006,28 @@ mod tests {
         seed(&store, stopped, now - Duration::minutes(10), false);
         set_heartbeat(&store, stopped, now - Duration::minutes(3));
         let rec = store.read_record(stopped).unwrap();
-        assert_eq!(store.run_state(&rec, now), RunState::Interrupted);
+        assert_eq!(
+            store.run_state(&rec, &StoreClock::wall_only(now)),
+            RunState::Interrupted
+        );
 
         let long = "20260101-000000Z-1-000002";
         seed(&store, long, now - Duration::hours(8), false);
         set_heartbeat(&store, long, now - Duration::seconds(5));
         let rec = store.read_record(long).unwrap();
-        assert_eq!(store.run_state(&rec, now), RunState::Running);
+        assert_eq!(
+            store.run_state(&rec, &StoreClock::wall_only(now)),
+            RunState::Running
+        );
 
         let legacy = "20260101-000000Z-1-000003";
         seed(&store, legacy, now - Duration::minutes(10), false);
         let rec = store.read_record(legacy).unwrap();
         assert_eq!(store.heartbeat(legacy), None);
-        assert_eq!(store.run_state(&rec, now), RunState::Running);
+        assert_eq!(
+            store.run_state(&rec, &StoreClock::wall_only(now)),
+            RunState::Running
+        );
     }
 
     /// Prune uses the same liveness test: a run past the hour whose
@@ -958,6 +1055,115 @@ mod tests {
         assert!(!store.run_dir(stale).exists());
         assert!(!store.run_dir(legacy).exists());
         assert!(store.run_dir(newest).is_dir());
+    }
+
+    /// A heartbeat is judged by the clock that stamped it. The reader's
+    /// wall clock here runs 300 s ahead of the filesystem's — the skew
+    /// measured on a VM guest reading a host-shared store, the other way
+    /// round. Discriminates against comparing the mtime with the wall
+    /// clock, which read this live run (beat 10 s ago, by the filesystem)
+    /// as 310 s stale: interrupted, and prunable.
+    #[test]
+    fn a_heartbeat_is_judged_by_the_filesystems_clock_not_the_readers() {
+        let fs_now = OffsetDateTime::now_utc();
+        let young = record(fs_now - Duration::minutes(5), false);
+        let ahead = StoreClock {
+            wall: fs_now + Duration::seconds(300),
+            filesystem: Some(fs_now),
+        };
+        let beat = fs_now - Duration::seconds(10);
+        assert_eq!(young.state(&ahead, Some(beat)), RunState::Running);
+        // A reader behind the filesystem still sees a dead run as dead.
+        let behind = StoreClock {
+            wall: fs_now - Duration::seconds(300),
+            filesystem: Some(fs_now),
+        };
+        let dead = fs_now - Duration::seconds(HEARTBEAT_STALE_SECS + 30);
+        assert_eq!(young.state(&behind, Some(dead)), RunState::Interrupted);
+        // A legacy record's `started` is a wall-clock stamp, so the age
+        // rule stays on the wall clock: 58 minutes by the filesystem is 63
+        // by this reader, past the hour.
+        let legacy = record(fs_now - Duration::minutes(58), false);
+        assert_eq!(legacy.state(&ahead, None), RunState::Interrupted);
+    }
+
+    /// The probe lives at the store root, outside `runs/`, and reads back a
+    /// filesystem time; a store where it cannot be written (here, a
+    /// directory squats on its name — portable, unlike a read-only mount)
+    /// falls back to the wall clock alone.
+    #[test]
+    fn the_clock_probe_reads_the_store_filesystem_or_falls_back() {
+        let scratch = Scratch::outside_repo("store-clock-probe");
+        let store = Store::open(scratch.path());
+        store.allocate_run_dir().unwrap();
+        let clock = store.clock();
+        let fs_now = clock
+            .filesystem
+            .expect("a writable store has a filesystem clock");
+        assert!(
+            (fs_now - clock.wall).whole_seconds().abs() < 60,
+            "a local filesystem agrees with the wall clock: {clock:?}"
+        );
+        let probe = scratch.path().join(".panoptest").join(CLOCK_PROBE_FILE);
+        assert!(probe.is_file());
+        assert_eq!(store.list().unwrap().len(), 1, "the probe is not a run");
+
+        std::fs::remove_file(&probe).unwrap();
+        std::fs::create_dir(&probe).unwrap();
+        let clock = store.clock();
+        assert_eq!(clock.filesystem, None);
+        assert_eq!(clock.mtime_now(), clock.wall);
+    }
+
+    /// Prune under reader skew: a run beating by the filesystem's clock is
+    /// kept however far ahead the pruner's wall clock runs. Discriminates
+    /// against the wall-clock comparison, which deleted it.
+    #[test]
+    fn prune_never_deletes_a_live_run_under_reader_skew() {
+        let scratch = Scratch::outside_repo("store-prune-skew");
+        let store = Store::open(scratch.path());
+        let now = OffsetDateTime::now_utc();
+        let beating = "20260101-000000Z-1-000001";
+        let newest = "20260101-000000Z-1-000009";
+        seed(&store, beating, now - Duration::hours(8), false);
+        seed(&store, newest, now, true);
+        let probe = store.clock();
+        let fs_now = probe.filesystem.unwrap();
+        set_heartbeat(&store, beating, fs_now - Duration::seconds(10));
+        let ahead = StoreClock {
+            wall: fs_now + Duration::seconds(300),
+            ..probe
+        };
+        store.prune_at(1, "20260101-000000Z-1-000010", &ahead);
+        assert!(store.run_dir(beating).is_dir(), "a live run was pruned");
+    }
+
+    /// With no filesystem clock (a read-only store), a heartbeat-stale run
+    /// is never deleted: by the wall clock alone, stale may only be skew.
+    /// A finished run and a heartbeat-less legacy run keep their rules.
+    #[test]
+    fn prune_without_a_filesystem_clock_never_deletes_on_a_heartbeat() {
+        let scratch = Scratch::outside_repo("store-prune-wall-only");
+        let store = Store::open(scratch.path());
+        let now = OffsetDateTime::now_utc();
+        let stale = "20260101-000000Z-1-000001";
+        let legacy = "20260101-000000Z-1-000002";
+        let finished = "20260101-000000Z-1-000003";
+        let newest = "20260101-000000Z-1-000009";
+        seed(&store, stale, now - Duration::hours(8), false);
+        set_heartbeat(&store, stale, now - Duration::hours(7));
+        seed(&store, legacy, now - Duration::hours(8), false);
+        seed(&store, finished, now - Duration::hours(8), true);
+        seed(&store, newest, now, true);
+        let wall_only = StoreClock::wall_only(now + Duration::hours(1));
+        store.prune_at(1, "20260101-000000Z-1-000010", &wall_only);
+        store.prune_at(1, "20260101-000000Z-1-000010", &wall_only);
+        assert!(
+            store.run_dir(stale).is_dir(),
+            "deleted on a wall-clock reading"
+        );
+        assert!(!store.run_dir(legacy).exists());
+        assert!(!store.run_dir(finished).exists());
     }
 
     /// The supervisor's side: the file exists the moment the guard does,

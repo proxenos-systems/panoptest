@@ -41,6 +41,14 @@ it.
   not reach that state.
 - `tool.pid` is written at spawn (`src/runner.rs:186-187`) but is read
   only by `cancel_run`, never for liveness.
+- Measured 2026-10-04 while fixing this, on a VM guest whose clock was
+  set 300 s behind its host: the shared filesystem stamped every mtime
+  with the host's clock — a new file, a rewrite of an existing one, and
+  `touch` alike — not with the writer's. A heartbeat's mtime is therefore
+  on the filesystem's clock, and comparing it with a reader's wall clock
+  is wrong by the skew; about 285 s of skew after a host sleep has been
+  seen in the field. The fix reads "now" from the same clock (a probe
+  file the reader rewrites) rather than assuming the clocks agree.
 
 ## Why it matters
 
@@ -54,7 +62,10 @@ pruned, the run's eventual verdict has nowhere to land.
 
 Option 2 was chosen (2026-10-04): under option 1 a killed eight-hour
 mutation run would read running, and keep its directory from pruning,
-for eight hours. Each one amends the frozen run-store section.
+for eight hours. Liveness is judged by the store filesystem's clock,
+read from a probe file each judging call rewrites, because that clock —
+not the writer's or the reader's — stamps the heartbeat's mtime. Each
+one amends the frozen run-store section.
 
 1. **Grace from the run's own cap.** Record the suite's `timeout` in
    `meta.json`, and presume the run live until `started + timeout +

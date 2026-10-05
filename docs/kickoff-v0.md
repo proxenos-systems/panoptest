@@ -88,26 +88,37 @@ text below:
   `meta.json` was considered and not done: matching the OS's own lookup
   (Windows `PATHEXT`, the executable bit) would be a reimplementation whose
   answer could differ from the spawn it claims to describe.
-- **Run liveness is a heartbeat, not an age** (amends "FROZEN — run
-  store": the one-hour rule for unfinished runs). The process that
-  supervises a run — the CLI that spawned the tool and will write the
-  verdict, and for a gate the CLI running it — rewrites
-  `<run_dir>/heartbeat` every 30 s for the run's whole life, the first beat
-  landing before the run's first record. A reader that did not spawn the
-  run (`runs`, `show`, a second MCP server, a restarted one) reads an
-  unfinished record as `running` while the heartbeat's mtime is at most
-  120 s old (`HEARTBEAT_STALE_SECS`, four intervals: room for a host
-  saturated by the sweep it supervises, for a shared mount's attribute
-  cache, and for coarse mtimes) and as `interrupted` once it is older. Age
-  no longer matters either way: a run killed ten minutes in reads
-  interrupted two minutes later, and an eight-hour mutation sweep that is
-  still beating reads running. Liveness is the file's mtime and never a
-  pid, so it holds when the store is read from another host or PID
-  namespace over a shared mount; it assumes the two clocks agree to well
-  within the window. `prune` uses the same test, so a run with a fresh
-  heartbeat is never pruned, however old. A record with **no** heartbeat
-  file — written before 0.5 — keeps the one-hour rule unchanged. The
-  heartbeat is an additive run-store file, like `tool.pid`.
+- **Run liveness is a heartbeat, not an age** (amends "FROZEN — run store":
+  the one-hour rule for unfinished runs). The process that supervises a run
+  — the CLI that spawned the tool and will write the verdict, and for a gate
+  the CLI running it — rewrites `<run_dir>/heartbeat` every 30 s for the
+  run's whole life, the first beat landing before the run's first record. A
+  reader that did not spawn the run (`runs`, `show`, a second MCP server, a
+  restarted one) reads an unfinished record as `running` while the
+  heartbeat's mtime is at most 120 s old (`HEARTBEAT_STALE_SECS`, four
+  intervals: room for a host saturated by the sweep it supervises, for a
+  shared mount's attribute cache, and for coarse mtimes) and as
+  `interrupted` once it is older. Age no longer matters either way: a run
+  killed ten minutes in reads interrupted two minutes later, and an
+  eight-hour mutation sweep that is still beating reads running. Liveness is
+  the file's mtime and never a pid, so it holds when the store is read from
+  another host or PID namespace over a shared mount. The mtime is judged by
+  the clock that stamped it, not the reader's: on a shared mount every mtime
+  is stamped by the filesystem's clock (measured: a VM guest whose clock was
+  set 300 s behind its host; the shared filesystem stamped every mtime with
+  the host's clock), and a reader ahead of that clock by more than 120 s
+  would read a live run as interrupted and could prune it. So each judging
+  call (`runs`, `show`, `run_status` on a run the server did not start,
+  `prune`) rewrites one probe file at the store root,
+  `.panoptest/clock-probe`, and takes "now" from its mtime. Where the probe
+  cannot be written (a read-only store) the reader falls back to its wall
+  clock, and `prune` then never deletes a run on its heartbeat. The legacy
+  age rule compares the wall-clock `started` stamp and so stays on the wall
+  clock; the fallback for a run whose `meta.json` is unreadable compares the
+  directory's mtime and uses the probe. `prune` uses the same test, so a run
+  with a fresh heartbeat is never pruned, however old. A record with **no**
+  heartbeat file — written before 0.5 — keeps the one-hour rule unchanged.
+  The heartbeat is an additive run-store file, like `tool.pid`.
 - **An opt-in per-run artifact budget, off by default.** The registry gains
   a suite key `artifact_budget` and a `[limits] artifact_budget` default
   (`<positive integer><K|M|G>`, binary multiples; zero and bare numbers

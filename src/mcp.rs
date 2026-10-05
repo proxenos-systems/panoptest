@@ -73,7 +73,6 @@ use rmcp::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use time::OffsetDateTime;
 use tokio::io::AsyncBufReadExt;
 use tokio::process::{Child, Command};
 
@@ -1164,7 +1163,7 @@ impl PanoptestMcp {
             // interrupted NOW — never the store's grace-window guess. The
             // server never fabricates a verdict it did not observe.
             Observed::Exited => finished_or_interrupted(&record),
-            Observed::Foreign => store.run_state(&record, OffsetDateTime::now_utc()),
+            Observed::Foreign => store.run_state(&record, &store.clock()),
         };
         Ok(status_result(
             state,

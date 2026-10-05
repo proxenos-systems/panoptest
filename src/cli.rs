@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use time::OffsetDateTime;
 
 use crate::parsers::{self, ParseOutcome};
 use crate::provenance::{self, RootSource};
@@ -311,11 +310,11 @@ fn cmd_runs(selection: RootSelection<'_>) -> Result<(), String> {
         println!("no stored runs");
         return Ok(());
     }
-    let now = OffsetDateTime::now_utc();
+    let clock = store.clock();
     for id in ids {
         match store.read_record(&id) {
             Ok(record) => {
-                let state = match store.run_state(&record, now) {
+                let state = match store.run_state(&record, &clock) {
                     RunState::Finished => record
                         .verdict
                         .as_ref()
@@ -661,7 +660,7 @@ fn cmd_show(args: ShowArgs, selection: RootSelection<'_>) -> Result<u8, String> 
     let record = store
         .read_record_full(&args.run_id)
         .map_err(|e| e.to_string())?;
-    let state = store.run_state(&record, OffsetDateTime::now_utc());
+    let state = store.run_state(&record, &store.clock());
     match state {
         RunState::Finished => {
             if args.json {

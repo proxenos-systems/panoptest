@@ -184,7 +184,7 @@ and a `path` relative to `artifacts/`:
 | `meta.json` | the record `run_status` returns (violations as a preview) |
 | `violations.jsonl` | the full violation list `get_violations` pages |
 | `stdout.log`, `stderr.log` | the tool's output, verbatim |
-| `heartbeat` | refreshed every 30 s while the run's supervisor lives; an unfinished run whose heartbeat is over two minutes old reads `interrupted` |
+| `heartbeat` | refreshed every 30 s while the run's supervisor lives; an unfinished run whose heartbeat is over two minutes old, by the store filesystem's clock, reads `interrupted` |
 | `artifacts/nextest/panoptest_isolated/junit.xml` | the JUnit report of a recognized `cargo nextest run`, failure messages included |
 | `artifacts/mutants.out/` | cargo-mutants' own output: `missed.txt`, `caught.txt`, `timeout.txt`, `unviable.txt`, `outcomes.json`, per-mutant `log/` |
 
