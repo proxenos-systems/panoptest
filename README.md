@@ -185,6 +185,7 @@ and a `path` relative to `artifacts/`:
 | `violations.jsonl` | the full violation list `get_violations` pages |
 | `stdout.log`, `stderr.log` | the tool's output, verbatim |
 | `heartbeat` | refreshed every 30 s while the run's supervisor lives; an unfinished run whose heartbeat is over two minutes old, by the store filesystem's clock, reads `interrupted` |
+| `prune-candidate` | left by `prune` on first finding a heartbeat stale; the run is deleted only if a later prune finds the heartbeat unchanged |
 | `artifacts/nextest/panoptest_isolated/junit.xml` | the JUnit report of a recognized `cargo nextest run`, failure messages included |
 | `artifacts/mutants.out/` | cargo-mutants' own output: `missed.txt`, `caught.txt`, `timeout.txt`, `unviable.txt`, `outcomes.json`, per-mutant `log/` |
 

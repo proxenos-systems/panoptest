@@ -54,6 +54,19 @@ pub const HEARTBEAT_STALE_SECS: i64 = 4 * HEARTBEAT_INTERVAL.as_secs() as i64;
 /// store filesystem's own clock: see [`Store::clock`].
 pub const CLOCK_PROBE_FILE: &str = "clock-probe";
 
+/// File `prune` leaves in a run dir the first time it finds the run's
+/// heartbeat stale: the heartbeat mtime it saw and when, both by the store
+/// filesystem's clock. See [`Store::prune_at`].
+pub const PRUNE_CANDIDATE_FILE: &str = "prune-candidate";
+
+/// What [`PRUNE_CANDIDATE_FILE`] holds. RFC 3339 at full precision, so the
+/// heartbeat mtime round-trips exactly for the equality test.
+#[derive(Serialize, Deserialize)]
+struct PruneCandidate {
+    heartbeat: String,
+    seen_at: String,
+}
+
 /// The time a liveness judgement is made at, by both clocks it needs.
 ///
 /// A heartbeat's mtime is stamped by whatever stamps mtimes on the store's
@@ -688,10 +701,14 @@ impl Store {
         self.prune_at(retention, protect, &self.clock());
     }
 
-    /// [`Store::prune`] at a given clock (tests inject skew here). Without
-    /// a filesystem reading, a run whose liveness rests on its heartbeat is
-    /// never deleted: a stale-looking heartbeat judged by the wall clock may
-    /// only be skew, and deleting a live run's directory cannot be undone.
+    /// [`Store::prune`] at a given clock (tests inject skew here).
+    ///
+    /// A run whose liveness rests on its heartbeat is deleted only on a
+    /// second observation ([`Store::heartbeat_death_confirmed`]): one
+    /// stale-looking reading may be a clock that is wrong, and deleting a
+    /// live run's directory cannot be undone. Without a filesystem reading
+    /// such a run is never deleted at all. Finished runs, and heartbeat-less
+    /// runs from before 0.5, keep their one-observation rules.
     pub fn prune_at(&self, retention: u32, protect: &str, clock: &StoreClock) {
         let Ok(ids) = self.list() else { return };
         let roots: Vec<String> = ids
@@ -708,24 +725,22 @@ impl Store {
             if id == protect {
                 continue;
             }
-            let heartbeat = self.heartbeat(id);
-            let prunable = match self.read_record(id) {
-                Ok(record) => match record.state(clock, heartbeat) {
-                    RunState::Running => false,
-                    RunState::Finished => true,
-                    RunState::Interrupted => heartbeat.is_none() || clock.filesystem.is_some(),
-                },
-                // No readable meta: a heartbeat still decides, as above;
-                // without one, fall back to the directory's mtime for the
-                // grace check, so a mid-write run is still safe.
-                Err(_) => match heartbeat {
-                    Some(beat) => {
-                        clock.filesystem.is_some()
-                            && (mtime_now - beat).whole_seconds() > HEARTBEAT_STALE_SECS
-                    }
-                    None => dir_age_secs(&self.run_dir(id), mtime_now)
+            let record = self.read_record(id).ok();
+            let finished = record
+                .as_ref()
+                .is_some_and(|record| record.state(clock, None) == RunState::Finished);
+            let prunable = if finished {
+                true
+            } else {
+                match (self.heartbeat(id), &record) {
+                    (Some(beat), _) => self.heartbeat_death_confirmed(id, beat, clock),
+                    (None, Some(record)) => record.state(clock, None) == RunState::Interrupted,
+                    // No readable meta and no heartbeat: fall back to the
+                    // directory's mtime for the grace check, so a mid-write
+                    // run is still safe.
+                    (None, None) => dir_age_secs(&self.run_dir(id), mtime_now)
                         .is_some_and(|age| age >= LIVE_GRACE_SECS),
-                },
+                }
             };
             if prunable {
                 for child_id in &ids {
@@ -741,6 +756,63 @@ impl Store {
                 }
                 // Concurrent pruning may have won the race; nothing to do.
                 let _ = std::fs::remove_dir_all(self.run_dir(id));
+            }
+        }
+    }
+}
+
+impl Store {
+    /// Whether a run's heartbeat has been seen stale, and UNCHANGED, on two
+    /// observations at least [`HEARTBEAT_STALE_SECS`] apart by the store
+    /// filesystem's clock. The first stale sighting only records a
+    /// candidacy ([`PRUNE_CANDIDATE_FILE`]); any later beat — the mtime no
+    /// longer equals the recorded one — re-arms it, and a fresh heartbeat
+    /// clears it. A live supervisor beats every [`HEARTBEAT_INTERVAL`], so
+    /// it cannot leave the mtime untouched for that long: whoever stamps
+    /// the mtimes and however skewed any clock is, an unchanged heartbeat
+    /// across the window is a dead one. Both observations are filesystem
+    /// time, so without a filesystem reading this never confirms.
+    fn heartbeat_death_confirmed(
+        &self,
+        run_id: &str,
+        beat: OffsetDateTime,
+        clock: &StoreClock,
+    ) -> bool {
+        let marker = self.run_dir(run_id).join(PRUNE_CANDIDATE_FILE);
+        let Some(now) = clock.filesystem else {
+            return false;
+        };
+        if (now - beat).whole_seconds() <= HEARTBEAT_STALE_SECS {
+            let _ = std::fs::remove_file(&marker);
+            return false;
+        }
+        let Ok(beat_text) = beat.format(&Rfc3339) else {
+            return false;
+        };
+        let recorded = std::fs::read_to_string(&marker)
+            .ok()
+            .and_then(|text| serde_json::from_str::<PruneCandidate>(&text).ok())
+            .and_then(|candidate| {
+                let seen = OffsetDateTime::parse(&candidate.seen_at, &Rfc3339).ok()?;
+                Some((candidate.heartbeat, seen))
+            });
+        match recorded {
+            Some((heartbeat, seen)) if heartbeat == beat_text => {
+                (now - seen).whole_seconds() >= HEARTBEAT_STALE_SECS
+            }
+            // First sighting, a heartbeat that moved, or an unreadable
+            // marker: (re-)arm and wait for the second observation.
+            _ => {
+                if let Ok(seen_at) = now.format(&Rfc3339) {
+                    let candidate = PruneCandidate {
+                        heartbeat: beat_text,
+                        seen_at,
+                    };
+                    let json = serde_json::to_string(&candidate)
+                        .expect("PruneCandidate serialization cannot fail");
+                    let _ = std::fs::write(&marker, json);
+                }
+                false
             }
         }
     }
@@ -1050,7 +1122,16 @@ mod tests {
         set_heartbeat(&store, stale, now - Duration::minutes(30));
         seed(&store, newest, now, true);
 
-        store.prune(1, "20260101-000000Z-1-000010");
+        // A stale heartbeat goes on the second observation, one window on.
+        let first = store.clock();
+        let later = StoreClock {
+            filesystem: first
+                .filesystem
+                .map(|t| t + Duration::seconds(HEARTBEAT_STALE_SECS)),
+            ..first
+        };
+        store.prune_at(1, "20260101-000000Z-1-000010", &first);
+        store.prune_at(1, "20260101-000000Z-1-000010", &later);
         assert!(store.run_dir(beating).is_dir(), "a beating run was pruned");
         assert!(!store.run_dir(stale).exists());
         assert!(!store.run_dir(legacy).exists());
@@ -1164,6 +1245,72 @@ mod tests {
         );
         assert!(!store.run_dir(legacy).exists());
         assert!(!store.run_dir(finished).exists());
+    }
+
+    fn at_fs(base: &StoreClock, offset_secs: i64) -> StoreClock {
+        StoreClock {
+            filesystem: base.filesystem.map(|t| t + Duration::seconds(offset_secs)),
+            ..*base
+        }
+    }
+
+    /// A dead run goes only on the second observation, a full stale window
+    /// after the first. Discriminates against a one-reading prune, which
+    /// deleted it on the first stale sighting.
+    #[test]
+    fn prune_deletes_a_dead_run_only_on_a_second_observation() {
+        let scratch = Scratch::outside_repo("store-prune-second-look");
+        let store = Store::open(scratch.path());
+        let now = OffsetDateTime::now_utc();
+        let dead = "20260101-000000Z-1-000001";
+        let newest = "20260101-000000Z-1-000009";
+        let protect = "20260101-000000Z-1-000010";
+        seed(&store, dead, now - Duration::hours(8), false);
+        set_heartbeat(&store, dead, now - Duration::minutes(30));
+        seed(&store, newest, now, true);
+        let t0 = store.clock();
+
+        store.prune_at(1, protect, &t0);
+        assert!(
+            store.run_dir(dead).is_dir(),
+            "deleted on the first sighting"
+        );
+        assert!(store.run_dir(dead).join(PRUNE_CANDIDATE_FILE).is_file());
+        store.prune_at(1, protect, &at_fs(&t0, HEARTBEAT_STALE_SECS - 1));
+        assert!(store.run_dir(dead).is_dir(), "deleted inside the window");
+        store.prune_at(1, protect, &at_fs(&t0, HEARTBEAT_STALE_SECS));
+        assert!(!store.run_dir(dead).exists(), "a confirmed dead run stayed");
+    }
+
+    /// The guard is skew-proof: here the pruner's filesystem reading is
+    /// itself an hour wrong, so every heartbeat looks stale. A supervisor
+    /// that keeps beating moves the mtime between observations, and the
+    /// candidacy re-arms instead of confirming; a fresh heartbeat clears it.
+    #[test]
+    fn a_beating_run_survives_a_wrong_clock_and_clears_its_candidacy() {
+        let scratch = Scratch::outside_repo("store-prune-moving-beat");
+        let store = Store::open(scratch.path());
+        let now = OffsetDateTime::now_utc();
+        let live = "20260101-000000Z-1-000001";
+        let newest = "20260101-000000Z-1-000009";
+        let protect = "20260101-000000Z-1-000010";
+        seed(&store, live, now - Duration::hours(8), false);
+        seed(&store, newest, now, true);
+        let wrong = at_fs(&store.clock(), 3600);
+
+        let mut beat = now;
+        for step in 0..5 {
+            set_heartbeat(&store, live, beat);
+            store.prune_at(1, protect, &at_fs(&wrong, step * HEARTBEAT_STALE_SECS));
+            assert!(store.run_dir(live).is_dir(), "a beating run was pruned");
+            beat += Duration::seconds(30);
+        }
+        assert!(store.run_dir(live).join(PRUNE_CANDIDATE_FILE).is_file());
+        // Judged fresh by a right clock, the candidacy is withdrawn.
+        set_heartbeat(&store, live, store.clock().filesystem.unwrap());
+        store.prune_at(1, protect, &store.clock());
+        assert!(!store.run_dir(live).join(PRUNE_CANDIDATE_FILE).exists());
+        assert!(store.run_dir(live).is_dir());
     }
 
     /// The supervisor's side: the file exists the moment the guard does,

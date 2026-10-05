@@ -62,10 +62,13 @@ pruned, the run's eventual verdict has nowhere to land.
 
 Option 2 was chosen (2026-10-04): under option 1 a killed eight-hour
 mutation run would read running, and keep its directory from pruning,
-for eight hours. Liveness is judged by the store filesystem's clock,
-read from a probe file each judging call rewrites, because that clock —
-not the writer's or the reader's — stamps the heartbeat's mtime. Each
-one amends the frozen run-store section.
+for eight hours. Each one amends the frozen run-store section. Liveness
+is judged by the store filesystem's clock, read from a probe file each
+judging call rewrites, because that clock — not the writer's or the
+reader's — stamps the heartbeat's mtime. And `prune` deletes on a
+heartbeat only after seeing it stale and unchanged twice, a full stale
+window apart, which no clock skew can fake for a supervisor that is
+still beating.
 
 1. **Grace from the run's own cap.** Record the suite's `timeout` in
    `meta.json`, and presume the run live until `started + timeout +

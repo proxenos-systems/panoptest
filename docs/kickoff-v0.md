@@ -116,9 +116,19 @@ text below:
   age rule compares the wall-clock `started` stamp and so stays on the wall
   clock; the fallback for a run whose `meta.json` is unreadable compares the
   directory's mtime and uses the probe. `prune` uses the same test, so a run
-  with a fresh heartbeat is never pruned, however old. A record with **no**
-  heartbeat file — written before 0.5 — keeps the one-hour rule unchanged.
-  The heartbeat is an additive run-store file, like `tool.pid`.
+  with a fresh heartbeat is never pruned, however old. And `prune` deletes a
+  run on its heartbeat only on a second look: the first prune that finds the
+  heartbeat stale records a candidacy (`<run_dir>/prune-candidate`: the
+  heartbeat mtime and the probe time it was seen at), and a later prune
+  deletes only if the heartbeat mtime is still exactly the recorded one at
+  least 120 s of probe time later. Any beat in between re-arms the
+  candidacy, and a fresh heartbeat withdraws it. A live supervisor beats
+  every 30 s, so it cannot leave its heartbeat untouched for that long:
+  whatever stamps the mtimes and however skewed any clock is, the guard
+  never deletes a live run. Finished runs and heartbeat-less records keep
+  their one-look rules. A record with **no** heartbeat file — written before
+  0.5 — keeps the one-hour rule unchanged. The heartbeat is an additive
+  run-store file, like `tool.pid`.
 - **An opt-in per-run artifact budget, off by default.** The registry gains
   a suite key `artifact_budget` and a `[limits] artifact_budget` default
   (`<positive integer><K|M|G>`, binary multiples; zero and bare numbers

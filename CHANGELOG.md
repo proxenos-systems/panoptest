@@ -53,8 +53,11 @@ stay `schema = 1`, and every addition is additive.
   no longer reads running for the rest of an hour, a long mutation sweep no
   longer reads interrupted after one, and `prune` never deletes a run whose
   heartbeat is fresh. Mtime, not a pid, so it holds for a store read from
-  another host or namespace. Records without a heartbeat file keep the old
-  one-hour rule.
+  another host or namespace — and the mtime is judged by the store
+  filesystem's own clock, read from a probe file, with `prune` deleting
+  only after seeing a heartbeat stale and unchanged twice, so a skewed
+  reader clock can neither misread nor delete a live run. Records without a
+  heartbeat file keep the old one-hour rule.
 - An opt-in artifact budget: `artifact_budget` on a suite, or as a
   `[limits]` default, caps what one run may write into its run directory.
   Past it, the tool's process group is killed and the run reads
