@@ -4,6 +4,68 @@ All notable changes to panoptest are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## [0.5.0] — 2026-10-04
+
+Nine fixes from a field run in which agents drove panoptest over MCP
+against a few dozen third-party repositories. Each finding, with its
+evidence and the option chosen, is in `docs/future/`; the contract changes
+are recorded in the v0.5 amendment section of `docs/kickoff-v0.md`. Records
+stay `schema = 1`, and every addition is additive.
+
+- A fail-fast nextest run no longer reads as panoptest failing. nextest's
+  default profile stops after the first failure and summarises
+  `1/4 tests run:`, which the summary parser could not read, so a plain
+  test failure behind a wrapper panoptest does not recognise (such as
+  `cargo +stable nextest run`) was recorded as `unparseable_output`. It now
+  reads `violated`, and `TestCounts` carries `not_run` — the selected tests
+  nextest cancelled — whenever nextest reports a cancellation, on the junit
+  path too, so a partial count cannot pass for a census of the suite.
+- A suite that does not build reads `build_failed`, and one whose test
+  binaries cannot be listed reads `list_failed` (nextest exit 101 / 104),
+  instead of `unparseable_output`, which pointed at panoptest's parser for
+  a broken build. `unparseable_output` is kept for output panoptest
+  genuinely could not read.
+- A `mutant_timeout` record keeps what the sweep measured. cargo-mutants
+  exits 3 when any mutant times out, and that stays an instrument error —
+  a timed-out mutant has no verdict — but the record now carries the missed
+  mutants and, marked `timeout: `, the timed-out ones, so `get_violations`
+  pages them instead of returning nothing for a run with known survivors.
+- `run_status` reports `binding.outcome: "call_bound"` for a run bound by
+  its own call's `root` on a server with no binding of its own — the
+  recommended setup — instead of an `unresolved` note carrying a
+  registry-discovery error and `panoptest init` advice for a problem the
+  caller did not have.
+- `get_output` pages. It takes an `offset` and returns `next_offset`, so a
+  stream of any size can be read whole in pages under the unchanged 8 KiB
+  cap; without `grep` the pages reassemble the stream exactly. `run_status`
+  says when its five-item violation preview is not the whole list
+  (`more_violations`, naming `get_violations`), and the README now
+  documents where a run's artifacts live.
+- A `spawn_failed` run names the `PATH` it searched, in the error and in
+  the run's `stderr.log` (the one place an MCP caller can read it). The
+  README explains that suites inherit the environment the MCP server was
+  launched with, which a client may filter, and that the fix belongs in the
+  client's server configuration rather than in the committed registry.
+- Run liveness is read from a heartbeat. The process supervising a run
+  rewrites `<run_dir>/heartbeat` every 30 s, and any other reader treats an
+  unfinished run as running while that file is at most two minutes old and
+  interrupted after — whatever the run's age. A run killed ten minutes in
+  no longer reads running for the rest of an hour, a long mutation sweep no
+  longer reads interrupted after one, and `prune` never deletes a run whose
+  heartbeat is fresh. Mtime, not a pid, so it holds for a store read from
+  another host or namespace. Records without a heartbeat file keep the old
+  one-hour rule.
+- An opt-in artifact budget: `artifact_budget` on a suite, or as a
+  `[limits]` default, caps what one run may write into its run directory.
+  Past it, the tool's process group is killed and the run reads
+  `artifact_budget_exceeded`. Off by default; the README shows the 20 GB
+  looping-mutants run that motivates it.
+- panoptest's own tests are hermetic. Every fixture `git` call runs with an
+  empty global and system config, so a developer's `commit.gpgsign` no
+  longer fails the suite, and git fixtures are drop-guarded, so they are
+  removed even when a test fails.
+- No new dependencies.
+
 ## [0.4.2] — 2026-08-23
 
 - `list_suites` and `list_gates` are usable again from a strict MCP client.

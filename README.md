@@ -6,11 +6,11 @@
 > *Quis custodiet ipsos custodes?* Your tests watch your code; panoptest
 > watches the tests.
 
-**Status: v0.2.0, pre-alpha.** The core engine and MCP facade are
+**Status: v0.5.0, pre-alpha.** The core engine and MCP facade are
 self-hosting. Named gates make mutation testing part of the same required
 verification contract as ordinary tests. The original design record lives
-in [docs/kickoff-v0.md](docs/kickoff-v0.md); its v0.2 amendments supersede
-the early frozen sketches.
+in [docs/kickoff-v0.md](docs/kickoff-v0.md); its dated amendment sections
+(v0.2 through v0.5) supersede the early frozen sketches.
 
 ## Why
 
