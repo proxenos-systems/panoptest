@@ -233,53 +233,18 @@ fn is_dirty(root: &Path) -> bool {
 mod tests {
     use super::*;
 
-    /// A scratch git repository. `init.defaultBranch` and the identity are
-    /// set per-invocation so the tests never depend on the developer's
-    /// global git config.
-    fn git_repo(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("panoptest-prov-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        run_git(&dir, &["-c", "init.defaultBranch=main", "init", "-q", "."]);
-        quiesce(&dir);
-        std::fs::write(dir.join("seed"), "seed\n").unwrap();
-        run_git(&dir, &["add", "."]);
-        run_git(
-            &dir,
-            &[
-                "-c",
-                "user.email=test@panoptest.invalid",
-                "-c",
-                "user.name=panoptest tests",
-                "commit",
-                "-q",
-                "-m",
-                "seed",
-            ],
-        );
-        dir
-    }
+    use crate::test_support::git as fixture_git;
+    use crate::test_support::scratch::Scratch;
 
-    fn run_git(dir: &Path, args: &[&str]) {
-        let status = Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(args)
-            .status()
-            .expect("git is required for the provenance tests");
-        assert!(status.success(), "git {args:?} failed in {}", dir.display());
-    }
-
-    /// Stop a fixture repository from forking background maintenance.
-    /// `git commit` may kick off `gc --auto`, which outlives the command
-    /// that started it; under a parallel test runner those strays show up
-    /// as leaked processes holding a test's output pipe open. A fixture
-    /// that never needs packing has no business doing either.
-    pub fn quiesce(dir: &Path) {
-        for (key, value) in [("gc.auto", "0"), ("maintenance.auto", "false")] {
-            run_git(dir, &["config", key, value]);
-        }
+    /// A scratch git repository holding one committed file, removed when the
+    /// guard drops — on a failing test's unwind as well. Its `git` is
+    /// isolated from the developer's global and system config (see
+    /// `tests/common/git.rs`).
+    fn git_repo(name: &str) -> Scratch {
+        let repo = Scratch::outside_repo(&format!("prov-{name}"));
+        std::fs::write(repo.path().join("seed"), "seed\n").unwrap();
+        fixture_git::init_committed(repo.path());
+        repo
     }
 
     /// The founding property: a record can name the exact checkout it
@@ -287,15 +252,16 @@ mod tests {
     /// distinguish two worktrees sitting on the same commit).
     #[test]
     fn git_context_names_head_branch_and_checkout() {
-        let dir = git_repo("basic");
-        let git = capture_git(&dir).expect("a fresh repo has provenance");
+        let repo = git_repo("basic");
+        let dir = repo.path();
+        let git = capture_git(dir).expect("a fresh repo has provenance");
         assert_eq!(git.head.len(), 40, "full sha");
         assert!(git.head.chars().all(|c| c.is_ascii_hexdigit()));
         assert_eq!(git.branch.as_deref(), Some("main"));
         assert!(!git.dirty, "a just-committed tree is clean");
         // `--show-toplevel` resolves symlinks (/var -> /private/var on
         // macOS), so compare against the same resolution.
-        let expected = std::fs::canonicalize(&dir).unwrap();
+        let expected = std::fs::canonicalize(dir).unwrap();
         assert_eq!(
             Path::new(&git.worktree_root),
             strip_verbatim(expected).as_path()
@@ -316,15 +282,16 @@ mod tests {
     /// exactly that commit.
     #[test]
     fn an_uncommitted_change_reads_as_dirty() {
-        let dir = git_repo("dirty");
-        assert!(!capture_git(&dir).unwrap().dirty);
+        let repo = git_repo("dirty");
+        let dir = repo.path();
+        assert!(!capture_git(dir).unwrap().dirty);
         std::fs::write(dir.join("seed"), "changed\n").unwrap();
-        assert!(capture_git(&dir).unwrap().dirty, "tracked edit");
-        run_git(&dir, &["checkout", "--", "seed"]);
-        assert!(!capture_git(&dir).unwrap().dirty);
+        assert!(capture_git(dir).unwrap().dirty, "tracked edit");
+        fixture_git::run(dir, &["checkout", "--", "seed"]);
+        assert!(!capture_git(dir).unwrap().dirty);
         std::fs::write(dir.join("new_test.rs"), "fn t() {}\n").unwrap();
         assert!(
-            capture_git(&dir).unwrap().dirty,
+            capture_git(dir).unwrap().dirty,
             "an untracked test file changes what is measured"
         );
     }
@@ -336,7 +303,8 @@ mod tests {
     /// describe the instrument rather than the tree.
     #[test]
     fn the_run_store_is_not_tree_dirt() {
-        let dir = git_repo("store-dirt");
+        let repo = git_repo("store-dirt");
+        let dir = repo.path();
         std::fs::create_dir_all(dir.join(".panoptest/runs/20260101-000000Z-1-000000")).unwrap();
         std::fs::write(
             dir.join(".panoptest/runs/20260101-000000Z-1-000000/meta.json"),
@@ -344,12 +312,12 @@ mod tests {
         )
         .unwrap();
         assert!(
-            !capture_git(&dir).unwrap().dirty,
+            !capture_git(dir).unwrap().dirty,
             "a previous run's artifacts are not a change to the measured tree"
         );
         std::fs::write(dir.join("seed"), "changed\n").unwrap();
         assert!(
-            capture_git(&dir).unwrap().dirty,
+            capture_git(dir).unwrap().dirty,
             "and a real edit alongside the store is still caught"
         );
     }
@@ -358,9 +326,10 @@ mod tests {
     /// that as a branch name would be a lie.
     #[test]
     fn a_detached_head_has_no_branch() {
-        let dir = git_repo("detached");
-        run_git(&dir, &["checkout", "-q", "--detach"]);
-        let git = capture_git(&dir).unwrap();
+        let repo = git_repo("detached");
+        let dir = repo.path();
+        fixture_git::run(dir, &["checkout", "-q", "--detach"]);
+        let git = capture_git(dir).unwrap();
         assert_eq!(git.branch, None);
         assert_eq!(git.head.len(), 40, "a detached HEAD still has a commit");
     }
@@ -371,10 +340,11 @@ mod tests {
     /// same sha).
     #[test]
     fn worktrees_of_one_repo_share_a_common_dir_and_differ_in_root() {
-        let main = git_repo("worktree");
+        let repo = git_repo("worktree");
+        let main = repo.path();
         let linked = main.join("wt");
-        run_git(
-            &main,
+        fixture_git::run(
+            main,
             &[
                 "worktree",
                 "add",
@@ -385,7 +355,7 @@ mod tests {
             ],
         );
 
-        let a = capture_git(&main).unwrap();
+        let a = capture_git(main).unwrap();
         let b = capture_git(&linked).unwrap();
 
         assert_eq!(a.head, b.head, "a fresh worktree sits on the same commit");
@@ -402,15 +372,18 @@ mod tests {
     /// Absent evidence is recorded absent — never guessed, and never fatal.
     #[test]
     fn a_directory_outside_any_repository_records_no_git_block() {
-        let dir = std::env::temp_dir().join(format!("panoptest-prov-bare-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let bare = Scratch::outside_repo("prov-bare");
+        let dir = bare.path();
         // A temp dir can sit under a repository on some machines; only
         // assert the contract when it genuinely is not one.
-        if git(&dir, &["rev-parse", "--show-toplevel"]).is_none() {
-            let context = capture(&dir, RootSource::Cwd);
+        let in_repo = fixture_git::command(dir)
+            .args(["rev-parse", "--show-toplevel"])
+            .output()
+            .is_ok_and(|out| out.status.success());
+        if !in_repo {
+            let context = capture(dir, RootSource::Cwd);
             assert!(context.git.is_none());
-            assert_eq!(context.config_root, resolve(&dir).display().to_string());
+            assert_eq!(context.config_root, resolve(dir).display().to_string());
             assert_eq!(context.root_source, RootSource::Cwd);
         }
     }
@@ -422,8 +395,9 @@ mod tests {
     /// difference. Discriminates against recording the config root raw.
     #[test]
     fn the_config_root_and_worktree_root_agree_when_they_are_one_directory() {
-        let dir = git_repo("one-spelling");
-        let context = capture(&dir, RootSource::Cwd);
+        let repo = git_repo("one-spelling");
+        let dir = repo.path();
+        let context = capture(dir, RootSource::Cwd);
         let git = context.git.expect("a fresh repo has provenance");
         assert_eq!(
             context.config_root, git.worktree_root,
@@ -450,5 +424,71 @@ mod tests {
         assert_eq!(RootSource::Flag.as_str(), "flag");
         assert_eq!(RootSource::ClientRoot.as_str(), "client_root");
         assert_eq!(RootSource::Call.as_str(), "call");
+    }
+
+    /// Fixture git must not read the machine's config. The hostile config
+    /// here is the shape that broke a contributor's first run: commit
+    /// signing on, with a signer that cannot run. The un-isolated commit is
+    /// asserted to FAIL first, so the test proves its own hostile config
+    /// bites before it credits the isolation for surviving it.
+    #[test]
+    fn fixture_git_ignores_the_machines_config() {
+        let repo = git_repo("hostile-config");
+        let dir = repo.path();
+        let hostile = dir.join("hostile.gitconfig");
+        std::fs::write(
+            &hostile,
+            "[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = panoptest-no-such-signer\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("second"), "second\n").unwrap();
+        fixture_git::run(dir, &["add", "second"]);
+        let commit = [
+            "-c",
+            "user.email=test@panoptest.invalid",
+            "-c",
+            "user.name=panoptest tests",
+            "commit",
+            "-q",
+            "-m",
+            "second",
+        ];
+
+        let exposed = Command::new("git")
+            .env("GIT_CONFIG_GLOBAL", &hostile)
+            .arg("-C")
+            .arg(dir)
+            .args(commit)
+            .output()
+            .unwrap();
+        assert!(
+            !exposed.status.success(),
+            "the hostile config must make an un-isolated commit fail, or this test proves nothing"
+        );
+
+        let mut isolated = Command::new("git");
+        isolated.env("GIT_CONFIG_GLOBAL", &hostile);
+        fixture_git::isolate(&mut isolated);
+        let status = isolated.arg("-C").arg(dir).args(commit).status().unwrap();
+        assert!(
+            status.success(),
+            "isolated fixture git read the hostile config"
+        );
+    }
+
+    /// A fixture is removed even when its test fails. Discriminates against
+    /// cleanup as the test's last line (or no cleanup at all), which leaves
+    /// a directory behind on every failed run.
+    #[test]
+    fn a_fixture_repository_is_removed_even_when_its_test_panics() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let outcome = std::panic::catch_unwind(move || {
+            let repo = git_repo("panicking");
+            sender.send(repo.path().to_path_buf()).unwrap();
+            panic!("a failing fixture test");
+        });
+        assert!(outcome.is_err());
+        let dir = receiver.recv().unwrap();
+        assert!(!dir.exists(), "`{}` survived its test", dir.display());
     }
 }

@@ -17,7 +17,7 @@ use panoptest::verdict::{Counts, Evidence, Verdict, VerdictKind};
 use serde_json::{Value, json};
 
 mod common;
-use common::Scratch;
+use common::{Scratch, git};
 
 /// A minimal MCP client over the spawned binary's stdio. One JSON object
 /// per `\n`-terminated line in each direction.
@@ -222,41 +222,10 @@ fn suite(name: &str) -> String {
     format!("[suite.{name}]\ncmd = [\"cargo\", \"--version\"]\nparser = \"generic\"\n")
 }
 
-/// Run git in `dir`, failing the test on a non-zero exit.
-fn git(dir: &std::path::Path, args: &[&str]) {
-    let status = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .status()
-        .expect("git is required for the binding tests");
-    assert!(status.success(), "git {args:?} failed in {}", dir.display());
-}
-
 /// A committed repository holding `suites`.
-///
-/// Quiesced deliberately: `git commit` may fork `gc --auto`, which outlives
-/// the command that started it and shows up under a parallel runner as a
-/// stray process holding a test's pipe open.
 fn commit_repo(dir: &std::path::Path, suites: &str) {
     write_registry(dir, suites);
-    git(dir, &["-c", "init.defaultBranch=main", "init", "-q", "."]);
-    git(dir, &["config", "gc.auto", "0"]);
-    git(dir, &["config", "maintenance.auto", "false"]);
-    git(dir, &["add", "-A"]);
-    git(
-        dir,
-        &[
-            "-c",
-            "user.email=test@panoptest.invalid",
-            "-c",
-            "user.name=panoptest tests",
-            "commit",
-            "-q",
-            "-m",
-            "seed",
-        ],
-    );
+    git::init_committed(dir);
 }
 
 /// A linked worktree at `.claude/worktrees/<branch>` — nested inside the
@@ -264,7 +233,7 @@ fn commit_repo(dir: &std::path::Path, suites: &str) {
 /// `suites` as its own registry, or none at all when `suites` is `None`.
 fn add_worktree(repo: &std::path::Path, branch: &str, suites: Option<&str>) -> PathBuf {
     let linked = repo.join(".claude").join("worktrees").join(branch);
-    git(
+    git::run(
         repo,
         &[
             "worktree",
@@ -1426,7 +1395,7 @@ fn mcp_expected_branch_gates_the_start() {
 
     // A detached HEAD has no branch to compare, and saying so beats
     // comparing against a name git never gave.
-    git(repo.path(), &["checkout", "-q", "--detach"]);
+    git::run(repo.path(), &["checkout", "-q", "--detach"]);
     let detached = client.call_tool(
         "start_run",
         json!({"suite": "ok", "expected_branch": "main"}),
@@ -1449,9 +1418,7 @@ fn mcp_expected_branch_cannot_pass_vacuously() {
     write_registry(bare.path(), &suite("ok"));
     // A temp dir sits under a repository on some machines; only assert the
     // contract where the tree genuinely has no git identity.
-    let in_repo = Command::new("git")
-        .arg("-C")
-        .arg(bare.path())
+    let in_repo = git::command(bare.path())
         .args(["rev-parse", "--show-toplevel"])
         .output()
         .is_ok_and(|out| out.status.success());

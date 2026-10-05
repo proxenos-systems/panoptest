@@ -12,7 +12,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 mod common;
-use common::Scratch;
+use common::{Scratch, git};
 
 fn bin() -> Command {
     Command::new(env!("CARGO_BIN_EXE_panoptest"))
@@ -627,44 +627,12 @@ fn list_without_a_registry_exits_1() {
     assert!(text.contains("panoptest init"), "{text}");
 }
 
-/// Run git in `dir`, failing the test loudly if it cannot.
-fn git(dir: &std::path::Path, args: &[&str]) {
-    let status = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .status()
-        .expect("git is required for the provenance tests");
-    assert!(status.success(), "git {args:?}");
-}
-
 /// A scratch consumer that is its own repository, so HEAD is the fixture's
 /// and not the enclosing checkout's.
 fn committed_repo(name: &str, suites: &str) -> Scratch {
     let scratch = Scratch::new(name);
     write_registry(scratch.path(), suites);
-    git(
-        scratch.path(),
-        &["-c", "init.defaultBranch=main", "init", "-q", "."],
-    );
-    // No background gc: a stray maintenance process outlives the command
-    // and reads as a leaked test process under a parallel runner.
-    git(scratch.path(), &["config", "gc.auto", "0"]);
-    git(scratch.path(), &["config", "maintenance.auto", "false"]);
-    git(scratch.path(), &["add", "-A"]);
-    git(
-        scratch.path(),
-        &[
-            "-c",
-            "user.email=test@panoptest.invalid",
-            "-c",
-            "user.name=panoptest tests",
-            "commit",
-            "-q",
-            "-m",
-            "seed",
-        ],
-    );
+    git::init_committed(scratch.path());
     scratch
 }
 
@@ -695,9 +663,7 @@ fn run_record_names_the_config_root_and_the_commit() {
     );
     assert_eq!(context["root_source"], "cwd", "no --root was passed");
 
-    let head = Command::new("git")
-        .arg("-C")
-        .arg(scratch.path())
+    let head = git::command(scratch.path())
         .args(["rev-parse", "HEAD"])
         .output()
         .unwrap();
@@ -754,7 +720,7 @@ fn a_worktree_without_a_registry_refuses_instead_of_climbing_out() {
     );
     // Nested under the checkout, the way Claude Code arranges worktrees.
     let linked = scratch.path().join(".claude/worktrees/side");
-    git(
+    git::run(
         scratch.path(),
         &[
             "worktree",

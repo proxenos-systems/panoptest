@@ -457,6 +457,8 @@ pub fn parse_timeout(s: &str) -> Result<Duration, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::git as fixture_git;
+    use crate::test_support::scratch::Scratch;
 
     fn one_suite(body: &str) -> Result<Suite, ConfigError> {
         let text = format!("schema = 1\n\n[suite.t]\n{body}\n");
@@ -596,55 +598,26 @@ suites = ["a", "b"]
 
     #[test]
     fn discover_root_walks_upward() {
-        let base = std::env::temp_dir().join(format!("panoptest-cfg-{}", std::process::id()));
+        let scratch = Scratch::outside_repo("cfg");
+        let base = scratch.path();
         let nested = base.join("a/b");
         std::fs::create_dir_all(&nested).unwrap();
         std::fs::write(base.join("panoptest.toml"), "schema = 1\n").unwrap();
         assert_eq!(discover_root(&nested).unwrap(), base);
-        std::fs::remove_dir_all(&base).unwrap();
     }
 
     /// A scratch repository holding a registry, plus a linked worktree that
     /// does not — the shape Claude Code creates under `.claude/worktrees/`.
-    fn repo_with_worktree(name: &str) -> (PathBuf, PathBuf) {
-        let main =
-            std::env::temp_dir().join(format!("panoptest-cfg-wt-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&main);
-        std::fs::create_dir_all(&main).unwrap();
-        let git = |dir: &Path, args: &[&str]| {
-            let status = std::process::Command::new("git")
-                .arg("-C")
-                .arg(dir)
-                .args(args)
-                .status()
-                .expect("git is required for the boundary tests");
-            assert!(status.success(), "git {args:?}");
-        };
-        git(&main, &["-c", "init.defaultBranch=main", "init", "-q", "."]);
-        // No background gc: a stray maintenance process outlives the
-        // command and reads as a leaked test process under a parallel
-        // runner.
-        git(&main, &["config", "gc.auto", "0"]);
-        git(&main, &["config", "maintenance.auto", "false"]);
+    /// The guard owns both: the worktree sits inside the checkout.
+    fn repo_with_worktree(name: &str) -> (Scratch, PathBuf) {
+        let scratch = Scratch::outside_repo(&format!("cfg-wt-{name}"));
+        let main = scratch.path();
         std::fs::write(main.join("panoptest.toml"), "schema = 1\n").unwrap();
-        git(&main, &["add", "."]);
-        git(
-            &main,
-            &[
-                "-c",
-                "user.email=test@panoptest.invalid",
-                "-c",
-                "user.name=panoptest tests",
-                "commit",
-                "-q",
-                "-m",
-                "seed",
-            ],
-        );
+        fixture_git::init_committed(main);
         // Nested inside the checkout, exactly as Claude Code arranges them.
         let linked = main.join(".claude/worktrees/side");
-        git(
-            &main,
+        fixture_git::run(
+            main,
             &[
                 "worktree",
                 "add",
@@ -655,7 +628,7 @@ suites = ["a", "b"]
             ],
         );
         std::fs::remove_file(linked.join("panoptest.toml")).unwrap();
-        (main, linked)
+        (scratch, linked)
     }
 
     /// The founding case for the boundary. Discriminates against the
@@ -664,24 +637,24 @@ suites = ["a", "b"]
     /// caller never named.
     #[test]
     fn discover_root_refuses_to_leave_the_worktree() {
-        let (main, linked) = repo_with_worktree("escape");
+        let (repo, linked) = repo_with_worktree("escape");
+        let main = repo.path();
         match discover_root(&linked) {
             Err(ConfigError::OutsideWorktree { found, worktree }) => {
-                assert_eq!(resolve(&found), resolve(&main));
+                assert_eq!(resolve(&found), resolve(main));
                 assert_eq!(resolve(&worktree), resolve(&linked));
             }
             other => panic!("expected a refusal, got {other:?}"),
         }
         let message = discover_root(&linked).unwrap_err().to_string();
         assert!(message.contains("panoptest init"), "{message}");
-        std::fs::remove_dir_all(&main).unwrap();
     }
 
     /// The boundary bounds the walk; it does not break it. A worktree with
     /// its own registry resolves to itself, from any depth inside it.
     #[test]
     fn discover_root_resolves_within_the_worktree() {
-        let (main, linked) = repo_with_worktree("inside");
+        let (_main, linked) = repo_with_worktree("inside");
         std::fs::write(linked.join("panoptest.toml"), "schema = 1\n").unwrap();
         assert_eq!(discover_root(&linked).unwrap(), linked);
 
@@ -692,6 +665,5 @@ suites = ["a", "b"]
             resolve(&linked),
             "walking up inside one worktree is normal and must still work"
         );
-        std::fs::remove_dir_all(&main).unwrap();
     }
 }
