@@ -88,8 +88,12 @@ pub fn verdict_label(verdict: &Verdict) -> String {
 
 fn counts_line(counts: &Counts) -> String {
     if let Some(t) = &counts.tests {
+        let not_run = t
+            .not_run
+            .map(|n| format!(", {n} not run (cancelled)"))
+            .unwrap_or_default();
         format!(
-            "tests: {} run, {} passed, {} failed, {} skipped",
+            "tests: {} run, {} passed, {} failed, {} skipped{not_run}",
             t.run, t.passed, t.failed, t.skipped
         )
     } else if let Some(m) = &counts.mutants {
@@ -217,6 +221,7 @@ mod tests {
                     passed: 128,
                     failed: 0,
                     skipped: 5,
+                    not_run: None,
                 }),
                 mutants: None,
             },
@@ -263,6 +268,25 @@ mod tests {
         );
         assert!(
             text.contains("+5 more: panoptest show 20260816-120000Z-1-000001 --json"),
+            "{text}"
+        );
+    }
+
+    /// A cancelled run's counts say so on the counts line, so a partial
+    /// count is never read as a census of the suite.
+    #[test]
+    fn a_cancelled_run_names_what_never_ran() {
+        let mut v = verdict(VerdictKind::Violated, vec!["a::b".to_string()]);
+        v.counts.tests = Some(TestCounts {
+            run: 1,
+            passed: 0,
+            failed: 1,
+            skipped: 0,
+            not_run: Some(3),
+        });
+        let text = render_compact(&record(v));
+        assert!(
+            text.contains("tests: 1 run, 0 passed, 1 failed, 0 skipped, 3 not run (cancelled)"),
             "{text}"
         );
     }

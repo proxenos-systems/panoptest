@@ -5,6 +5,28 @@
 > Sections marked **FROZEN** are contract; changing one is a deliberate
 > decision recorded in this file, not a refactor.
 
+## v0.5 contract amendments — 2026-10-04
+
+A field run — agents driving panoptest over MCP against a few dozen
+third-party repositories — filed nine findings (`docs/future/`), each fixed
+under a ruled option. Those that touch a frozen clause or a contract
+vocabulary are recorded here. Records stay `schema = 1`; every addition is
+additive and older records read unchanged. These supersede conflicting
+text below:
+
+- **nextest counts say when they are partial.** A run nextest cancelled
+  (its fail-fast default stops scheduling after the first failure) prints
+  `M/N tests run:`, and the summary parser now reads that form: M is `run`,
+  and `TestCounts` gains an optional `not_run` = N − M. On the junit path,
+  where the report silently omits cancelled tests, `not_run` comes from the
+  same summary on stderr, or from the `warning: K/N tests were not run`
+  line. It is present only when the runner reported a cancellation. The
+  verdict is unchanged (a failure was observed either way, and fail-fast is
+  the consumer's choice); what changes is that a partial count can no
+  longer pass for a census, and that a cancelled failure behind a wrapper
+  panoptest does not recognise (`cargo +stable nextest run`) reads
+  `violated` instead of `unparseable_output`.
+
 ## v0.4.1 contract amendments — 2026-08-18
 
 v0.3 promised that reads follow the run rather than the binding. They did

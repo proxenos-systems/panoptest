@@ -189,8 +189,13 @@ pub fn parse(prep: &Prep, run_dir: &Path) -> ParseOutcome {
         // exists). An unchanged signature means this run never wrote it.
         && prep.snapshot != Some(now)
         && let Ok(text) = std::fs::read_to_string(path)
-        && let Some(outcome) = parse_junit(&text)
+        && let Some(mut outcome) = parse_junit(&text)
     {
+        // A cancelled run's report simply omits the tests it never started;
+        // only the runner's own summary says how many there were.
+        if let ParseOutcome::Tests { counts, .. } = &mut outcome {
+            counts.not_run = reported_not_run(run_dir);
+        }
         return outcome;
     }
     parse_summary_streams(run_dir)
@@ -236,13 +241,26 @@ fn parse_junit(text: &str) -> Option<ParseOutcome> {
     })
 }
 
+/// The final summary. A cancelled run (fail-fast, an interrupt) spells its
+/// count `M/N tests run`: M started of N selected (skipped tests are not in
+/// N — capture-pinned, `summary-cancelled-skipped.txt`).
 fn summary_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r"(?m)^\s*Summary\s+\[[^\]]*\]\s+(\d+) tests? run: (\d+) passed(?: \([^)]*\))?(?:, (\d+) failed(?: \([^)]*\))?)?, (\d+) skipped\r?$",
+            r"(?m)^\s*Summary\s+\[[^\]]*\]\s+(\d+)(?:/(\d+))? tests? run: (\d+) passed(?: \([^)]*\))?(?:, (\d+) failed(?: \([^)]*\))?)?, (\d+) skipped\r?$",
         )
         .expect("summary regex compiles")
+    })
+}
+
+/// nextest's cancellation warning, e.g. `warning: 3/4 tests were not run
+/// due to test failure`. The fallback when no `M/N` summary is in reach.
+fn not_run_warning_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?m)^warning: (\d+)/\d+ tests? (?:were|was) not run\b")
+            .expect("not-run warning regex compiles")
     })
 }
 
@@ -278,9 +296,10 @@ fn parse_summary_text(text: &str) -> Option<ParseOutcome> {
     let num = |i: usize| m.get(i).map_or(0, |g| g.as_str().parse().unwrap_or(0));
     let counts = TestCounts {
         run: num(1),
-        passed: num(2),
-        failed: num(3), // clause absent when zero (capture-pinned)
-        skipped: num(4),
+        passed: num(3),
+        failed: num(4), // clause absent when zero (capture-pinned)
+        skipped: num(5),
+        not_run: not_run_in(text),
     };
     let mut failed_names: Vec<String> = Vec::new();
     for cap in fail_line_re().captures_iter(text) {
@@ -293,6 +312,29 @@ fn parse_summary_text(text: &str) -> Option<ParseOutcome> {
         counts,
         failed: failed_names,
         source: TestEvidenceSource::SummaryLine,
+    })
+}
+
+/// How many selected tests the runner reports it never started, if it
+/// reported a cancellation at all: `N − M` from an `M/N` summary, else the
+/// count in the not-run warning.
+fn not_run_in(text: &str) -> Option<u64> {
+    if let Some(m) = summary_re().captures_iter(text).last()
+        && let (Some(run), Some(selected)) = (m.get(1), m.get(2))
+    {
+        let run: u64 = run.as_str().parse().ok()?;
+        let selected: u64 = selected.as_str().parse().ok()?;
+        return Some(selected.saturating_sub(run));
+    }
+    let m = not_run_warning_re().captures_iter(text).last()?;
+    m[1].parse().ok()
+}
+
+/// [`not_run_in`] over the stored streams, for the junit path.
+fn reported_not_run(run_dir: &Path) -> Option<u64> {
+    ["stderr.log", "stdout.log"].iter().find_map(|stream| {
+        let text = read_tail(&run_dir.join(stream), TAIL_BYTES)?;
+        not_run_in(&strip_ansi(&text))
     })
 }
 
@@ -338,7 +380,8 @@ mod tests {
                 run: 2,
                 passed: 2,
                 failed: 0,
-                skipped: 0
+                skipped: 0,
+                not_run: None,
             }
         );
         assert_eq!(
@@ -347,7 +390,8 @@ mod tests {
                 run: 2,
                 passed: 1,
                 failed: 1,
-                skipped: 0
+                skipped: 0,
+                not_run: None,
             }
         );
         // The founding shape: 0 tests run still yields a Summary line.
@@ -357,7 +401,8 @@ mod tests {
                 run: 0,
                 passed: 0,
                 failed: 0,
-                skipped: 2
+                skipped: 2,
+                not_run: None,
             }
         );
         // Singular "1 test run"; filtered-out tests count as skipped.
@@ -367,7 +412,8 @@ mod tests {
                 run: 1,
                 passed: 1,
                 failed: 0,
-                skipped: 1
+                skipped: 1,
+                not_run: None,
             }
         );
         // ANSI-colored output parses after stripping.
@@ -377,7 +423,8 @@ mod tests {
                 run: 2,
                 passed: 2,
                 failed: 0,
-                skipped: 0
+                skipped: 0,
+                not_run: None,
             }
         );
         // Synthetic: parentheticals and CRLF.
@@ -580,5 +627,117 @@ mod tests {
             ParseOutcome::Broken(Reason::UnparseableOutput)
         ));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Real captures (cargo-nextest 0.9.137, `-j 1`, the first of the
+    /// tests failing): fail-fast cancels the rest and the summary reads
+    /// `M/N tests run`. Discriminates against the pre-0.5 regex, which
+    /// required `N tests run` and read this well-formed summary of a real
+    /// failure as unparseable.
+    #[test]
+    fn a_cancelled_summary_parses_and_counts_what_never_ran() {
+        assert_eq!(
+            summary_counts("summary-cancelled.txt"),
+            TestCounts {
+                run: 1,
+                passed: 0,
+                failed: 1,
+                skipped: 0,
+                not_run: Some(4),
+            }
+        );
+        // Skipped (filtered-out) tests are not part of N: 4 selected, 1
+        // filtered, 3 cancelled — the warning in the capture says 3/4.
+        assert_eq!(
+            summary_counts("summary-cancelled-skipped.txt"),
+            TestCounts {
+                run: 1,
+                passed: 0,
+                failed: 1,
+                skipped: 1,
+                not_run: Some(3),
+            }
+        );
+    }
+
+    /// The reproduced wrong verdict: `cargo +stable nextest run` is not the
+    /// literal `cargo nextest run` prefix, so it gets no isolated junit and
+    /// rides the summary path. A fail-fast cancelled failure there read
+    /// `instrument_error`/`unparseable_output` — panoptest blaming itself
+    /// for a plain test failure. It must read `violated`, naming the test.
+    #[test]
+    fn a_cancelled_failure_behind_a_toolchain_override_is_violated() {
+        use crate::config::Expect;
+        use crate::runner::RawResult;
+        use crate::test_support::scratch::Scratch;
+        use crate::verdict::{VerdictKind, decide};
+
+        let scratch = Scratch::outside_repo("nextest-cancelled-wrapper");
+        let run_dir = scratch.path().join("run");
+        std::fs::create_dir_all(run_dir.join("artifacts")).unwrap();
+        let mut argv: Vec<String> = ["cargo", "+stable", "nextest", "run", "-j", "1"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let prep = prepare(&run_dir, scratch.path(), &mut argv, &mut BTreeMap::new()).unwrap();
+        assert!(prep.junit_path.is_none(), "no junit is configured here");
+        std::fs::write(run_dir.join("stderr.log"), fixture("summary-cancelled.txt")).unwrap();
+        std::fs::write(run_dir.join("stdout.log"), "").unwrap();
+
+        let outcome = parse(&prep, &run_dir);
+        let raw = RawResult {
+            tool_exit: Some(100),
+            timed_out: false,
+            duration_secs: 1.0,
+        };
+        let verdict = decide(Expect::Pass, &outcome, &raw);
+        assert_eq!(verdict.kind, VerdictKind::Violated, "{outcome:?}");
+        assert_eq!(verdict.violations, vec!["ff tests::a_fails"]);
+        assert_eq!(verdict.counts.tests.unwrap().not_run, Some(4));
+    }
+
+    /// On the junit path the report omits cancelled tests outright; the
+    /// count comes from the runner's summary on stderr. A run that was not
+    /// cancelled carries no `not_run` at all.
+    #[test]
+    fn the_junit_path_carries_the_reported_cancellation() {
+        use crate::test_support::scratch::Scratch;
+
+        let scratch = Scratch::outside_repo("nextest-cancelled-junit");
+        let dir = scratch.path();
+        let junit = dir.join("junit.xml");
+        std::fs::write(&junit, fixture("junit-fail.xml")).unwrap();
+        let prep = Prep {
+            junit_path: Some(junit),
+            snapshot: None,
+        };
+        std::fs::write(dir.join("stderr.log"), fixture("summary-cancelled.txt")).unwrap();
+        match parse(&prep, dir) {
+            ParseOutcome::Tests { counts, source, .. } => {
+                assert_eq!(source, TestEvidenceSource::Junit);
+                assert_eq!(counts.not_run, Some(4));
+            }
+            other => panic!("{other:?}"),
+        }
+        std::fs::write(dir.join("stderr.log"), fixture("summary-fail.txt")).unwrap();
+        match parse(&prep, dir) {
+            ParseOutcome::Tests { counts, .. } => assert_eq!(counts.not_run, None),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The warning alone is enough when no `M/N` summary is in reach.
+    #[test]
+    fn the_not_run_warning_is_the_fallback() {
+        assert_eq!(
+            not_run_in(
+                "warning: 3/4 tests were not run due to test failure (run with --no-fail-fast)\n"
+            ),
+            Some(3)
+        );
+        assert_eq!(
+            not_run_in("     Summary [   0.011s] 2 tests run: 1 passed, 1 failed, 0 skipped\n"),
+            None
+        );
     }
 }

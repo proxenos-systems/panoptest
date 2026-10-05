@@ -55,7 +55,11 @@ panoptest treats a test run as an **instrument reading**, not a text stream.
   (which honestly marks its verdicts as weak evidence). Recognized nextest
   commands receive a per-run JUnit/store configuration, so concurrent runs
   cannot consume each other's reports. Cargo-mutants exit 3 is an
-  instrument error (`mutant_timeout`), never an all-caught success.
+  instrument error (`mutant_timeout`), never an all-caught success. Under
+  nextest's default fail-fast profile the counts cover only the tests that
+  ran; the record then carries `not_run`, the selected tests nextest
+  cancelled. Pass `--no-fail-fast` (or configure the profile) when you want
+  a census of the suite.
 
 ## Registry and gates
 

@@ -81,6 +81,13 @@ pub struct TestCounts {
     pub passed: u64,
     pub failed: u64,
     pub skipped: u64,
+    /// Selected tests the runner never started because it cancelled the
+    /// run (nextest's fail-fast default stops scheduling after the first
+    /// failure). Present only when the runner reported a cancellation, so
+    /// a partial count cannot be mistaken for a census of the suite; absent
+    /// means none was reported, not that none happened on an older record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_run: Option<u64>,
 }
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -334,6 +341,7 @@ mod tests {
                 passed: run - failed,
                 failed,
                 skipped: 0,
+                not_run: None,
             },
             failed: names.iter().map(|s| s.to_string()).collect(),
             source: TestEvidenceSource::Junit,
@@ -436,6 +444,7 @@ mod tests {
                 passed: 0,
                 failed: 1,
                 skipped: 0,
+                not_run: None,
             },
             failed: vec!["impossible".to_string()],
             source: TestEvidenceSource::Junit,
