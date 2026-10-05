@@ -182,7 +182,23 @@ pub fn prepare(
     })
 }
 
-pub fn parse(prep: &Prep, run_dir: &Path) -> ParseOutcome {
+/// nextest's own exit codes for "no test ran because the run could not be
+/// set up" (nextest-metadata `NextestExitCode::BUILD_FAILED` and
+/// `TEST_LIST_CREATION_FAILED`; both reproduced against 0.9.137).
+const BUILD_FAILED_EXIT: i32 = 101;
+const TEST_LIST_FAILED_EXIT: i32 = 104;
+
+pub fn parse(prep: &Prep, run_dir: &Path, tool_exit: Option<i32>) -> ParseOutcome {
+    // Decided from the exit code before any artifact is read, as the
+    // mutants parser does for a red baseline: nextest has already said
+    // what happened, and neither case leaves a report or a Summary line to
+    // parse — falling through would blame panoptest's parser for a broken
+    // build.
+    match tool_exit {
+        Some(BUILD_FAILED_EXIT) => return ParseOutcome::Broken(Reason::BuildFailed),
+        Some(TEST_LIST_FAILED_EXIT) => return ParseOutcome::Broken(Reason::ListFailed),
+        _ => {}
+    }
     if let Some(path) = &prep.junit_path
         && let Some(now) = file_sig(path)
         // Fresh iff the signature changed across the run (or the file newly
@@ -522,7 +538,7 @@ mod tests {
         std::fs::write(junit_dir.join("junit.xml"), fixture("junit-fail.xml")).unwrap();
 
         // No stderr.log at all: only the junit path can serve this parse.
-        match parse(&prep, &run_dir) {
+        match parse(&prep, &run_dir, Some(100)) {
             ParseOutcome::Tests { counts, source, .. } => {
                 assert_eq!(source, TestEvidenceSource::Junit);
                 assert_eq!(counts.failed, 1);
@@ -591,7 +607,7 @@ mod tests {
             junit_path: Some(junit.clone()),
             snapshot: file_sig(&junit),
         };
-        match parse(&prep, &dir) {
+        match parse(&prep, &dir, Some(100)) {
             ParseOutcome::Tests { counts, source, .. } => {
                 assert_eq!(source, TestEvidenceSource::SummaryLine);
                 assert_eq!(counts.failed, 1, "the stale green junit must not win");
@@ -601,7 +617,7 @@ mod tests {
 
         // Rewrite the junit (signature changes): now it is this run's file.
         std::fs::write(&junit, fixture("junit-fail.xml")).unwrap();
-        match parse(&prep, &dir) {
+        match parse(&prep, &dir, Some(100)) {
             ParseOutcome::Tests { source, .. } => {
                 assert_eq!(source, TestEvidenceSource::Junit);
             }
@@ -623,7 +639,7 @@ mod tests {
             snapshot: None,
         };
         assert!(matches!(
-            parse(&prep, &dir),
+            parse(&prep, &dir, Some(100)),
             ParseOutcome::Broken(Reason::UnparseableOutput)
         ));
         let _ = std::fs::remove_dir_all(&dir);
@@ -684,7 +700,7 @@ mod tests {
         std::fs::write(run_dir.join("stderr.log"), fixture("summary-cancelled.txt")).unwrap();
         std::fs::write(run_dir.join("stdout.log"), "").unwrap();
 
-        let outcome = parse(&prep, &run_dir);
+        let outcome = parse(&prep, &run_dir, Some(100));
         let raw = RawResult {
             tool_exit: Some(100),
             timed_out: false,
@@ -712,7 +728,7 @@ mod tests {
             snapshot: None,
         };
         std::fs::write(dir.join("stderr.log"), fixture("summary-cancelled.txt")).unwrap();
-        match parse(&prep, dir) {
+        match parse(&prep, dir, Some(100)) {
             ParseOutcome::Tests { counts, source, .. } => {
                 assert_eq!(source, TestEvidenceSource::Junit);
                 assert_eq!(counts.not_run, Some(4));
@@ -720,7 +736,7 @@ mod tests {
             other => panic!("{other:?}"),
         }
         std::fs::write(dir.join("stderr.log"), fixture("summary-fail.txt")).unwrap();
-        match parse(&prep, dir) {
+        match parse(&prep, dir, Some(100)) {
             ParseOutcome::Tests { counts, .. } => assert_eq!(counts.not_run, None),
             other => panic!("{other:?}"),
         }
@@ -739,5 +755,54 @@ mod tests {
             not_run_in("     Summary [   0.011s] 2 tests run: 1 passed, 1 failed, 0 skipped\n"),
             None
         );
+    }
+
+    /// nextest exits 101 when the build fails and 104 when a test binary
+    /// fails while listing its tests; neither leaves anything to parse.
+    /// Discriminates against the pre-0.5 parser, which ignored the exit
+    /// code and reported both as `unparseable_output` — blaming its own
+    /// reading for a broken build. The exit wins even over a report that
+    /// looks fresh, as the mutants parser's red baseline does.
+    #[test]
+    fn build_and_listing_failures_are_named_from_the_exit_code() {
+        use crate::test_support::scratch::Scratch;
+
+        let scratch = Scratch::outside_repo("nextest-setup-failures");
+        let dir = scratch.path();
+        std::fs::write(
+            dir.join("stderr.log"),
+            "error: the package 'x' does not contain this feature: nope\n",
+        )
+        .unwrap();
+        let junit = dir.join("junit.xml");
+        std::fs::write(&junit, fixture("junit-pass.xml")).unwrap();
+        for prep in [
+            Prep {
+                junit_path: None,
+                snapshot: None,
+            },
+            Prep {
+                junit_path: Some(junit.clone()),
+                snapshot: None,
+            },
+        ] {
+            assert!(matches!(
+                parse(&prep, dir, Some(101)),
+                ParseOutcome::Broken(Reason::BuildFailed)
+            ));
+            assert!(matches!(
+                parse(&prep, dir, Some(104)),
+                ParseOutcome::Broken(Reason::ListFailed)
+            ));
+        }
+        // A genuine parse failure keeps its own reason.
+        let prep = Prep {
+            junit_path: None,
+            snapshot: None,
+        };
+        assert!(matches!(
+            parse(&prep, dir, Some(100)),
+            ParseOutcome::Broken(Reason::UnparseableOutput)
+        ));
     }
 }

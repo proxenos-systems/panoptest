@@ -26,6 +26,15 @@ text below:
   longer pass for a census, and that a cancelled failure behind a wrapper
   panoptest does not recognise (`cargo +stable nextest run`) reads
   `violated` instead of `unparseable_output`.
+- **Two new `Reason` strings, `build_failed` and `list_failed`** (additive
+  to the contract vocabulary). The nextest parser now reads nextest's exit
+  code before any artifact, as the mutants parser does: exit 101 (the
+  build failed) is `build_failed`, exit 104 (a test binary failed while
+  listing its tests) is `list_failed`. Both are `InstrumentError` — nothing
+  was tested — but they name the suite's build rather than panoptest's
+  parser. `unparseable_output` is kept for genuine parse failures. The
+  values are nextest's documented `BUILD_FAILED` /
+  `TEST_LIST_CREATION_FAILED` codes, reproduced against 0.9.137.
 
 ## v0.4.1 contract amendments — 2026-08-18
 

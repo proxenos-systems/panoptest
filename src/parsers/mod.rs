@@ -74,7 +74,7 @@ pub fn prepare(
 pub fn parse(prepared: &Prepared, run_dir: &Path, tool_exit: Option<i32>) -> ParseOutcome {
     match prepared {
         Prepared::Generic => ParseOutcome::Weak,
-        Prepared::Nextest(prep) => nextest::parse(prep, run_dir),
+        Prepared::Nextest(prep) => nextest::parse(prep, run_dir, tool_exit),
         Prepared::Mutants(prep) => mutants::parse(prep, tool_exit),
     }
 }

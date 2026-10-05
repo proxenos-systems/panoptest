@@ -46,6 +46,13 @@ pub enum Reason {
     Interrupted,
     /// A member of a gate ended in an instrument error.
     MemberInstrumentError,
+    /// The test runner reported that the build failed (nextest exit 101):
+    /// nothing was tested. A fact about the suite's build, not about
+    /// panoptest's reading of the tool.
+    BuildFailed,
+    /// The test runner could not list the tests (nextest exit 104: a test
+    /// binary failed when asked for its tests), so none were run.
+    ListFailed,
 }
 
 impl Reason {
@@ -62,6 +69,8 @@ impl Reason {
             Reason::ToolError => "tool_error",
             Reason::Interrupted => "interrupted",
             Reason::MemberInstrumentError => "member_instrument_error",
+            Reason::BuildFailed => "build_failed",
+            Reason::ListFailed => "list_failed",
         }
     }
 }
@@ -303,6 +312,15 @@ mod tests {
             "\"zero_selected\""
         );
         assert_eq!(serde_json::to_string(&Evidence::Weak).unwrap(), "\"weak\"");
+        // `as_str` and the serialized form are one vocabulary.
+        for reason in [Reason::BuildFailed, Reason::ListFailed] {
+            assert_eq!(
+                serde_json::to_string(&reason).unwrap(),
+                format!("\"{}\"", reason.as_str())
+            );
+        }
+        assert_eq!(Reason::BuildFailed.as_str(), "build_failed");
+        assert_eq!(Reason::ListFailed.as_str(), "list_failed");
     }
 
     #[test]
