@@ -70,7 +70,11 @@ pub fn parse_mutants_dir(dir: &Path) -> ParseOutcome {
         unviable: unviable.len() as u64,
         timeout: timeout.len() as u64,
     };
-    ParseOutcome::Mutants { counts, missed }
+    ParseOutcome::Mutants {
+        counts,
+        missed,
+        timed_out: timeout,
+    }
 }
 
 #[cfg(test)]
@@ -109,7 +113,7 @@ mod tests {
     #[test]
     fn missed_capture_decides_violated_with_the_mutant_lines() {
         let outcome = parse_mutants_dir(&fixture_dir("missed"));
-        let ParseOutcome::Mutants { counts, missed } = &outcome else {
+        let ParseOutcome::Mutants { counts, missed, .. } = &outcome else {
             panic!("{outcome:?}");
         };
         assert_eq!(counts.missed, 7);
@@ -117,6 +121,56 @@ mod tests {
         let verdict = decide(Expect::AllCaught, &outcome, &raw(Some(2)));
         assert_eq!(verdict.kind, VerdictKind::Violated);
         assert_eq!(verdict.violations.len(), 7);
+    }
+
+    /// A finished sweep with a timed-out mutant: the reading is
+    /// `mutant_timeout`, and the record still pages the missed mutant and
+    /// the timed-out one through the violations sidecar `get_violations`
+    /// reads. On the pre-0.5 code the page was empty.
+    #[test]
+    fn timeout_capture_keeps_its_names_in_the_paged_sidecar() {
+        use crate::store::{RunRecord, RunTarget, Store};
+        use crate::test_support::scratch::Scratch;
+        use crate::verdict::Reason;
+
+        let outcome = parse_mutants_dir(&fixture_dir("timeout"));
+        let verdict = decide(Expect::AllCaught, &outcome, &raw(Some(3)));
+        assert_eq!(verdict.kind, VerdictKind::InstrumentError);
+        assert_eq!(verdict.reason, Some(Reason::MutantTimeout));
+        let counts = verdict.counts.mutants.unwrap();
+        assert_eq!((counts.missed, counts.timeout), (1, 1));
+
+        let scratch = Scratch::outside_repo("mutants-timeout-sidecar");
+        let store = Store::open(scratch.path());
+        let (run_id, _) = store.allocate_run_dir().unwrap();
+        store
+            .write_record(&RunRecord {
+                schema: 1,
+                run_id: run_id.clone(),
+                parent_run_id: None,
+                target: RunTarget::Suite {
+                    name: "mutants".to_string(),
+                    argv: vec!["cargo".to_string(), "mutants".to_string()],
+                    cwd: ".".to_string(),
+                    env_names: Vec::new(),
+                },
+                context: None,
+                started: crate::store::now_rfc3339(),
+                finished: Some(crate::store::now_rfc3339()),
+                duration_secs: Some(1.0),
+                tool_exit: Some(3),
+                verdict: Some(verdict),
+            })
+            .unwrap();
+        let page = store.read_violations_page(&run_id, 0, 10, 4096).unwrap();
+        assert_eq!(page.total, 2);
+        assert_eq!(
+            page.items,
+            [
+                "src/lib.rs:9:5: replace is_even -> bool with false",
+                "timeout: src/lib.rs:14:9: replace += with *= in count_up",
+            ]
+        );
     }
 
     /// Honesty test 4 (fixture level): the tool exits 0 having generated

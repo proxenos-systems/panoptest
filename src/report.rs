@@ -8,7 +8,7 @@
 use std::fmt::Write as _;
 
 use crate::store::{RunRecord, RunState, RunTarget};
-use crate::verdict::{Counts, Evidence, Reason, Verdict, VerdictKind};
+use crate::verdict::{Counts, Evidence, Reason, TIMED_OUT_PREFIX, Verdict, VerdictKind};
 
 /// Printed violation lines are bounded; the full list stays in the store.
 pub const MAX_VIOLATION_LINES: usize = 20;
@@ -131,8 +131,13 @@ pub fn render_compact(record: &RunRecord) -> String {
         ),
     };
     let label = verdict_label(verdict);
-    let trailer = match verdict.kind {
-        VerdictKind::InstrumentError => " — the run measured nothing",
+    let trailer = match (verdict.kind, verdict.reason) {
+        // Complete counts, but timed-out mutants have no verdict: the
+        // reading is incomplete rather than empty.
+        (VerdictKind::InstrumentError, Some(Reason::MutantTimeout)) => {
+            " — incomplete: timed-out mutants have no verdict"
+        }
+        (VerdictKind::InstrumentError, _) => " — the run measured nothing",
         _ => "",
     };
     let _ = writeln!(
@@ -167,7 +172,13 @@ pub fn render_compact(record: &RunRecord) -> String {
         "failed"
     };
     for line in verdict.violations.iter().take(MAX_VIOLATION_LINES) {
-        let _ = writeln!(out, "{prefix}: {line}");
+        // A `mutant_timeout` record's timed-out entries carry their own
+        // label; everything else gets the record's.
+        if prefix == "missed" && line.starts_with(TIMED_OUT_PREFIX) {
+            let _ = writeln!(out, "{line}");
+        } else {
+            let _ = writeln!(out, "{prefix}: {line}");
+        }
     }
     if verdict.violations_total as usize > MAX_VIOLATION_LINES {
         let _ = writeln!(
@@ -289,6 +300,35 @@ mod tests {
             text.contains("tests: 1 run, 0 passed, 1 failed, 0 skipped, 3 not run (cancelled)"),
             "{text}"
         );
+    }
+
+    /// A `mutant_timeout` record lists what it measured, each line labelled
+    /// for what it is, and does not claim to have measured nothing.
+    #[test]
+    fn mutant_timeout_lists_missed_and_timed_out_mutants() {
+        let mut v = verdict(
+            VerdictKind::InstrumentError,
+            vec![
+                "src/lib.rs:1: m".to_string(),
+                "timeout: src/lib.rs:2: t".to_string(),
+            ],
+        );
+        v.reason = Some(Reason::MutantTimeout);
+        v.counts = Counts {
+            tests: None,
+            mutants: Some(MutantCounts {
+                generated: 5,
+                caught: 3,
+                missed: 1,
+                unviable: 0,
+                timeout: 1,
+            }),
+        };
+        let text = render_compact(&record(v));
+        assert!(text.contains("\nmissed: src/lib.rs:1: m\n"), "{text}");
+        assert!(text.contains("\ntimeout: src/lib.rs:2: t\n"), "{text}");
+        assert!(!text.contains("missed: timeout:"), "{text}");
+        assert!(!text.contains("measured nothing"), "{text}");
     }
 
     #[test]

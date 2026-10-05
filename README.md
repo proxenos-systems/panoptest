@@ -58,11 +58,12 @@ panoptest treats a test run as an **instrument reading**, not a text stream.
   test binaries cannot be listed, reads `build_failed` or `list_failed`
   (nextest exit 101 / 104), not `unparseable_output`, which is kept for output
   panoptest genuinely could not read. Cargo-mutants exit 3 is an instrument
-  error (`mutant_timeout`), never an all-caught success. Under nextest's
-  default fail-fast profile the counts cover only the tests that ran; the
-  record then carries `not_run`, the selected tests nextest cancelled. Pass
-  `--no-fail-fast` (or configure the profile) when you want a census of the
-  suite.
+  error (`mutant_timeout`), never an all-caught success; its record still
+  lists the missed mutants and, marked `timeout: `, the timed-out ones, for
+  `get_violations` to page. Under nextest's default fail-fast profile the
+  counts cover only the tests that ran; the record then carries `not_run`, the
+  selected tests nextest cancelled. Pass `--no-fail-fast` (or configure the
+  profile) when you want a census of the suite.
 
 ## Registry and gates
 

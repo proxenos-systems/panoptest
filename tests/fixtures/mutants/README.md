@@ -18,3 +18,10 @@ provenance).
 Also capture-verified: `CARGO_MUTANTS_OUTPUT=<dir>` relocates the artifacts
 (the tool creates `mutants.out/` INSIDE the named dir) — the mechanism
 panoptest uses to land every sweep's evidence in the run store.
+
+Synthetic (marked so; shaped on the real captures' line format, not
+reproduced locally — no fixture-crate mutant hangs its tests):
+
+- `timeout/` — tool exit 3: 2 caught, 1 missed, 1 timed out. Pins that a
+  `mutant_timeout` reading keeps the missed mutant and names the timed-out
+  one.

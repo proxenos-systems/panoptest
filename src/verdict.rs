@@ -177,6 +177,30 @@ fn broken(reason: Reason, evidence: Evidence, counts: Counts) -> Verdict {
     )
 }
 
+/// Prefix marking a timed-out mutant among a `mutant_timeout` record's
+/// violations. Missed lines stay verbatim — byte-identical to a violated
+/// run's — and each timed-out line says what it is, so a page read out of
+/// context is never ambiguous.
+pub const TIMED_OUT_PREFIX: &str = "timeout: ";
+
+/// The evidence a `mutant_timeout` reading still holds: the missed mutants
+/// (verbatim, first) and then the timed-out ones (prefixed). The reading
+/// stays an instrument error — a timed-out mutant has no verdict, so no
+/// all-caught claim can be made — but the counts are complete, and an
+/// instrument error that discarded the names it had already measured would
+/// send every reader to stdout for them.
+fn timeout_evidence(missed: &[String], timed_out: &[String]) -> Vec<String> {
+    missed
+        .iter()
+        .cloned()
+        .chain(
+            timed_out
+                .iter()
+                .map(|line| format!("{TIMED_OUT_PREFIX}{line}")),
+        )
+        .collect()
+}
+
 /// The frozen expectation semantics (docs/kickoff-v0.md, "FROZEN — verdicts
 /// and exit codes"): map what the parser proved and what the process did
 /// onto a three-valued verdict. Disagreement between counts and the tool's
@@ -231,7 +255,14 @@ pub fn decide(expect: Expect, outcome: &ParseOutcome, raw: &RawResult) -> Verdic
             }
         }
 
-        (Expect::AllCaught, ParseOutcome::Mutants { counts, missed }) => {
+        (
+            Expect::AllCaught,
+            ParseOutcome::Mutants {
+                counts,
+                missed,
+                timed_out,
+            },
+        ) => {
             let c = Counts {
                 tests: None,
                 mutants: Some(*counts),
@@ -246,7 +277,13 @@ pub fn decide(expect: Expect, outcome: &ParseOutcome, raw: &RawResult) -> Verdic
                 Some(2) if counts.missed > 0 => {
                     make(VerdictKind::Violated, None, evidence, c, missed.clone())
                 }
-                Some(3) if counts.timeout > 0 => broken(Reason::MutantTimeout, evidence, c),
+                Some(3) if counts.timeout > 0 => make(
+                    VerdictKind::InstrumentError,
+                    Some(Reason::MutantTimeout),
+                    evidence,
+                    c,
+                    timeout_evidence(missed, timed_out),
+                ),
                 Some(0) if counts.missed == 0 && counts.timeout == 0 => {
                     make(VerdictKind::Met, None, evidence, c, Vec::new())
                 }
@@ -377,6 +414,9 @@ mod tests {
             },
             missed: (0..missed)
                 .map(|i| format!("src/lib.rs:{i}: mutant"))
+                .collect(),
+            timed_out: (0..timeout)
+                .map(|i| format!("src/slow.rs:{i}: mutant"))
                 .collect(),
         }
     }
@@ -550,6 +590,34 @@ mod tests {
             kind_reason(&v),
             (VerdictKind::InstrumentError, Some(Reason::MutantTimeout))
         );
+    }
+
+    /// A timed-out mutant keeps the reading an instrument error, but the
+    /// evidence the run did gather stays on the record: the missed mutants
+    /// verbatim, then the timed-out ones, each marked. Discriminates against
+    /// the pre-0.5 path, which built the verdict with no violations at all,
+    /// so `get_violations` returned nothing for a run with known survivors.
+    #[test]
+    fn mutant_timeout_keeps_the_missed_and_timed_out_names() {
+        let v = decide(
+            Expect::AllCaught,
+            &mutants_outcome(5, 2, 0, 1),
+            &raw(Some(3), false),
+        );
+        assert_eq!(
+            kind_reason(&v),
+            (VerdictKind::InstrumentError, Some(Reason::MutantTimeout))
+        );
+        assert_eq!(
+            v.violations,
+            [
+                "src/lib.rs:0: mutant",
+                "src/lib.rs:1: mutant",
+                "timeout: src/slow.rs:0: mutant",
+            ]
+        );
+        assert_eq!(v.violations_total, 3);
+        assert_eq!(v.counts.mutants.unwrap().missed, 2);
     }
 
     /// Counts and the tool's own exit code must agree; disagreement is never

@@ -35,6 +35,18 @@ text below:
   parser. `unparseable_output` is kept for genuine parse failures. The
   values are nextest's documented `BUILD_FAILED` /
   `TEST_LIST_CREATION_FAILED` codes, reproduced against 0.9.137.
+- **A `mutant_timeout` record keeps the evidence it gathered.** Cargo-mutants
+  exit 3 with timed-out mutants stays `InstrumentError(mutant_timeout)`, as
+  the v0.2 amendment froze it: a timed-out mutant has no verdict, so no
+  all-caught claim can be made. But the counts on such a record are
+  complete, and the record now carries the names too: the missed mutants
+  verbatim (byte-identical to a violated run's entries), then the
+  timed-out mutants from `timeout.txt`, each prefixed `timeout: `. They
+  land in `violations.jsonl` like any violation list, so `get_violations`
+  pages them. This is the first `InstrumentError` that carries
+  violations; every other reason still carries none. The compact renderer
+  labels each line (`missed:` / `timeout:`) and, for this reason only,
+  says the reading is incomplete rather than that it measured nothing.
 
 ## v0.4.1 contract amendments — 2026-08-18
 
