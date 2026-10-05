@@ -94,6 +94,7 @@ mod tests {
         RawResult {
             tool_exit,
             timed_out: false,
+            budget_exceeded: false,
             duration_secs: 1.0,
         }
     }

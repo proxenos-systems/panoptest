@@ -53,6 +53,10 @@ pub enum Reason {
     /// The test runner could not list the tests (nextest exit 104: a test
     /// binary failed when asked for its tests), so none were run.
     ListFailed,
+    /// The run wrote more into its run directory than the suite's opt-in
+    /// `artifact_budget` allows, and was killed. Like a timeout, a killed
+    /// run's artifacts may be half-written: nothing is parsed.
+    ArtifactBudgetExceeded,
 }
 
 impl Reason {
@@ -71,6 +75,7 @@ impl Reason {
             Reason::MemberInstrumentError => "member_instrument_error",
             Reason::BuildFailed => "build_failed",
             Reason::ListFailed => "list_failed",
+            Reason::ArtifactBudgetExceeded => "artifact_budget_exceeded",
         }
     }
 }
@@ -216,6 +221,9 @@ pub fn decide(expect: Expect, outcome: &ParseOutcome, raw: &RawResult) -> Verdic
     if raw.timed_out {
         return broken(Reason::Timeout, evidence, Counts::default());
     }
+    if raw.budget_exceeded {
+        return broken(Reason::ArtifactBudgetExceeded, evidence, Counts::default());
+    }
     match (expect, outcome) {
         (_, ParseOutcome::Broken(reason)) => broken(*reason, evidence, Counts::default()),
 
@@ -350,7 +358,11 @@ mod tests {
         );
         assert_eq!(serde_json::to_string(&Evidence::Weak).unwrap(), "\"weak\"");
         // `as_str` and the serialized form are one vocabulary.
-        for reason in [Reason::BuildFailed, Reason::ListFailed] {
+        for reason in [
+            Reason::BuildFailed,
+            Reason::ListFailed,
+            Reason::ArtifactBudgetExceeded,
+        ] {
             assert_eq!(
                 serde_json::to_string(&reason).unwrap(),
                 format!("\"{}\"", reason.as_str())
@@ -358,6 +370,10 @@ mod tests {
         }
         assert_eq!(Reason::BuildFailed.as_str(), "build_failed");
         assert_eq!(Reason::ListFailed.as_str(), "list_failed");
+        assert_eq!(
+            Reason::ArtifactBudgetExceeded.as_str(),
+            "artifact_budget_exceeded"
+        );
     }
 
     #[test]
@@ -385,6 +401,7 @@ mod tests {
         RawResult {
             tool_exit,
             timed_out,
+            budget_exceeded: false,
             duration_secs: 1.0,
         }
     }
@@ -545,6 +562,22 @@ mod tests {
         assert_eq!(
             kind_reason(&v),
             (VerdictKind::InstrumentError, Some(Reason::Timeout))
+        );
+    }
+
+    /// A run killed for outgrowing its budget measured nothing, however
+    /// its half-written artifacts parse.
+    #[test]
+    fn budget_kill_overrides_any_parse_outcome() {
+        let mut killed = raw(None, false);
+        killed.budget_exceeded = true;
+        let v = decide(Expect::AllCaught, &mutants_outcome(5, 0, 0, 0), &killed);
+        assert_eq!(
+            kind_reason(&v),
+            (
+                VerdictKind::InstrumentError,
+                Some(Reason::ArtifactBudgetExceeded)
+            )
         );
     }
 

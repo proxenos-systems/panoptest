@@ -704,6 +704,7 @@ mod tests {
         let raw = RawResult {
             tool_exit: Some(100),
             timed_out: false,
+            budget_exceeded: false,
             duration_secs: 1.0,
         };
         let verdict = decide(Expect::Pass, &outcome, &raw);

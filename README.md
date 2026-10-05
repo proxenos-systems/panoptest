@@ -90,6 +90,34 @@ Run the whole contract with:
 panoptest check integrity --param file=src/verdict.rs
 ```
 
+### Bounding what a run writes
+
+A run's logs and artifacts land in the run store inside your repository, and
+nothing bounds them by default. Usually that is fine. It stops being fine
+when a mutant turns a loop counter into an infinite loop (`i += 1` →
+`i *= 1`) in code whose tests print: each such mutant's log grows until
+cargo-mutants' per-mutant timeout kills it — one real sweep left 20 GB in
+a single run directory, its largest log 5.4 GB — and a full disk then fails
+whatever else shares it. An opt-in budget caps it:
+
+```toml
+[limits]
+artifact_budget = "10G"       # default for every suite (K | M | G, binary)
+
+[suite.mutants]
+cmd = ["cargo", "mutants", "--file", "{file}", "--test-tool=nextest"]
+params = ["file"]
+parser = "mutants"
+expect = "all-caught"
+artifact_budget = "2G"        # a suite's own value wins
+```
+
+The runner measures the run directory once a second; past the budget it
+kills the tool's process group and records `instrument_error` with reason
+`artifact_budget_exceeded`. It is a cap on the run store, not on the tool's
+scratch space elsewhere (cargo-mutants' build copies under `$TMPDIR` are not
+counted), and retention still counts runs, not bytes.
+
 ## Exit codes (frozen)
 
 | Code | Meaning |

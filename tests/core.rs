@@ -838,3 +838,34 @@ fn a_spawn_failure_names_the_searched_path_in_the_run_store() {
         "{stored}"
     );
 }
+
+/// An opt-in artifact budget ends a run that would otherwise write without
+/// bound, and the record names why. The writer never stops on its own;
+/// without the budget only the 60 s cap would end it, as `timeout`.
+#[cfg(unix)]
+#[test]
+fn an_artifact_budget_ends_a_runaway_run() {
+    let scratch = Scratch::new("run-artifact-budget");
+    write_registry(
+        scratch.path(),
+        "[suite.runaway]\n\
+         cmd = [\"sh\", \"-c\", \"while :; do echo panoptest-budget; done\"]\n\
+         parser = \"generic\"\n\
+         timeout = \"60s\"\n\
+         artifact_budget = \"64K\"\n",
+    );
+    let out = bin()
+        .args(["run", "runaway", "--json"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(4), "{stderr}");
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["verdict"]["kind"], "instrument_error");
+    assert_eq!(json["verdict"]["reason"], "artifact_budget_exceeded");
+    assert!(
+        json["duration_secs"].as_f64().unwrap() < 30.0,
+        "the budget, not the cap, must end it"
+    );
+}

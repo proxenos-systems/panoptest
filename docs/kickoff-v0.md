@@ -108,6 +108,20 @@ text below:
   heartbeat is never pruned, however old. A record with **no** heartbeat
   file — written before 0.5 — keeps the one-hour rule unchanged. The
   heartbeat is an additive run-store file, like `tool.pid`.
+- **An opt-in per-run artifact budget, off by default.** The registry gains
+  a suite key `artifact_budget` and a `[limits] artifact_budget` default
+  (`<positive integer><K|M|G>`, binary multiples; zero and bare numbers
+  refused; a suite's own value wins; absent everywhere means no cap — there
+  is no default value). While a run executes, the runner measures its run
+  directory once a second (`BUDGET_SAMPLE_INTERVAL`; files only, symlinks
+  not followed); past the budget it kills the tool's process group exactly
+  as the wall-clock cap does, and the run is
+  `InstrumentError(artifact_budget_exceeded)` — a new, additive `Reason`.
+  Like a timeout, nothing is parsed from a killed run's half-written
+  artifacts. The overshoot is whatever the tool writes in one sample
+  interval. Retention is unchanged — it still counts runs, not bytes: a
+  size-aware prune would need its own policy for which runs to sacrifice,
+  and the budget already bounds what a retained run can hold.
 
 ## v0.4.1 contract amendments — 2026-08-18
 

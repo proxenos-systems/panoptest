@@ -253,6 +253,7 @@ schema = 1
 # parser = \"nextest\"        # mutants | nextest | generic  (required)
 # expect = \"pass\"           # pass | fail | all-caught     (default: pass)
 # timeout = \"15m\"           # optional wall-clock cap
+# artifact_budget = \"20G\"   # optional cap on what one run may write (off by default)
 # description = \"the full test suite\"
 #
 # [gate.verify]
@@ -450,11 +451,15 @@ fn execute_suite(
         cwd,
         env,
         timeout: suite.timeout,
+        artifact_budget: suite.artifact_budget,
     };
     let (raw, outcome) = match runner::execute_with_pid_mirror(&spec, &run_dir, pid_mirror) {
         // A timed-out run's artifacts may be half-written: the parser never
         // sees them.
         Ok(raw) if raw.timed_out => (raw, ParseOutcome::Broken(Reason::Timeout)),
+        Ok(raw) if raw.budget_exceeded => {
+            (raw, ParseOutcome::Broken(Reason::ArtifactBudgetExceeded))
+        }
         Ok(raw) => {
             let outcome = parsers::parse(&prepared, &run_dir, raw.tool_exit);
             (raw, outcome)
@@ -468,6 +473,7 @@ fn execute_suite(
             let raw = RawResult {
                 tool_exit: None,
                 timed_out: false,
+                budget_exceeded: false,
                 duration_secs: 0.0,
             };
             (raw, ParseOutcome::Broken(reason))

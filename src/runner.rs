@@ -85,6 +85,10 @@ pub struct RunSpec {
     pub cwd: PathBuf,
     pub env: BTreeMap<String, String>,
     pub timeout: Option<Duration>,
+    /// Opt-in cap on the bytes the run may write into its run directory;
+    /// `None` = no cap. Enforced by sampling, so a run can overshoot by
+    /// whatever it writes in one [`BUDGET_SAMPLE_INTERVAL`].
+    pub artifact_budget: Option<u64>,
 }
 
 /// What actually happened at the process level, before any parsing.
@@ -94,10 +98,35 @@ pub struct RawResult {
     pub tool_exit: Option<i32>,
     /// The wall-clock cap elapsed and the child was killed.
     pub timed_out: bool,
+    /// The run directory outgrew the artifact budget and the child was
+    /// killed.
+    pub budget_exceeded: bool,
     pub duration_secs: f64,
 }
 
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// How often the run directory is measured against an artifact budget. A
+/// walk of a mutation sweep's log tree is thousands of `stat`s, so not on
+/// every poll; once a second bounds the overshoot to one second of output,
+/// small beside any budget worth setting.
+pub const BUDGET_SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Bytes under `dir`, files only, symlinks not followed. Entries that
+/// vanish or cannot be read mid-walk are skipped: the tool is still writing.
+pub fn dir_bytes(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .filter_map(Result::ok)
+        .map(|entry| match entry.file_type() {
+            Ok(kind) if kind.is_dir() => dir_bytes(&entry.path()),
+            Ok(kind) if kind.is_file() => entry.metadata().map_or(0, |meta| meta.len()),
+            _ => 0,
+        })
+        .sum()
+}
 
 #[cfg(unix)]
 mod signals {
@@ -235,13 +264,29 @@ pub fn execute_with_pid_mirror(
         let _ = std::fs::write(path, &pid);
     }
 
+    let mut next_sample = started + BUDGET_SAMPLE_INTERVAL;
     loop {
         if let Some(status) = child.try_wait().map_err(RunnerError::Wait)? {
             return Ok(RawResult {
                 tool_exit: status.code(),
                 timed_out: false,
+                budget_exceeded: false,
                 duration_secs: started.elapsed().as_secs_f64(),
             });
+        }
+        if let Some(budget) = spec.artifact_budget
+            && Instant::now() >= next_sample
+        {
+            next_sample = Instant::now() + BUDGET_SAMPLE_INTERVAL;
+            if dir_bytes(run_dir) > budget {
+                kill_tree(&mut child);
+                return Ok(RawResult {
+                    tool_exit: None,
+                    timed_out: false,
+                    budget_exceeded: true,
+                    duration_secs: started.elapsed().as_secs_f64(),
+                });
+            }
         }
         #[cfg(unix)]
         if let Some(sig) = signals::pending() {
@@ -255,6 +300,7 @@ pub fn execute_with_pid_mirror(
             return Ok(RawResult {
                 tool_exit: None,
                 timed_out: true,
+                budget_exceeded: false,
                 duration_secs: started.elapsed().as_secs_f64(),
             });
         }
@@ -280,6 +326,7 @@ mod tests {
             cwd: dir.to_path_buf(),
             env: BTreeMap::new(),
             timeout,
+            artifact_budget: None,
         }
     }
 
@@ -332,6 +379,7 @@ mod tests {
                 cwd: dir.clone(),
                 env: BTreeMap::new(),
                 timeout: None,
+                artifact_budget: None,
             },
             &dir,
         )
@@ -355,6 +403,44 @@ mod tests {
             "kill did not take: {}s",
             result.duration_secs
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A run that writes past its budget is killed — process group and
+    /// all — and says why, instead of filling the disk. The writer here
+    /// never stops on its own, so only the budget can end it.
+    #[test]
+    fn an_artifact_budget_kills_a_run_that_outgrows_it() {
+        let dir = scratch("budget");
+        #[cfg(unix)]
+        // A shell loop, not `yes`: `yes` can write gigabytes within one
+        // sample interval, and the overshoot would land on the test disk.
+        let writer: &[&str] = &["sh", "-c", "while :; do echo panoptest-budget; done"];
+        #[cfg(windows)]
+        let writer: &[&str] = &[
+            "cmd",
+            "/c",
+            "for /l %i in (0,0,1) do @echo panoptest-budget",
+        ];
+        let mut spec = spec(writer, &dir, Some(Duration::from_secs(60)));
+        spec.artifact_budget = Some(64 * 1024);
+        let result = execute(&spec, &dir).unwrap();
+        assert!(result.budget_exceeded, "the budget never fired");
+        assert!(!result.timed_out, "the wall-clock cap fired first");
+        assert_eq!(result.tool_exit, None);
+        let written = dir_bytes(&dir);
+        assert!(written > 64 * 1024, "{written}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dir_bytes_counts_nested_files() {
+        let dir = scratch("dir-bytes");
+        std::fs::create_dir_all(dir.join("a/b")).unwrap();
+        std::fs::write(dir.join("one"), [0u8; 10]).unwrap();
+        std::fs::write(dir.join("a/b/two"), [0u8; 32]).unwrap();
+        assert_eq!(dir_bytes(&dir), 42);
+        assert_eq!(dir_bytes(&dir.join("missing")), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

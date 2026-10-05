@@ -87,6 +87,11 @@ pub struct Suite {
     /// Repo-root-relative working directory (default `.`).
     pub cwd: String,
     pub description: Option<String>,
+    /// Opt-in cap, in bytes, on what one run of this suite may write into
+    /// its run directory (logs and artifacts): the suite's own
+    /// `artifact_budget`, else the registry's `[limits] artifact_budget`,
+    /// else none — there is no default.
+    pub artifact_budget: Option<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -137,6 +142,8 @@ struct RawRegistry {
     #[serde(default)]
     retention: RawRetention,
     #[serde(default)]
+    limits: RawLimits,
+    #[serde(default)]
     suite: BTreeMap<String, RawSuite>,
     #[serde(default)]
     gate: BTreeMap<String, RawGate>,
@@ -155,6 +162,12 @@ struct RawRetention {
     runs: Option<u32>,
 }
 
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawLimits {
+    artifact_budget: Option<String>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawSuite {
@@ -168,6 +181,7 @@ struct RawSuite {
     env: BTreeMap<String, String>,
     cwd: Option<String>,
     description: Option<String>,
+    artifact_budget: Option<String>,
 }
 
 // ---- loading ---------------------------------------------------------------
@@ -259,9 +273,17 @@ pub fn parse_registry(text: &str) -> Result<ParsedRegistry, ConfigError> {
         Some(n) => n,
         None => DEFAULT_RETENTION_RUNS,
     };
+    let default_budget = raw
+        .limits
+        .artifact_budget
+        .as_deref()
+        .map(parse_bytes)
+        .transpose()
+        .map_err(|msg| ConfigError::Parse(format!("limits.artifact_budget: {msg}")))?;
     let mut suites = BTreeMap::new();
     for (name, raw_suite) in raw.suite {
-        let suite = validate_suite(&name, raw_suite)?;
+        let mut suite = validate_suite(&name, raw_suite)?;
+        suite.artifact_budget = suite.artifact_budget.or(default_budget);
         suites.insert(name, suite);
     }
     let mut gates = BTreeMap::new();
@@ -369,6 +391,12 @@ fn validate_suite(name: &str, raw: RawSuite) -> Result<Suite, ConfigError> {
         .map(parse_timeout)
         .transpose()
         .map_err(|msg| suite_err(name, msg))?;
+    let artifact_budget = raw
+        .artifact_budget
+        .as_deref()
+        .map(parse_bytes)
+        .transpose()
+        .map_err(|msg| suite_err(name, format!("artifact_budget: {msg}")))?;
     let cwd = raw.cwd.unwrap_or_else(|| ".".to_string());
     // Refuse by component kind, not `is_absolute()`: on Windows a rooted
     // path like `/tmp` is NOT absolute (only drive-relative), yet still
@@ -429,6 +457,7 @@ fn validate_suite(name: &str, raw: RawSuite) -> Result<Suite, ConfigError> {
         env: raw.env,
         cwd,
         description: raw.description,
+        artifact_budget,
     })
 }
 
@@ -452,6 +481,28 @@ pub fn parse_timeout(s: &str) -> Result<Duration, String> {
     n.checked_mul(unit)
         .map(Duration::from_secs)
         .ok_or_else(|| format!("timeout `{s}` overflows"))
+}
+
+/// Parse a byte budget: `<positive integer><K|M|G>`, binary multiples
+/// (`"20G"` is 20 GiB). Like a timeout, a bare number is refused rather
+/// than guessed at.
+pub fn parse_bytes(s: &str) -> Result<u64, String> {
+    let (digits, suffix) = s.split_at(s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len()));
+    let unit: u64 = match suffix {
+        "K" => 1 << 10,
+        "M" => 1 << 20,
+        "G" => 1 << 30,
+        "" => return Err(format!("`{s}` needs a unit suffix (K | M | G)")),
+        _ => return Err(format!("`{s}` has an unknown unit (K | M | G)")),
+    };
+    let n: u64 = digits
+        .parse()
+        .map_err(|_| format!("`{s}` must start with a positive integer"))?;
+    if n == 0 {
+        return Err(format!("`{s}` must be positive"));
+    }
+    n.checked_mul(unit)
+        .ok_or_else(|| format!("`{s}` overflows"))
 }
 
 #[cfg(test)]
@@ -554,6 +605,32 @@ mod tests {
         for bad in ["", "45", "0m", "-1s", "1d", "m", "1 m"] {
             assert!(parse_timeout(bad).is_err(), "{bad}");
         }
+    }
+
+    /// The budget is opt-in: absent unless a suite or `[limits]` sets it,
+    /// and a suite's own value beats the registry's.
+    #[test]
+    fn artifact_budget_is_off_by_default_and_suite_beats_registry() {
+        let s = one_suite("cmd = [\"x\"]\nparser = \"generic\"").unwrap();
+        assert_eq!(s.artifact_budget, None, "no default budget");
+        let s = one_suite("cmd = [\"x\"]\nparser = \"generic\"\nartifact_budget = \"2G\"").unwrap();
+        assert_eq!(s.artifact_budget, Some(2 << 30));
+        let text = "schema = 1\n[limits]\nartifact_budget = \"20G\"\n\
+                    [suite.a]\ncmd = [\"x\"]\nparser = \"generic\"\n\
+                    [suite.b]\ncmd = [\"x\"]\nparser = \"generic\"\nartifact_budget = \"512M\"\n";
+        let (_, suites, _) = parse_registry(text).unwrap();
+        assert_eq!(suites["a"].artifact_budget, Some(20 << 30));
+        assert_eq!(suites["b"].artifact_budget, Some(512 << 20));
+        for bad in ["0G", "20", "20GB", "G", "-1K"] {
+            assert!(
+                one_suite(&format!(
+                    "cmd = [\"x\"]\nparser = \"generic\"\nartifact_budget = \"{bad}\""
+                ))
+                .is_err(),
+                "{bad}"
+            );
+        }
+        assert!(parse_registry("schema = 1\n[limits]\nartifact_budget = \"0K\"\n").is_err());
     }
 
     #[test]
