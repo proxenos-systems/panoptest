@@ -124,7 +124,26 @@ session: `list_suites`/`list_gates` inspect the registry;
 `start_run`/`start_gate` return a run id immediately; `run_status` polls
 the complete state-aware record; `get_output` retrieves a bounded excerpt,
 and `get_violations` pages the full violation list. MCP output/violation
-retrieval honors its documented 8192-byte hard caps.
+retrieval honors its documented 8192-byte hard caps, and neither cap
+limits what you can reach: a `get_output` read that stops short returns
+`next_offset`, which you pass back as `offset` to read the next page, so a
+stream of any size can be read whole. `run_status` inlines at most five
+violations; when that preview is shorter than `violations_total`, the reply
+carries `more_violations` naming `get_violations`.
+
+### What a run stores
+
+Everything a run produced is under `.panoptest/runs/<run-id>/`, and the
+artifacts are readable over MCP as `get_output` with `stream: "artifact"`
+and a `path` relative to `artifacts/`:
+
+| Path | What |
+|---|---|
+| `meta.json` | the record `run_status` returns (violations as a preview) |
+| `violations.jsonl` | the full violation list `get_violations` pages |
+| `stdout.log`, `stderr.log` | the tool's output, verbatim |
+| `artifacts/nextest/panoptest_isolated/junit.xml` | the JUnit report of a recognized `cargo nextest run`, failure messages included |
+| `artifacts/mutants.out/` | cargo-mutants' own output: `missed.txt`, `caught.txt`, `timeout.txt`, `unviable.txt`, `outcomes.json`, per-mutant `log/` |
 
 The server resolves the registry per call: a `--root` pinned at launch
 first, then the `root` named in the call itself, then the client's declared

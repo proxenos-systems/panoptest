@@ -661,6 +661,94 @@ fn mcp_get_output_clamps_both_caps() {
     assert_eq!(body["truncated"], true, "{default}");
 }
 
+/// The middle of a stream larger than the cap is reachable over MCP:
+/// `next_offset` pages through it under the frozen 8 KiB cap, and the pages
+/// concatenate to the whole stream. Discriminates against the pre-0.5
+/// facade, which had no `offset` at all (an unknown argument, refused) and
+/// so could reach only a head and a tail.
+#[test]
+fn mcp_get_output_pages_through_a_stream_larger_than_the_cap() {
+    let scratch = Scratch::new("mcp-output-offset");
+    write_registry(scratch.path(), "");
+    let id = "20260101-000000Z-8-000001";
+    let stdout: String = (0..2000)
+        .map(|index| format!("MISSED src/lib.rs:{index}: replace a with b\n"))
+        .collect();
+    assert!(stdout.len() > 4 * 8192);
+    seed_finished_run(scratch.path(), id, &stdout);
+    let mut client = McpClient::spawn(scratch.path());
+
+    let mut text = String::new();
+    let mut offset = 0u64;
+    let mut pages = 0;
+    loop {
+        let response = client.call_tool(
+            "get_output",
+            json!({"run_id": id, "max_bytes": 999_999, "offset": offset}),
+        );
+        let body = &response["result"]["structuredContent"];
+        let page = body["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{response}"));
+        assert!(page.len() <= 8192, "the hard cap holds on every page");
+        assert_eq!(body["total_bytes"], stdout.len());
+        text.push_str(page);
+        pages += 1;
+        match body["next_offset"].as_u64() {
+            Some(next) => offset = next,
+            None => {
+                assert!(body["next_offset"].is_null(), "{response}");
+                break;
+            }
+        }
+        assert!(pages < 100, "paging made no progress");
+    }
+    assert!(pages >= 5, "{pages} pages");
+    assert_eq!(text, stdout, "the pages must reassemble the stream exactly");
+
+    // Forward paging and a tail read do not compose.
+    let refused = client.call_tool("get_output", json!({"run_id": id, "offset": 10, "tail": 3}));
+    assert!(refused["error"]["message"].is_string(), "{refused}");
+}
+
+/// `run_status` inlines a bounded preview of the violations; when it is not
+/// the whole list, the reply says so and names the tool that pages the
+/// rest. A caller that took the preview for the evidence used to leave the
+/// protocol and read the run directory instead.
+#[test]
+fn mcp_run_status_names_get_violations_beside_a_short_preview() {
+    let scratch = Scratch::new("mcp-status-preview");
+    write_registry(scratch.path(), "");
+    let id = "20260101-000000Z-9-000001";
+    seed_finished_run(scratch.path(), id, "");
+    let store = Store::open(scratch.path());
+    let mut record = store.read_record(id).unwrap();
+    let violations: Vec<String> = (0..12).map(|index| format!("t::failed_{index}")).collect();
+    let verdict = record.verdict.as_mut().unwrap();
+    verdict.kind = VerdictKind::Violated;
+    verdict.violations_total = violations.len() as u64;
+    verdict.violations = violations;
+    store.write_record(&record).unwrap();
+    let complete = "20260101-000000Z-9-000002";
+    seed_finished_run(scratch.path(), complete, "");
+
+    let mut client = McpClient::spawn(scratch.path());
+    let status = client.call_tool("run_status", json!({"run_id": id}));
+    let structured = &status["result"]["structuredContent"];
+    assert_eq!(
+        structured["more_violations"],
+        json!({"shown": 5, "total": 12, "tool": "get_violations"}),
+        "{status}"
+    );
+    let status = client.call_tool("run_status", json!({"run_id": complete}));
+    assert!(
+        status["result"]["structuredContent"]
+            .get("more_violations")
+            .is_none(),
+        "a complete preview needs no pointer: {status}"
+    );
+}
+
 #[test]
 fn mcp_violation_pages_are_item_and_byte_bounded() {
     let scratch = Scratch::new("mcp-violation-pages");

@@ -706,6 +706,7 @@ fn cmd_output(args: OutputArgs, selection: RootSelection<'_>) -> Result<(), Stri
         max_bytes: args
             .max_bytes
             .map(|value| usize::try_from(value).unwrap_or(usize::MAX)),
+        offset: 0,
     };
     let excerpt = crate::output::read_excerpt(
         &store,

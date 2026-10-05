@@ -60,6 +60,22 @@ text below:
   registry that then disagrees with every call-bound record). `bound` and
   `unresolved` are unchanged, and a call-bound run read from a server that
   *does* resolve a binding still reports `bound` with `matches_record`.
+- **`get_output` pages; the 8 KiB cap stays.** The M3 signature gains an
+  optional `offset` (a byte position in the stream; default 0) and the
+  reply gains `next_offset`: where a forward read stopped short of the end
+  (the byte cap or `head`), `null` once it reached the end. Without
+  `grep`, pages concatenate to exactly the stream (a line cut by the cap
+  resumes mid-line; offsets count source bytes, also through invalid
+  UTF-8); with `grep`, pages hold whole matching lines, and a single
+  matching line longer than the cap is cut and its rest skipped. `offset`
+  with `tail` is refused. The per-call caps (default 4096, hard 8192) are
+  unchanged: the cap protects the caller's context, and paging means it no
+  longer also decides which part of the evidence is reachable.
+- **`run_status` points past its preview.** Beside `state`, `record` and
+  `binding`, the reply carries `more_violations: {shown, total, tool:
+  "get_violations"}` when the record's inlined preview (at most five items
+  / 2 KiB) is shorter than `violations_total`; absent otherwise. `record`
+  is untouched and stays byte-identical to the CLI's `--json`.
 
 ## v0.4.1 contract amendments — 2026-08-18
 
