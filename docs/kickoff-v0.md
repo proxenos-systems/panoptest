@@ -88,6 +88,26 @@ text below:
   `meta.json` was considered and not done: matching the OS's own lookup
   (Windows `PATHEXT`, the executable bit) would be a reimplementation whose
   answer could differ from the spawn it claims to describe.
+- **Run liveness is a heartbeat, not an age** (amends "FROZEN — run
+  store": the one-hour rule for unfinished runs). The process that
+  supervises a run — the CLI that spawned the tool and will write the
+  verdict, and for a gate the CLI running it — rewrites
+  `<run_dir>/heartbeat` every 30 s for the run's whole life, the first beat
+  landing before the run's first record. A reader that did not spawn the
+  run (`runs`, `show`, a second MCP server, a restarted one) reads an
+  unfinished record as `running` while the heartbeat's mtime is at most
+  120 s old (`HEARTBEAT_STALE_SECS`, four intervals: room for a host
+  saturated by the sweep it supervises, for a shared mount's attribute
+  cache, and for coarse mtimes) and as `interrupted` once it is older. Age
+  no longer matters either way: a run killed ten minutes in reads
+  interrupted two minutes later, and an eight-hour mutation sweep that is
+  still beating reads running. Liveness is the file's mtime and never a
+  pid, so it holds when the store is read from another host or PID
+  namespace over a shared mount; it assumes the two clocks agree to well
+  within the window. `prune` uses the same test, so a run with a fresh
+  heartbeat is never pruned, however old. A record with **no** heartbeat
+  file — written before 0.5 — keeps the one-hour rule unchanged. The
+  heartbeat is an additive run-store file, like `tool.pid`.
 
 ## v0.4.1 contract amendments — 2026-08-18
 

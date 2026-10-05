@@ -13,7 +13,7 @@ use crate::parsers::{self, ParseOutcome};
 use crate::provenance::{self, RootSource};
 use crate::runner::{self, RawResult, RunSpec};
 use crate::store::{
-    GateMemberRecord, GateMemberState, RunRecord, RunState, RunTarget, Store, env_names,
+    GateMemberRecord, GateMemberState, Heartbeat, RunRecord, RunState, RunTarget, Store, env_names,
     now_rfc3339,
 };
 use crate::verdict::{Counts, Evidence, Reason, Verdict, VerdictKind, decide};
@@ -314,7 +314,7 @@ fn cmd_runs(selection: RootSelection<'_>) -> Result<(), String> {
     for id in ids {
         match store.read_record(&id) {
             Ok(record) => {
-                let state = match record.state(now) {
+                let state = match store.run_state(&record, now) {
                     RunState::Finished => record
                         .verdict
                         .as_ref()
@@ -404,6 +404,10 @@ fn execute_suite(
 
     let store = Store::open(&registry.root);
     let (run_id, run_dir) = store.allocate_run_dir().map_err(|e| e.to_string())?;
+    // Beats from before the first record until this function returns —
+    // after the verdict write, or on any early exit — so a reader that did
+    // not spawn this run can tell it is alive by more than its age.
+    let _heartbeat = Heartbeat::start(&run_dir);
     if parent_run_id.is_none() {
         store.prune(registry.retention_runs, &run_id);
     }
@@ -518,7 +522,10 @@ fn cmd_check(args: CheckArgs, selection: RootSelection<'_>) -> Result<u8, String
     }
 
     let store = Store::open(&registry.root);
-    let (run_id, _run_dir) = store.allocate_run_dir().map_err(|e| e.to_string())?;
+    let (run_id, run_dir) = store.allocate_run_dir().map_err(|e| e.to_string())?;
+    // The gate record's own heartbeat, for its whole life: each member run
+    // beats for itself as well.
+    let _heartbeat = Heartbeat::start(&run_dir);
     store.prune(registry.retention_runs, &run_id);
     let started_at = Instant::now();
     let members = gate
@@ -648,7 +655,7 @@ fn cmd_show(args: ShowArgs, selection: RootSelection<'_>) -> Result<u8, String> 
     let record = store
         .read_record_full(&args.run_id)
         .map_err(|e| e.to_string())?;
-    let state = record.state(OffsetDateTime::now_utc());
+    let state = store.run_state(&record, OffsetDateTime::now_utc());
     match state {
         RunState::Finished => {
             if args.json {

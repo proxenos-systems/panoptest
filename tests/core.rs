@@ -181,6 +181,58 @@ fn store_prune_never_deletes_live_runs() {
     assert!(!exists(&id(0)), "stale unfinished run should be pruned");
 }
 
+/// A reader that did not spawn the run reads its liveness from the
+/// heartbeat. Discriminates against the age rule both ways, end to end:
+/// a ten-minute-old run whose supervisor stopped beating used to read
+/// "still running" (exit 1) for the rest of its hour, and an eight-hour run
+/// that is still beating used to read interrupted.
+#[test]
+fn show_reads_liveness_from_the_heartbeat() {
+    let scratch = Scratch::new("show-heartbeat");
+    std::fs::write(scratch.path().join("panoptest.toml"), "schema = 1\n").unwrap();
+    let store = Store::open(scratch.path());
+    let now = OffsetDateTime::now_utc();
+    let beat_at = |id: &str, at: OffsetDateTime| {
+        let path = store.run_dir(id).join(panoptest::store::HEARTBEAT_FILE);
+        std::fs::write(&path, "beat\n").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::from(at))
+            .unwrap();
+    };
+    let stopped = "20260101-010000Z-1-000001";
+    seed_run(&store, stopped, false, now - time::Duration::minutes(10));
+    beat_at(stopped, now - time::Duration::minutes(5));
+    let beating = "20260101-020000Z-1-000001";
+    seed_run(&store, beating, false, now - time::Duration::hours(8));
+    beat_at(beating, now);
+
+    let show = |id: &str| {
+        bin()
+            .args(["show", id])
+            .current_dir(scratch.path())
+            .output()
+            .unwrap()
+    };
+    let out = show(stopped);
+    assert_eq!(
+        out.status.code(),
+        Some(4),
+        "a run whose heartbeat stopped is interrupted: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let out = show(beating);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "a beating run is still running, however old: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains("still running"));
+}
+
 #[test]
 fn runs_lists_stored_runs_newest_first() {
     let scratch = Scratch::new("runs-listing");

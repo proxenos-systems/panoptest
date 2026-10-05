@@ -574,8 +574,9 @@ fn hex_nibble(byte: u8) -> Option<u8> {
 
 /// One supervised CLI child. Entries transition to `Done` and are NEVER
 /// removed: removal would drop a just-finished (or just-cancelled) run back
-/// onto the store's grace-window heuristic, which reports a dead run as
-/// running for up to an hour — exactly the dishonesty the frozen
+/// onto the store's read-time liveness test, which reports a dead run as
+/// running until its heartbeat goes stale (two minutes; an hour for a
+/// record with no heartbeat) — exactly the dishonesty the frozen
 /// `run_status` clause forbids.
 enum Supervised {
     // Boxed: a tokio Child is ~272 bytes on Windows, dwarfing `Done`.
@@ -1163,7 +1164,7 @@ impl PanoptestMcp {
             // interrupted NOW — never the store's grace-window guess. The
             // server never fabricates a verdict it did not observe.
             Observed::Exited => finished_or_interrupted(&record),
-            Observed::Foreign => record.state(OffsetDateTime::now_utc()),
+            Observed::Foreign => store.run_state(&record, OffsetDateTime::now_utc()),
         };
         Ok(status_result(
             state,

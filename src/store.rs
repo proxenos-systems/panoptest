@@ -22,8 +22,32 @@ use time::format_description::well_known::Rfc3339;
 use crate::provenance::RunContext;
 use crate::verdict::Verdict;
 
-/// Unfinished runs younger than this are presumed live and never pruned.
+/// Unfinished runs with no heartbeat file — written by panoptest before
+/// 0.5 — younger than this are presumed live and never pruned. Every newer
+/// run has a heartbeat, and its liveness is read from that instead.
 pub const LIVE_GRACE_SECS: i64 = 3600;
+
+/// File in each run dir whose mtime the supervising process refreshes
+/// every [`HEARTBEAT_INTERVAL`] for the run's whole life. Liveness is read
+/// from the mtime alone — never a pid — so it means the same thing to a
+/// reader on another host or in another PID namespace (a VM guest's store
+/// read over a shared mount), where a pid names nothing.
+pub const HEARTBEAT_FILE: &str = "heartbeat";
+
+/// How often the supervisor beats.
+pub const HEARTBEAT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// A heartbeat older than this is stale: the supervisor is presumed dead
+/// and its unfinished run interrupted. Four intervals (two minutes), not
+/// one, because a live supervisor's beat can arrive late or be seen late:
+/// a host saturated by the very mutation sweep being supervised can delay
+/// the beating thread, a shared mount can cache attributes for tens of
+/// seconds (NFS's default ceiling is 60 s), and coarse filesystems round
+/// mtimes. Two minutes absorbs those, and is still a few minutes — not the
+/// suite's hours-long cap — before a dead run reads dead and its directory
+/// becomes prunable. Reader and writer clocks must agree to well within
+/// this window; a heartbeat stamped in the reader's future reads fresh.
+pub const HEARTBEAT_STALE_SECS: i64 = 4 * HEARTBEAT_INTERVAL.as_secs() as i64;
 
 /// File in each run dir naming the spawned tool's pid, written best-effort
 /// by the runner right after spawn. An out-of-process supervisor (the MCP
@@ -143,26 +167,91 @@ impl RunRecord {
 pub enum RunState {
     /// A verdict was recorded.
     Finished,
-    /// No finish stamp, started less than [`LIVE_GRACE_SECS`] ago.
+    /// No finish stamp, and its heartbeat is fresh — or, for a record with
+    /// no heartbeat file, it started less than [`LIVE_GRACE_SECS`] ago.
     Running,
-    /// No finish stamp and past the grace window: the run died without a
-    /// verdict — an instrument error at read time, never inferred as a pass
-    /// or a failure.
+    /// No finish stamp and no sign of life: the run died without a verdict
+    /// — an instrument error at read time, never inferred as a pass or a
+    /// failure.
     Interrupted,
 }
 
 impl RunRecord {
-    /// Classify against `now`; a record whose `started` cannot be parsed is
-    /// `Interrupted` (conservative: it can never present as a verdict).
-    pub fn state(&self, now: OffsetDateTime) -> RunState {
+    /// Classify against `now`, given the mtime of the run's heartbeat file
+    /// if it has one ([`Store::heartbeat`]). A fresh heartbeat is a live
+    /// supervisor however long the run has taken; a stale one is a dead
+    /// supervisor however young the run is. With no heartbeat file (a
+    /// record from before 0.5) the age rule applies unchanged. A record
+    /// whose `started` cannot be parsed is `Interrupted` under that rule
+    /// (conservative: it can never present as a verdict).
+    pub fn state(&self, now: OffsetDateTime, heartbeat: Option<OffsetDateTime>) -> RunState {
         if self.finished.is_some() && self.verdict.is_some() {
             return RunState::Finished;
+        }
+        if let Some(beat) = heartbeat {
+            return if (now - beat).whole_seconds() <= HEARTBEAT_STALE_SECS {
+                RunState::Running
+            } else {
+                RunState::Interrupted
+            };
         }
         match OffsetDateTime::parse(&self.started, &Rfc3339) {
             Ok(started) if (now - started).whole_seconds() < LIVE_GRACE_SECS => RunState::Running,
             _ => RunState::Interrupted,
         }
     }
+}
+
+/// The supervising process's side of the heartbeat: beats once on start —
+/// so the file exists before the run's first record does, and "no
+/// heartbeat file" keeps meaning "written before heartbeats existed" — then
+/// every interval on a background thread until dropped. Dropping it (the
+/// verdict is written, or the supervisor unwinds) stops the thread; a
+/// supervisor killed outright simply stops beating, which is the point.
+pub struct Heartbeat {
+    stop: Option<std::sync::mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Heartbeat {
+    pub fn start(run_dir: &Path) -> Heartbeat {
+        Self::start_every(run_dir, HEARTBEAT_INTERVAL)
+    }
+
+    pub fn start_every(run_dir: &Path, interval: std::time::Duration) -> Heartbeat {
+        let path = run_dir.join(HEARTBEAT_FILE);
+        beat(&path);
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            // A stop message or a dropped sender both end the loop.
+            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                stopped.recv_timeout(interval)
+            {
+                beat(&path);
+            }
+        });
+        Heartbeat {
+            stop: Some(stop),
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for Heartbeat {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// One beat: rewriting the file moves its mtime. The content (the beat's
+/// own time) is for a human reading the directory; readers use the mtime.
+/// Best-effort: a beat that cannot be written reads, in time, as a dead
+/// supervisor — the conservative direction.
+fn beat(path: &Path) {
+    let _ = std::fs::write(path, format!("{}\n", now_rfc3339()));
 }
 
 /// The env-override names recorded in `meta.json`, sorted (BTreeMap order).
@@ -251,6 +340,26 @@ impl Store {
     /// the write is best-effort and post-spawn).
     pub fn tool_pid_path(&self, run_id: &str) -> PathBuf {
         self.run_dir(run_id).join(TOOL_PID_FILE)
+    }
+
+    /// The mtime of a run's heartbeat file; `None` when it has none (a
+    /// record from before 0.5) or it cannot be read.
+    pub fn heartbeat(&self, run_id: &str) -> Option<OffsetDateTime> {
+        let modified = self
+            .run_dir(run_id)
+            .join(HEARTBEAT_FILE)
+            .metadata()
+            .ok()?
+            .modified()
+            .ok()?;
+        Some(OffsetDateTime::from(modified))
+    }
+
+    /// [`RunRecord::state`] with this store's heartbeat for the run — the
+    /// one liveness test every reader that did not spawn the run uses,
+    /// pruning included.
+    pub fn run_state(&self, record: &RunRecord, now: OffsetDateTime) -> RunState {
+        record.state(now, self.heartbeat(&record.run_id))
     }
 
     /// Atomically reserve a unique run directory and create its artifacts
@@ -502,8 +611,9 @@ impl Store {
     }
 
     /// Prune to the newest `retention` runs. `protect` (the run being
-    /// started) is never pruned; neither is any unfinished run younger than
-    /// the live-grace window — it may still be running.
+    /// started) is never pruned; neither is any run that still reads live
+    /// ([`Store::run_state`]: a fresh heartbeat, or a young heartbeat-less
+    /// record) — its verdict may yet land.
     pub fn prune(&self, retention: u32, protect: &str) {
         let Ok(ids) = self.list() else { return };
         let roots: Vec<String> = ids
@@ -521,11 +631,17 @@ impl Store {
                 continue;
             }
             let prunable = match self.read_record(id) {
-                Ok(record) => record.state(now) != RunState::Running,
-                // No readable meta: fall back to the directory's mtime for
-                // the grace check, so a mid-write run is still safe.
+                Ok(record) => self.run_state(&record, now) != RunState::Running,
+                // No readable meta: a fresh heartbeat still says live; else
+                // fall back to the directory's mtime for the grace check,
+                // so a mid-write run is still safe.
                 Err(_) => {
-                    dir_age_secs(&self.run_dir(id), now).is_some_and(|age| age >= LIVE_GRACE_SECS)
+                    let beating = self
+                        .heartbeat(id)
+                        .is_some_and(|beat| (now - beat).whole_seconds() <= HEARTBEAT_STALE_SECS);
+                    !beating
+                        && dir_age_secs(&self.run_dir(id), now)
+                            .is_some_and(|age| age >= LIVE_GRACE_SECS)
                 }
             };
             if prunable {
@@ -626,6 +742,7 @@ fn dir_age_secs(dir: &Path, now: OffsetDateTime) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::scratch::Scratch;
     use crate::verdict::{Counts, Evidence, Verdict, VerdictKind};
     use time::Duration;
 
@@ -668,17 +785,42 @@ mod tests {
         assert!(id[..8].chars().all(|c| c.is_ascii_digit()));
     }
 
+    /// A record with no heartbeat file — written before 0.5 — keeps the
+    /// age rule exactly.
     #[test]
-    fn state_classification() {
+    fn a_heartbeatless_record_follows_the_age_rule() {
         let now = OffsetDateTime::now_utc();
-        assert_eq!(record(now, true).state(now), RunState::Finished);
-        assert_eq!(record(now, false).state(now), RunState::Running);
+        assert_eq!(record(now, true).state(now, None), RunState::Finished);
+        assert_eq!(record(now, false).state(now, None), RunState::Running);
         let old = now - Duration::hours(2);
-        assert_eq!(record(old, false).state(now), RunState::Interrupted);
+        assert_eq!(record(old, false).state(now, None), RunState::Interrupted);
         // Unparseable start stamp: never presented as anything but interrupted.
         let mut broken = record(now, false);
         broken.started = "not-a-timestamp".to_string();
-        assert_eq!(broken.state(now), RunState::Interrupted);
+        assert_eq!(broken.state(now, None), RunState::Interrupted);
+    }
+
+    /// The heartbeat decides, whatever the run's age. Discriminates against
+    /// the age rule both ways: a young run whose supervisor died read
+    /// `running` for up to an hour, and a live run past the hour read
+    /// `interrupted`.
+    #[test]
+    fn the_heartbeat_decides_liveness_whatever_the_age() {
+        let now = OffsetDateTime::now_utc();
+        let young = record(now - Duration::minutes(5), false);
+        let stale = now - Duration::seconds(HEARTBEAT_STALE_SECS + 1);
+        assert_eq!(young.state(now, Some(stale)), RunState::Interrupted);
+        let long = record(now - Duration::hours(8), false);
+        let fresh = now - Duration::seconds(10);
+        assert_eq!(long.state(now, Some(fresh)), RunState::Running);
+        // The threshold itself still reads live.
+        let edge = now - Duration::seconds(HEARTBEAT_STALE_SECS);
+        assert_eq!(young.state(now, Some(edge)), RunState::Running);
+        // A finished record is finished, beating or not.
+        assert_eq!(
+            record(now, true).state(now, Some(stale)),
+            RunState::Finished
+        );
     }
 
     #[test]
@@ -743,5 +885,112 @@ mod tests {
         assert_eq!(page.next_offset, Some(7));
         assert!(!page.truncated);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Write a heartbeat file for `run_id` stamped `at`, the way a
+    /// supervisor's last beat would have left it.
+    fn set_heartbeat(store: &Store, run_id: &str, at: OffsetDateTime) {
+        let path = store.run_dir(run_id).join(HEARTBEAT_FILE);
+        std::fs::write(&path, "beat\n").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::from(at))
+            .unwrap();
+    }
+
+    fn seed(store: &Store, run_id: &str, started: OffsetDateTime, finished: bool) {
+        store.create_run_dir(run_id).unwrap();
+        let mut rec = record(started, finished);
+        rec.run_id = run_id.to_string();
+        store.write_record(&rec).unwrap();
+    }
+
+    /// The store reads the heartbeat from the run directory's own file.
+    #[test]
+    fn run_state_reads_the_heartbeat_file() {
+        let scratch = Scratch::outside_repo("store-heartbeat-state");
+        let store = Store::open(scratch.path());
+        let now = OffsetDateTime::now_utc();
+
+        let stopped = "20260101-000000Z-1-000001";
+        seed(&store, stopped, now - Duration::minutes(10), false);
+        set_heartbeat(&store, stopped, now - Duration::minutes(3));
+        let rec = store.read_record(stopped).unwrap();
+        assert_eq!(store.run_state(&rec, now), RunState::Interrupted);
+
+        let long = "20260101-000000Z-1-000002";
+        seed(&store, long, now - Duration::hours(8), false);
+        set_heartbeat(&store, long, now - Duration::seconds(5));
+        let rec = store.read_record(long).unwrap();
+        assert_eq!(store.run_state(&rec, now), RunState::Running);
+
+        let legacy = "20260101-000000Z-1-000003";
+        seed(&store, legacy, now - Duration::minutes(10), false);
+        let rec = store.read_record(legacy).unwrap();
+        assert_eq!(store.heartbeat(legacy), None);
+        assert_eq!(store.run_state(&rec, now), RunState::Running);
+    }
+
+    /// Prune uses the same liveness test: a run past the hour whose
+    /// heartbeat is fresh is still producing evidence and must keep its
+    /// directory. Discriminates against the age rule, which deleted it.
+    /// A stale heartbeat and a heartbeat-less old record stay prunable.
+    #[test]
+    fn prune_never_removes_a_run_whose_heartbeat_is_fresh() {
+        let scratch = Scratch::outside_repo("store-heartbeat-prune");
+        let store = Store::open(scratch.path());
+        let now = OffsetDateTime::now_utc();
+        let beating = "20260101-000000Z-1-000001";
+        let stale = "20260101-000000Z-1-000002";
+        let legacy = "20260101-000000Z-1-000003";
+        let newest = "20260101-000000Z-1-000009";
+        for id in [beating, stale, legacy] {
+            seed(&store, id, now - Duration::hours(8), false);
+        }
+        set_heartbeat(&store, beating, now - Duration::seconds(5));
+        set_heartbeat(&store, stale, now - Duration::minutes(30));
+        seed(&store, newest, now, true);
+
+        store.prune(1, "20260101-000000Z-1-000010");
+        assert!(store.run_dir(beating).is_dir(), "a beating run was pruned");
+        assert!(!store.run_dir(stale).exists());
+        assert!(!store.run_dir(legacy).exists());
+        assert!(store.run_dir(newest).is_dir());
+    }
+
+    /// The supervisor's side: the file exists the moment the guard does,
+    /// keeps moving while it lives, and stops moving once it is dropped.
+    #[test]
+    fn the_heartbeat_beats_until_dropped() {
+        let scratch = Scratch::outside_repo("store-heartbeat-thread");
+        let store = Store::open(scratch.path());
+        let id = "20260101-000000Z-1-000001";
+        let dir = store.create_run_dir(id).unwrap();
+        let long_ago = OffsetDateTime::now_utc() - Duration::hours(1);
+
+        let heartbeat = Heartbeat::start_every(&dir, std::time::Duration::from_millis(10));
+        assert!(
+            store.heartbeat(id).is_some(),
+            "the first beat is synchronous"
+        );
+        set_heartbeat(&store, id, long_ago);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while store.heartbeat(id).unwrap() <= long_ago {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the heartbeat never beat"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        drop(heartbeat);
+        set_heartbeat(&store, id, long_ago);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        // Not equality: some filesystems round mtimes (NTFS to 100 ns).
+        assert!(
+            store.heartbeat(id).unwrap() < long_ago + Duration::seconds(1),
+            "a dropped heartbeat still beat"
+        );
     }
 }
