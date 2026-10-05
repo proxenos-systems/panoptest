@@ -122,7 +122,13 @@ pub fn dir_bytes(dir: &Path) -> u64 {
         .filter_map(Result::ok)
         .map(|entry| match entry.file_type() {
             Ok(kind) if kind.is_dir() => dir_bytes(&entry.path()),
-            Ok(kind) if kind.is_file() => entry.metadata().map_or(0, |meta| meta.len()),
+            // Not `entry.metadata()`: on Windows that is the directory
+            // entry's cached size, which NTFS leaves stale while the tool
+            // still holds the file open for writing, so a growing log would
+            // never count. A path stat opens the file and reads the live size.
+            Ok(kind) if kind.is_file() => {
+                std::fs::metadata(entry.path()).map_or(0, |meta| meta.len())
+            }
             _ => 0,
         })
         .sum()
