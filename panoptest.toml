@@ -26,6 +26,9 @@ params = ["file"]
 parser = "mutants"
 expect = "all-caught"
 timeout = "45m"
+# A mutant that loops in code that prints can fill a disk (one field run
+# left 20 GB in a single run directory); cap what one sweep may write.
+artifact_budget = "10G"
 description = "scoped mutation sweep of panoptest itself (local use)"
 
 [gate.verify]
