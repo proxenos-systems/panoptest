@@ -309,23 +309,32 @@ fn cmd_init(args: InitArgs, selection: RootSelection<'_>) -> Result<(), String> 
         println!("added {GITIGNORE_LINE} to .gitignore");
     }
     if args.mcp {
-        // `create_new` never rewrites a client config someone else owns —
-        // nor follows a dangling symlink in its place.
-        let created = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(cwd.join(".mcp.json"))
-            .and_then(|mut file| file.write_all(MCP_JSON.as_bytes()));
-        match created {
-            Ok(()) => println!("created .mcp.json"),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => println!(
+        if write_mcp_json(&cwd.join(".mcp.json"))? {
+            println!("created .mcp.json");
+        } else {
+            println!(
                 ".mcp.json already exists; left unchanged. Add this under \"mcpServers\":\n  \
                  \"panoptest\": {{ \"command\": \"panoptest\", \"args\": [\"mcp\"] }}"
-            ),
-            Err(e) => return Err(format!("cannot write .mcp.json: {e}")),
+            );
         }
     }
     Ok(())
+}
+
+/// Write the MCP registration unless the file exists. Returns whether it
+/// was created. `create_new` never rewrites a client config someone else
+/// owns — nor follows a dangling symlink in its place.
+fn write_mcp_json(path: &Path) -> Result<bool, String> {
+    let created = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(MCP_JSON.as_bytes()));
+    match created {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(format!("cannot write .mcp.json: {e}")),
+    }
 }
 
 /// Append the run-store ignore line unless it is already present. Returns
@@ -832,4 +841,54 @@ fn cmd_list(selection: RootSelection<'_>) -> Result<(), String> {
         println!("{line}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::scratch::Scratch;
+
+    /// The run-store line is appended once, on its own line, and a file
+    /// that is not UTF-8 is refused and left byte-for-byte alone.
+    #[test]
+    fn gitignore_line_is_appended_exactly_once() {
+        let scratch = Scratch::outside_repo("cli-gitignore");
+        let path = scratch.path().join(".gitignore");
+        let run = |initial: Option<&[u8]>| {
+            let _ = std::fs::remove_file(&path);
+            if let Some(bytes) = initial {
+                std::fs::write(&path, bytes).unwrap();
+            }
+            let result = append_gitignore_line(&path);
+            (result, std::fs::read(&path).unwrap_or_default())
+        };
+        let (result, bytes) = run(None);
+        assert!(result.unwrap());
+        assert_eq!(bytes, b"/.panoptest/\n");
+        let (result, bytes) = run(Some(b"target/"));
+        assert!(result.unwrap());
+        assert_eq!(bytes, b"target/\n/.panoptest/\n");
+        let (result, bytes) = run(Some(b"target/\n"));
+        assert!(result.unwrap());
+        assert_eq!(bytes, b"target/\n/.panoptest/\n");
+        let (result, bytes) = run(Some(b"/.panoptest/\n"));
+        assert!(!result.unwrap());
+        assert_eq!(bytes, b"/.panoptest/\n");
+        let (result, bytes) = run(Some(b"target/\n\xff\n"));
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(bytes, b"target/\n\xff\n");
+    }
+
+    /// Created once, then left alone; any other failure is an error, never
+    /// reported as "left unchanged".
+    #[test]
+    fn mcp_json_is_created_once_and_failures_are_errors() {
+        let scratch = Scratch::outside_repo("cli-mcp-json");
+        let path = scratch.path().join(".mcp.json");
+        assert_eq!(write_mcp_json(&path), Ok(true));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), MCP_JSON);
+        assert_eq!(write_mcp_json(&path), Ok(false));
+        let err = write_mcp_json(&scratch.path().join("missing/.mcp.json")).unwrap_err();
+        assert!(err.contains("cannot write .mcp.json"), "{err}");
+    }
 }

@@ -80,7 +80,14 @@ fn init_scaffolds_then_refuses_overwrite() {
         .output()
         .unwrap();
     assert_eq!(again.status.code(), Some(1));
-    // The gitignore line is appended at most once.
+    // The gitignore line is appended at most once. Plain `init` refused
+    // above before touching .gitignore; `init --mcp` does reach it.
+    let again = bin()
+        .args(["init", "--mcp"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(again.status.code(), Some(0));
     let gitignore = std::fs::read_to_string(scratch.path().join(".gitignore")).unwrap();
     assert_eq!(
         gitignore.lines().filter(|l| *l == "/.panoptest/").count(),
@@ -144,7 +151,9 @@ fn list_prints_registered_suites() {
     let scratch = Scratch::new("list-suites");
     std::fs::write(
         scratch.path().join("panoptest.toml"),
-        "schema = 1\n\n[suite.demo]\ncmd = [\"cargo\", \"--version\"]\nparser = \"generic\"\ndescription = \"a demo suite\"\n",
+        "schema = 1\n\n[suite.demo]\ncmd = [\"cargo\", \"--version\"]\nparser = \"generic\"\ndescription = \"a demo suite\"\n\n\
+         [suite.per_file]\ncmd = [\"echo\", \"{file}\"]\nparams = [\"file\"]\nparser = \"generic\"\n\n\
+         [gate.verify]\nsuites = [\"demo\", \"per_file\"]\n",
     )
     .unwrap();
     let out = bin()
@@ -154,9 +163,42 @@ fn list_prints_registered_suites() {
         .unwrap();
     assert_eq!(out.status.code(), Some(0));
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("demo"), "{text}");
-    assert!(text.contains("generic/pass"), "{text}");
-    assert!(text.contains("a demo suite"), "{text}");
+    // Params are shown exactly where declared; a gate's are its members'.
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "demo      generic/pass  \u{2014} a demo suite",
+            "per_file  generic/pass  params: file",
+            "verify  gate  suites: demo, per_file  params: file",
+        ],
+        "{text}"
+    );
+}
+
+/// A registry with suites but no gates lists its suites, and only an
+/// empty one says nothing is registered.
+#[test]
+fn list_without_gates_still_lists_suites() {
+    let scratch = Scratch::new("list-no-gates");
+    let manifest = scratch.path().join("panoptest.toml");
+    std::fs::write(
+        &manifest,
+        "schema = 1\n\n[suite.demo]\ncmd = [\"true\"]\nparser = \"generic\"\n",
+    )
+    .unwrap();
+    let list = || {
+        bin()
+            .arg("list")
+            .current_dir(scratch.path())
+            .output()
+            .unwrap()
+    };
+    let text = String::from_utf8(list().stdout).unwrap();
+    assert_eq!(text, "demo  generic/pass\n");
+    std::fs::write(&manifest, "schema = 1\n").unwrap();
+    let text = String::from_utf8(list().stdout).unwrap();
+    assert!(text.starts_with("no suites registered in "), "{text}");
 }
 
 fn seed_run(store: &Store, id: &str, finished: bool, started: OffsetDateTime) {
@@ -397,6 +439,8 @@ suites = ["first", "stop", "never"]
     assert_eq!(json["state"], "finished");
     assert_eq!(json["target"]["kind"], "gate");
     assert_eq!(json["verdict"]["kind"], "violated");
+    // All members are generic, so the gate's evidence is weak too.
+    assert_eq!(json["verdict"]["evidence"], "weak");
     let members = json["target"]["members"].as_array().unwrap();
     assert_eq!(members[0]["state"], "finished");
     assert_eq!(members[0]["verdict"]["kind"], "met");
@@ -447,6 +491,9 @@ fn run_timeout_is_instrument_error() {
     assert_eq!(out.status.code(), Some(4));
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(json["verdict"]["reason"], "timeout");
+    // A killed run is never parsed: its evidence is the kill, not the
+    // generic parser's weak exit-code reading.
+    assert_eq!(json["verdict"]["evidence"], "strong");
 }
 
 /// `run --json` and a later `show --json` emit the same canonical
@@ -915,6 +962,7 @@ fn an_artifact_budget_ends_a_runaway_run() {
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(json["verdict"]["kind"], "instrument_error");
     assert_eq!(json["verdict"]["reason"], "artifact_budget_exceeded");
+    assert_eq!(json["verdict"]["evidence"], "strong");
     assert!(
         json["duration_secs"].as_f64().unwrap() < 30.0,
         "the budget, not the cap, must end it"
