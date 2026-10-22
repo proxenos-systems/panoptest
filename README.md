@@ -6,8 +6,9 @@
 > *Quis custodiet ipsos custodes?* Your tests watch your code; panoptest
 > watches the tests.
 
-**Status: v0.5.0, pre-alpha.** The core engine and MCP facade are
-self-hosting. Named gates make mutation testing part of the same required
+**Status: v0.5.0, early.** The core engine and MCP facade are
+self-hosting; the contract surfaces are frozen (see
+[Stability](#stability)), the rest may still move. Named gates make mutation testing part of the same required
 verification contract as ordinary tests. The original design record lives
 in [docs/kickoff-v0.md](docs/kickoff-v0.md); its dated amendment sections
 (v0.2 through v0.5) supersede the early frozen sketches.
@@ -57,13 +58,41 @@ panoptest treats a test run as an **instrument reading**, not a text stream.
   cannot consume each other's reports. A suite that does not build, or whose
   test binaries cannot be listed, reads `build_failed` or `list_failed`
   (nextest exit 101 / 104), not `unparseable_output`, which is kept for output
-  panoptest genuinely could not read. Cargo-mutants exit 3 is an instrument
+  panoptest genuinely could not read, and one whose cargo subcommand
+  (cargo-nextest, cargo-mutants) is not installed reads `tool_missing` —
+  cargo exits 101 for that too. Cargo-mutants exit 3 is an instrument
   error (`mutant_timeout`), never an all-caught success; its record still
   lists the missed mutants and, marked `timeout: `, the timed-out ones, for
   `get_violations` to page. Under nextest's default fail-fast profile the
   counts cover only the tests that ran; the record then carries `not_run`, the
   selected tests nextest cancelled. Pass `--no-fail-fast` (or configure the
   profile) when you want a census of the suite.
+
+## Quickstart
+
+**Prerequisites:** Rust 1.88 or newer, git, and the tools your suites
+run. The parsers are tested against **cargo-nextest 0.9.137** and
+**cargo-mutants 27.1.0** (`cargo install --locked cargo-nextest
+cargo-mutants`). A suite whose cargo subcommand is not installed reads
+`instrument_error` with reason `tool_missing`, not a failed build.
+
+```console
+cargo install --locked --git https://github.com/proxenos-systems/panoptest
+cd your-rust-repo
+panoptest init --mcp      # panoptest.toml, the .gitignore entry, and .mcp.json
+```
+
+Uncomment the example suites in `panoptest.toml`, then:
+
+```console
+panoptest list                                   # what is registered
+panoptest run tests                              # one suite, a compact verdict
+panoptest check verify --param file=src/lib.rs   # a gate: tests, then mutants
+panoptest output <run-id> --stream stderr --tail 40
+```
+
+The exit code is the verdict ([Exit codes](#exit-codes-frozen)); `--json`
+prints the whole record.
 
 ## Registry and gates
 
@@ -127,16 +156,34 @@ counted), and retention still counts runs, not bytes.
 | 2 | expectation violated |
 | 4 | instrument error — no trustworthy verdict was produced |
 
+## CLI
+
+| Command | What |
+|---|---|
+| `panoptest init [--mcp]` | write `panoptest.toml` (refuses to overwrite), add `/.panoptest/` to `.gitignore`; `--mcp` also writes `.mcp.json` unless one exists |
+| `panoptest list` | the registered suites and gates |
+| `panoptest run <suite> [--param K=V]… [--json]` | run one suite and print its verdict |
+| `panoptest check <gate> [--param K=V]… [--json]` | run a gate's suites in order, stopping at the first violation or instrument error |
+| `panoptest runs` | recent runs, newest first |
+| `panoptest show <run-id> [--json]` | a stored run's verdict |
+| `panoptest output <run-id> [--stream stdout\|stderr\|artifact] [--path REL] [--grep RE] [--head N\|--tail N] [--max-bytes B]` | a bounded excerpt of what a run stored |
+| `panoptest mcp` | serve the same core over MCP on stdio |
+
+Every command takes `--root DIR` to name the directory holding
+`panoptest.toml` instead of searching upward from the working directory.
+Old runs are pruned automatically when a new one starts.
+
+**Platforms.** Linux and macOS are fully supported. Windows runs the same
+suites (CI covers all three), but cancelling a run there is a best-effort
+`taskkill /T /F` of the process tree, and Ctrl-C is not forwarded to the
+tool.
+
 ## MCP setup (Claude Code)
 
-Install the binary somewhere on `PATH` (until a packaged release exists):
-
-```
-cargo install --path .
-```
-
-Then drop a `.mcp.json` at the consuming repo's root (beside its
-`panoptest.toml`):
+Install the binary somewhere on `PATH` (see [Quickstart](#quickstart);
+from a clone, `cargo install --locked --path .`). Then register it in a
+`.mcp.json` at the consuming repo's root, beside its `panoptest.toml` —
+`panoptest init --mcp` writes exactly this:
 
 ```json
 {
@@ -185,7 +232,7 @@ and a `path` relative to `artifacts/`:
 | `violations.jsonl` | the full violation list `get_violations` pages |
 | `stdout.log`, `stderr.log` | the tool's output, verbatim |
 | `heartbeat` | refreshed every 30 s while the run's supervisor lives; an unfinished run whose heartbeat is over two minutes old, by the store filesystem's clock, reads `interrupted` |
-| `prune-candidate` | left by `prune` on first finding a heartbeat stale; the run is deleted only if a later prune finds the heartbeat unchanged |
+| `prune-candidate` | left by the automatic prune (at each run start) on first finding a heartbeat stale; the run is deleted only if a later prune finds the heartbeat unchanged |
 | `artifacts/nextest/panoptest_isolated/junit.xml` | the JUnit report of a recognized `cargo nextest run`, failure messages included |
 | `artifacts/mutants.out/` | cargo-mutants' own output: `missed.txt`, `caught.txt`, `timeout.txt`, `unviable.txt`, `outcomes.json`, per-mutant `log/` |
 
@@ -227,6 +274,26 @@ carries no error. Registry discovery also refuses to
 climb out of the git worktree it starts in, so a worktree without its own
 `panoptest.toml` is an error naming `panoptest init` rather than a silent
 bind to the parent checkout.
+
+## Stability
+
+Until 1.0, these surfaces are frozen — they change only additively, and
+every addition is named in the [changelog](CHANGELOG.md):
+
+- the exit codes above;
+- the registry format, `schema = 1`;
+- the verdict vocabulary: `met` / `violated` / `instrument_error`, and the
+  `reason` strings (new reasons may be added);
+- the MCP tool names, their parameters and their response shapes, and the
+  8192-byte caps.
+
+Everything else — the compact text output, the run-store layout beyond
+the files listed above, the Rust library API (internal; the crate is
+published for its binary) — may change in any 0.x release.
+
+Registry tables refuse unknown keys, so a `panoptest.toml` that uses a key
+added in a later release is rejected by an older binary with an error
+naming the key. The changelog says which release added each key.
 
 ## Non-goals (v0)
 
