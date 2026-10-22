@@ -52,7 +52,7 @@
 //! error: the spec reserves protocol errors for malformed requests, and
 //! clients treat them as a broken server (some circuit-break the tools
 //! after a few, locking them away precisely when the agent most needs to
-//! read the error). See [`ResolutionError`].
+//! read the error). See `ResolutionError`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};

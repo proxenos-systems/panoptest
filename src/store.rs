@@ -714,7 +714,7 @@ impl Store {
     /// [`Store::prune`] at a given clock (tests inject skew here).
     ///
     /// A run whose liveness rests on its heartbeat is deleted only on a
-    /// second observation ([`Store::heartbeat_death_confirmed`]): one
+    /// second observation (`Store::heartbeat_death_confirmed`): one
     /// stale-looking reading may be a clock that is wrong, and deleting a
     /// live run's directory cannot be undone. Without a filesystem reading
     /// such a run is never deleted at all. Finished runs, and heartbeat-less

@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
 
+# Set here, not left to the toolchain action: tests that read tool output
+# must see cargo's coloured errors (AGENTS.md).
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
   test:
     strategy:
@@ -32,6 +37,9 @@ jobs:
       - run: cargo nextest run --locked
       # nextest does not run doctests.
       - run: cargo test --doc --locked
+      - run: cargo doc --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
       # Self-hosting: the built panoptest orchestrates its own suite and
       # round-trips the run store. `cargo run --` sidesteps .exe pathing
       # and pwsh-vs-bash differences.
