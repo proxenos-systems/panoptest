@@ -596,6 +596,28 @@ fn print_run_id_never_released_on_usage_error() {
     );
 }
 
+/// `Selection.offset` is for forward reads; a tail read ignores it (the
+/// library contract — the CLI never sends one and MCP refuses the pair).
+#[test]
+fn read_excerpt_tail_ignores_offset() {
+    use panoptest::output::{Selection, StreamKind, read_excerpt};
+
+    let scratch = Scratch::new("output-tail-offset");
+    let store = Store::open(scratch.path());
+    let id = "20260101-000000Z-7-000001";
+    seed_run(&store, id, true, OffsetDateTime::now_utc());
+    std::fs::write(store.run_dir(id).join("stdout.log"), "a\nb\nc\n").unwrap();
+    let selection = Selection {
+        grep: None,
+        head: None,
+        tail: Some(3),
+        max_bytes: None,
+        offset: 2,
+    };
+    let excerpt = read_excerpt(&store, id, StreamKind::Stdout, None, &selection).unwrap();
+    assert_eq!(excerpt.text, "a\nb\nc\n");
+}
+
 #[test]
 fn output_bounded_retrieval_and_traversal_guard() {
     let scratch = Scratch::new("output-retrieval");

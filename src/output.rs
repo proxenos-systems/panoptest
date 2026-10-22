@@ -56,17 +56,16 @@ pub struct Excerpt {
 }
 
 /// Largest index `<= index` that lands on a char boundary of `s`.
-/// (`str::floor_char_boundary` is still unstable; a char is at most 4 bytes,
-/// so this loop takes at most 3 steps.)
+/// (`str::floor_char_boundary` is not stable at the 1.88 MSRV. A search,
+/// not a decrementing loop: nothing here can spin.)
 fn floor_char_boundary(s: &str, index: usize) -> usize {
     if index >= s.len() {
         return s.len();
     }
-    let mut i = index;
-    while !s.is_char_boundary(i) {
-        i -= 1;
-    }
-    i
+    (0..=index)
+        .rev()
+        .find(|&i| s.is_char_boundary(i))
+        .unwrap_or(0)
 }
 
 /// Reject absolute paths and any non-plain component (`..`, prefixes):
@@ -221,16 +220,14 @@ fn stream_excerpt(
                 continue;
             }
             let original_len = line.len();
-            if let Some(cap) = selection.max_bytes
-                && line.len() > cap
-            {
+            // Bounds memory: `tail N` never holds N long lines whole. A
+            // line that already fits is left as it is.
+            if let Some(cap) = selection.max_bytes {
                 line.truncate(floor_char_boundary(&line, cap));
             }
-            if tail > 0 {
-                lines.push_back((line, original_len));
-                if lines.len() > tail {
-                    lines.pop_front();
-                }
+            lines.push_back((line, original_len));
+            if lines.len() > tail {
+                lines.pop_front();
             }
         }
         let selected_bytes = lines
@@ -392,6 +389,17 @@ mod tests {
         assert_eq!(ex.text, "keep 2\nkeep 3\n");
         assert!(!ex.truncated);
         assert_eq!(ex.total_bytes, source.len());
+        let one = excerpt(
+            source,
+            &Selection {
+                grep: Some(Regex::new("^keep").unwrap()),
+                head: None,
+                tail: Some(1),
+                max_bytes: None,
+                offset: 0,
+            },
+        );
+        assert_eq!(one.text, "keep 3\n");
     }
 
     #[test]
@@ -556,5 +564,47 @@ mod tests {
             "",
             "past the end is empty"
         );
+    }
+
+    fn tail_read(source: &[u8], grep: Option<&str>, tail: usize, cap: usize) -> Excerpt {
+        let selection = Selection {
+            grep: grep.map(|re| Regex::new(re).unwrap()),
+            head: None,
+            tail: Some(tail),
+            max_bytes: Some(cap),
+            offset: 0,
+        };
+        stream_excerpt(std::io::Cursor::new(source), source.len(), &selection).unwrap()
+    }
+
+    /// The shipped tail path: the last matching lines, within the cap,
+    /// and `truncated` exactly when the selection did not fit.
+    #[test]
+    fn tail_keeps_the_last_matching_lines_within_the_cap() {
+        let source = b"keep 1\ndrop\nkeep 2\nkeep 3\n";
+        let fits = tail_read(source, Some("^keep"), 2, 14);
+        assert_eq!(fits.text, "keep 2\nkeep 3\n");
+        assert!(!fits.truncated);
+        assert_eq!(fits.next_offset, None);
+        assert_eq!(fits.total_bytes, source.len());
+        let over = tail_read(source, Some("^keep"), 2, 13);
+        assert_eq!(over.text, "keep 2\nkeep 3");
+        assert!(over.truncated);
+        assert_eq!(tail_read(source, None, 0, 64).text, "");
+    }
+
+    /// A grep page stops exactly at the cap: a selection that fits to the
+    /// byte is one page; one byte less stops before the line that spills.
+    #[test]
+    fn grep_page_stops_exactly_at_the_cap() {
+        let source = b"m1\nm2\n";
+        let fits = page(source, Some("^m"), 6, 0);
+        assert_eq!(fits.text, "m1\nm2\n");
+        assert!(!fits.truncated);
+        assert_eq!(fits.next_offset, None);
+        let over = page(source, Some("^m"), 5, 0);
+        assert_eq!(over.text, "m1\n");
+        assert!(over.truncated);
+        assert_eq!(over.next_offset, Some(3));
     }
 }
