@@ -66,7 +66,7 @@ impl From<RootSourceArg> for RootSource {
 #[derive(Subcommand)]
 pub enum Cmd {
     /// Scaffold panoptest.toml and the run-store gitignore entry
-    Init,
+    Init(InitArgs),
     /// List registered suites
     List,
     /// Run a suite and print a compact verdict
@@ -81,6 +81,14 @@ pub enum Cmd {
     Output(OutputArgs),
     /// Serve the MCP stdio facade
     Mcp,
+}
+
+#[derive(Args)]
+pub struct InitArgs {
+    /// Also write a .mcp.json registering `panoptest mcp` (left alone if
+    /// one exists)
+    #[arg(long)]
+    pub mcp: bool,
 }
 
 #[derive(Args)]
@@ -171,7 +179,7 @@ pub fn dispatch(cli: Cli) -> u8 {
         source: cli.root_source.map(RootSource::from),
     };
     let outcome = match cli.cmd {
-        Cmd::Init => cmd_init(selection).map(|()| exit::EXPECTATION_MET),
+        Cmd::Init(args) => cmd_init(args, selection).map(|()| exit::EXPECTATION_MET),
         Cmd::List => cmd_list(selection).map(|()| exit::EXPECTATION_MET),
         Cmd::Run(args) => cmd_run(args, selection),
         Cmd::Check(args) => cmd_check(args, selection),
@@ -245,15 +253,22 @@ pub struct RootSelection<'a> {
 const INIT_TEMPLATE: &str = "\
 schema = 1
 
-# Register suites here. Example:
+# Register suites here, then compose them into gates. Uncomment to start:
 #
 # [suite.tests]
 # cmd = [\"cargo\", \"nextest\", \"run\"]
 # parser = \"nextest\"        # mutants | nextest | generic  (required)
 # expect = \"pass\"           # pass | fail | all-caught     (default: pass)
 # timeout = \"15m\"           # optional wall-clock cap
-# artifact_budget = \"20G\"   # optional cap on what one run may write (off by default)
 # description = \"the full test suite\"
+#
+# [suite.mutants]
+# cmd = [\"cargo\", \"mutants\", \"--file\", \"{file}\", \"--test-tool=nextest\"]
+# params = [\"file\"]         # supplied per run: --param file=src/lib.rs
+# parser = \"mutants\"
+# expect = \"all-caught\"
+# timeout = \"45m\"
+# artifact_budget = \"20G\"   # optional cap on what one run may write (off by default)
 #
 # [gate.verify]
 # suites = [\"tests\", \"mutants\"]
@@ -261,7 +276,17 @@ schema = 1
 
 const GITIGNORE_LINE: &str = "/.panoptest/";
 
-fn cmd_init(selection: RootSelection<'_>) -> Result<(), String> {
+/// The project-scoped MCP registration Claude Code reads (README, "MCP
+/// setup").
+const MCP_JSON: &str = "\
+{
+  \"mcpServers\": {
+    \"panoptest\": { \"command\": \"panoptest\", \"args\": [\"mcp\"] }
+  }
+}
+";
+
+fn cmd_init(args: InitArgs, selection: RootSelection<'_>) -> Result<(), String> {
     let cwd = match selection.root {
         Some(dir) => dir.to_path_buf(),
         None => current_dir()?,
@@ -277,6 +302,21 @@ fn cmd_init(selection: RootSelection<'_>) -> Result<(), String> {
         .map_err(|e| format!("cannot update .gitignore: {e}"))?
     {
         println!("added {GITIGNORE_LINE} to .gitignore");
+    }
+    if args.mcp {
+        let mcp_json = cwd.join(".mcp.json");
+        if mcp_json.exists() {
+            // Never rewrite a client config someone else owns; say what to
+            // add instead.
+            println!(
+                ".mcp.json already exists; left unchanged. Add this under \"mcpServers\":\n  \
+                 \"panoptest\": {{ \"command\": \"panoptest\", \"args\": [\"mcp\"] }}"
+            );
+        } else {
+            std::fs::write(&mcp_json, MCP_JSON)
+                .map_err(|e| format!("cannot write .mcp.json: {e}"))?;
+            println!("created .mcp.json");
+        }
     }
     Ok(())
 }
