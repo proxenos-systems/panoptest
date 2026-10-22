@@ -193,7 +193,11 @@ pub fn parse(prep: &Prep, run_dir: &Path, tool_exit: Option<i32>) -> ParseOutcom
     // mutants parser does for a red baseline: nextest has already said
     // what happened, and neither case leaves a report or a Summary line to
     // parse — falling through would blame panoptest's parser for a broken
-    // build.
+    // build. cargo exits 101 too when cargo-nextest is not installed at
+    // all, so that case is told apart first, by cargo's own error line.
+    if super::cargo_subcommand_missing(run_dir, tool_exit, "nextest") {
+        return ParseOutcome::Broken(Reason::ToolMissing);
+    }
     match tool_exit {
         Some(BUILD_FAILED_EXIT) => return ParseOutcome::Broken(Reason::BuildFailed),
         Some(TEST_LIST_FAILED_EXIT) => return ParseOutcome::Broken(Reason::ListFailed),
@@ -804,6 +808,49 @@ mod tests {
         assert!(matches!(
             parse(&prep, dir, Some(100)),
             ParseOutcome::Broken(Reason::UnparseableOutput)
+        ));
+    }
+
+    /// A missing cargo-nextest exits 101 like a failed build. cargo's own
+    /// error line (real capture) tells the two apart, and only at 101.
+    #[test]
+    fn missing_cargo_nextest_reads_tool_missing_not_build_failed() {
+        use crate::test_support::scratch::Scratch;
+
+        let scratch = Scratch::outside_repo("nextest-tool-missing");
+        let dir = scratch.path();
+        let captured = std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/cargo/no-such-command-nextest.txt"),
+        )
+        .unwrap();
+        std::fs::write(dir.join("stderr.log"), &captured).unwrap();
+        let prep = Prep {
+            junit_path: None,
+            snapshot: None,
+        };
+        assert!(matches!(
+            parse(&prep, dir, Some(101)),
+            ParseOutcome::Broken(Reason::ToolMissing)
+        ));
+        // The same text under another exit is not cargo's refusal.
+        assert!(!matches!(
+            parse(&prep, dir, Some(100)),
+            ParseOutcome::Broken(Reason::ToolMissing)
+        ));
+        // Another subcommand's refusal is not this tool's.
+        std::fs::write(
+            dir.join("stderr.log"),
+            std::fs::read(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/fixtures/cargo/no-such-command-mutants.txt"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(matches!(
+            parse(&prep, dir, Some(101)),
+            ParseOutcome::Broken(Reason::BuildFailed)
         ));
     }
 }

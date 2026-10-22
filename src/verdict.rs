@@ -57,6 +57,10 @@ pub enum Reason {
     /// `artifact_budget` allows, and was killed. Like a timeout, a killed
     /// run's artifacts may be half-written: nothing is parsed.
     ArtifactBudgetExceeded,
+    /// cargo has no such subcommand (`error: no such command`, exit 101):
+    /// the suite's tool — cargo-nextest or cargo-mutants — is not
+    /// installed where the run looked, so nothing was built or tested.
+    ToolMissing,
 }
 
 impl Reason {
@@ -76,6 +80,7 @@ impl Reason {
             Reason::BuildFailed => "build_failed",
             Reason::ListFailed => "list_failed",
             Reason::ArtifactBudgetExceeded => "artifact_budget_exceeded",
+            Reason::ToolMissing => "tool_missing",
         }
     }
 }
@@ -362,6 +367,7 @@ mod tests {
             Reason::BuildFailed,
             Reason::ListFailed,
             Reason::ArtifactBudgetExceeded,
+            Reason::ToolMissing,
         ] {
             assert_eq!(
                 serde_json::to_string(&reason).unwrap(),
@@ -374,6 +380,7 @@ mod tests {
             Reason::ArtifactBudgetExceeded.as_str(),
             "artifact_budget_exceeded"
         );
+        assert_eq!(Reason::ToolMissing.as_str(), "tool_missing");
     }
 
     #[test]

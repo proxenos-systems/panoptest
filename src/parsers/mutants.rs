@@ -34,7 +34,12 @@ pub fn prepare(run_dir: &Path, env: &mut BTreeMap<String, String>) -> Prep {
     Prep { artifacts }
 }
 
-pub fn parse(prep: &Prep, tool_exit: Option<i32>) -> ParseOutcome {
+pub fn parse(prep: &Prep, run_dir: &Path, tool_exit: Option<i32>) -> ParseOutcome {
+    // cargo itself exits 101 when cargo-mutants is not installed; without
+    // this the absent `mutants.out/` would read as `unparseable_output`.
+    if super::cargo_subcommand_missing(run_dir, tool_exit, "mutants") {
+        return ParseOutcome::Broken(Reason::ToolMissing);
+    }
     match tool_exit {
         Some(4) => return ParseOutcome::Broken(Reason::BaselineFailed),
         Some(5) | Some(6) => return ParseOutcome::Broken(Reason::BadDiff),
@@ -88,6 +93,11 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/mutants")
             .join(name)
+    }
+
+    /// A run dir with no stored streams: nothing for the cargo check to read.
+    fn no_streams() -> PathBuf {
+        fixture_dir("all-caught")
     }
 
     fn raw(tool_exit: Option<i32>) -> RawResult {
@@ -193,7 +203,7 @@ mod tests {
             artifacts: fixture_dir("all-caught"),
         };
         assert!(matches!(
-            parse(&prep, Some(4)),
+            parse(&prep, &no_streams(), Some(4)),
             ParseOutcome::Broken(Reason::BaselineFailed)
         ));
     }
@@ -205,13 +215,13 @@ mod tests {
         };
         for exit in [5, 6] {
             assert!(matches!(
-                parse(&prep, Some(exit)),
+                parse(&prep, &no_streams(), Some(exit)),
                 ParseOutcome::Broken(Reason::BadDiff)
             ));
         }
         for exit in [1, 70] {
             assert!(matches!(
-                parse(&prep, Some(exit)),
+                parse(&prep, &no_streams(), Some(exit)),
                 ParseOutcome::Broken(Reason::ToolError)
             ));
         }
@@ -232,5 +242,36 @@ mod tests {
         let _prep = prepare(run_dir, &mut env);
         let value = env.get("CARGO_MUTANTS_OUTPUT").unwrap();
         assert!(value.ends_with("artifacts"), "{value}");
+    }
+
+    /// cargo exits 101 when cargo-mutants is not installed and writes no
+    /// `mutants.out/`: that reads `tool_missing`, not `unparseable_output`.
+    #[test]
+    fn missing_cargo_mutants_reads_tool_missing() {
+        use crate::test_support::scratch::Scratch;
+
+        let scratch = Scratch::outside_repo("mutants-tool-missing");
+        let dir = scratch.path();
+        std::fs::write(
+            dir.join("stderr.log"),
+            std::fs::read(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/fixtures/cargo/no-such-command-mutants.txt"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let prep = Prep {
+            artifacts: dir.join("artifacts"),
+        };
+        assert!(matches!(
+            parse(&prep, dir, Some(101)),
+            ParseOutcome::Broken(Reason::ToolMissing)
+        ));
+        std::fs::write(dir.join("stderr.log"), "error: could not compile\n").unwrap();
+        assert!(matches!(
+            parse(&prep, dir, Some(101)),
+            ParseOutcome::Broken(Reason::UnparseableOutput)
+        ));
     }
 }

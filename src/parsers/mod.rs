@@ -8,6 +8,7 @@ pub mod mutants;
 pub mod nextest;
 
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::Path;
 
 use crate::config::ParserKind;
@@ -77,6 +78,34 @@ pub fn parse(prepared: &Prepared, run_dir: &Path, tool_exit: Option<i32>) -> Par
     match prepared {
         Prepared::Generic => ParseOutcome::Weak,
         Prepared::Nextest(prep) => nextest::parse(prep, run_dir, tool_exit),
-        Prepared::Mutants(prep) => mutants::parse(prep, tool_exit),
+        Prepared::Mutants(prep) => mutants::parse(prep, run_dir, tool_exit),
     }
+}
+
+/// cargo's exit for a subcommand it cannot find — the same code nextest
+/// uses for a failed build (capture-pinned, `tests/fixtures/cargo/`).
+const CARGO_NO_SUCH_COMMAND_EXIT: i32 = 101;
+
+/// Whether cargo refused the run because `cargo-<subcommand>` is not
+/// installed: exit 101 with ``error: no such command: `<subcommand>` ``
+/// on stderr. cargo prints it first, so only the head of the log is read.
+pub(crate) fn cargo_subcommand_missing(
+    run_dir: &Path,
+    tool_exit: Option<i32>,
+    subcommand: &str,
+) -> bool {
+    if tool_exit != Some(CARGO_NO_SUCH_COMMAND_EXIT) {
+        return false;
+    }
+    let Ok(file) = std::fs::File::open(run_dir.join("stderr.log")) else {
+        return false;
+    };
+    let mut head = Vec::new();
+    if file.take(4096).read_to_end(&mut head).is_err() {
+        return false;
+    }
+    let wanted = format!("error: no such command: `{subcommand}`");
+    String::from_utf8_lossy(&head)
+        .lines()
+        .any(|line| line.trim_end() == wanted)
 }

@@ -348,3 +348,62 @@ env = { PANOPTEST_FIXTURE_WEAKEN = "1" }
         .join("artifacts/mutants.out/missed.txt");
     assert!(missed_txt.is_file(), "{}", missed_txt.display());
 }
+
+/// A stranger's first run: cargo-nextest / cargo-mutants not installed.
+/// cargo itself starts, finds no such subcommand and exits 101 — nextest's
+/// own build-failed code — so the reading must be `tool_missing`, never
+/// `build_failed` or `unparseable_output`. Runs with no tool requirement:
+/// the toolchain's own `bin/` is put first on `PATH`, every `PATH` entry
+/// holding a cargo subcommand is dropped, and `CARGO_HOME` (which cargo
+/// also searches) points at an empty directory.
+#[test]
+fn e2e_missing_cargo_subcommand_reads_tool_missing() {
+    let sysroot = Command::new("rustc")
+        .args(["--print", "sysroot"])
+        .output()
+        .unwrap();
+    assert!(sysroot.status.success(), "rustc --print sysroot");
+    let toolchain_bin = Path::new(String::from_utf8(sysroot.stdout).unwrap().trim()).join("bin");
+    let exe = std::env::consts::EXE_SUFFIX;
+    let mut path = vec![toolchain_bin];
+    path.extend(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).filter(|dir| {
+            !dir.join(format!("cargo-nextest{exe}")).exists()
+                && !dir.join(format!("cargo-mutants{exe}")).exists()
+        }),
+    );
+    let scratch = consumer_repo(
+        "e2e-tool-missing",
+        r#"[suite.tests]
+cmd = ["cargo", "nextest", "run"]
+parser = "nextest"
+cwd = "crate"
+
+[suite.mutants]
+cmd = ["cargo", "mutants"]
+parser = "mutants"
+expect = "all-caught"
+cwd = "crate"
+"#,
+    );
+    let empty_cargo_home = scratch.path().join("empty-cargo-home");
+    std::fs::create_dir_all(&empty_cargo_home).unwrap();
+    for suite in ["tests", "mutants"] {
+        let out = bin()
+            .args(["run", suite, "--json"])
+            .current_dir(scratch.path())
+            .env("PATH", std::env::join_paths(&path).unwrap())
+            .env("CARGO_HOME", &empty_cargo_home)
+            .output()
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+            panic!(
+                "{suite}: bad json ({e}); stderr: {}",
+                String::from_utf8_lossy(&out.stderr)
+            )
+        });
+        assert_eq!(out.status.code(), Some(4), "{suite}: {json}");
+        assert_eq!(json["verdict"]["reason"], "tool_missing", "{suite}: {json}");
+        assert_eq!(json["tool_exit"], 101, "{suite}: {json}");
+    }
+}
