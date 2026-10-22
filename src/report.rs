@@ -284,6 +284,65 @@ mod tests {
             text.contains("+5 more: panoptest show 20260816-120000Z-1-000001 --json"),
             "{text}"
         );
+
+        // Exactly at the bound every violation is shown: no pointer line.
+        let exact: Vec<String> = (0..MAX_VIOLATION_LINES)
+            .map(|i| format!("src/lib.rs:{i}: m"))
+            .collect();
+        let mut v = verdict(VerdictKind::Violated, exact);
+        v.counts = Counts {
+            tests: None,
+            mutants: Some(MutantCounts {
+                generated: 25,
+                caught: 5,
+                missed: MAX_VIOLATION_LINES as u64,
+                unviable: 0,
+                timeout: 0,
+            }),
+        };
+        let text = render_compact(&record(v));
+        assert_eq!(
+            text.lines().filter(|l| l.starts_with("missed: ")).count(),
+            MAX_VIOLATION_LINES,
+            "{text}"
+        );
+        assert!(!text.contains(" more: panoptest show"), "{text}");
+    }
+
+    /// An interrupted gate marks only the member that was running when it
+    /// stopped; finished and pending members keep their states.
+    #[test]
+    fn interrupted_gate_marks_only_the_running_member() {
+        use crate::store::{GateMemberRecord, GateMemberState};
+
+        let member = |suite: &str, state: GateMemberState| GateMemberRecord {
+            suite: suite.to_string(),
+            run_id: None,
+            state,
+            duration_secs: None,
+            tool_exit: None,
+            verdict: None,
+        };
+        let mut rec = record(verdict(VerdictKind::Met, Vec::new()));
+        rec.finished = None;
+        rec.verdict = None;
+        rec.target = RunTarget::Gate {
+            name: "verify".to_string(),
+            members: vec![
+                member("a", GateMemberState::Finished),
+                member("b", GateMemberState::Running),
+                member("c", GateMemberState::Pending),
+            ],
+        };
+        let json: serde_json::Value =
+            serde_json::from_str(&render_json(&rec, RunState::Interrupted)).unwrap();
+        let states: Vec<&str> = json["target"]["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["state"].as_str().unwrap())
+            .collect();
+        assert_eq!(states, ["finished", "interrupted", "pending"]);
     }
 
     /// A cancelled run's counts say so on the counts line, so a partial
