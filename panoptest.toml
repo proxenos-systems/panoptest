@@ -31,6 +31,15 @@ timeout = "45m"
 artifact_budget = "10G"
 description = "scoped mutation sweep of panoptest itself (local use)"
 
+[suite.self-mutants-diff]
+cmd = ["cargo", "mutants", "--in-diff", "{diff}", "--test-tool=nextest"]
+params = ["diff"]
+parser = "mutants"
+expect = "all-caught"
+timeout = "45m"
+artifact_budget = "10G"
+description = "mutation sweep of only the lines a diff touches (every push; see AGENTS.md)"
+
 [gate.verify]
 suites = ["self-tests", "self-e2e"]
 description = "the complete non-mutation verification battery"

@@ -23,7 +23,7 @@ cargo test --doc --locked
 cargo run --locked -- check verify          # self-tests + self-e2e, through panoptest
 ```
 
-…plus mutation testing for every file under `src/` you changed (next
+…plus mutation testing of the lines you changed under `src/` (next
 section). CI runs the same on Linux, macOS and Windows with
 `CARGO_TERM_COLOR=always`; if a change reads tool output, run its tests
 with that set too.
@@ -34,17 +34,27 @@ Every change to `src/` is mutation-tested before it is pushed, and a
 surviving mutant blocks the change. Tests that pass on broken code are the
 failure panoptest exists to catch.
 
-- **For each `src/` file you changed:**
+- **On every push, sweep the lines your branch changed:**
 
   ```console
-  cargo run --locked -- run self-mutants --param file=src/<file>.rs
+  git diff origin/main... -- 'src/*.rs' > target/mutants.diff
+  cargo run --locked -- run self-mutants-diff --param diff=target/mutants.diff
   ```
 
-  It must read `met`. CI runs a focused gate on `src/verdict.rs` (`check
-  integrity`) and, once it lands, a gate over each PR's diff; run the
-  per-file sweep locally anyway — it is what keeps the PR gate green.
-- **Moving code counts as changing it.** A moved function is mutated again
-  in its new file, and any gap it carried comes with it.
+  It must read `met`. This costs minutes, where a whole-file sweep of
+  `store.rs` or `mcp.rs` costs over ten, so the rule stays cheap enough to
+  keep: the full sweep before each release sets a clean baseline, and
+  diff-scoped sweeps on every change keep it. CI runs a focused gate on
+  `src/verdict.rs` (`check integrity`) and, once it lands, the same
+  diff-scoped gate on each PR. A diff that touches no Rust source reads `instrument_error`
+  (`unparseable_output`) with "Diff changes no Rust source files" in
+  `stderr.log`; there is nothing to sweep, so skip the step.
+- **Moving code counts as changing it.** Moved lines are in the diff, so
+  they are mutated again in their new place, and any gap they carried comes
+  with them.
+- **Sweep a whole file** (`run self-mutants --param file=src/<file>.rs`)
+  when a diff-scoped sweep cannot see the risk, as in the last two cases
+  below.
 - **A `missed` mutant** needs a test that fails on it. Assert the value the
   mutant changes, at the boundary it changes (see
   `stream_windows_keep_their_end_of_the_file` in `src/parsers/mod.rs`).
