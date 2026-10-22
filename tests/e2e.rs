@@ -355,7 +355,8 @@ env = { PANOPTEST_FIXTURE_WEAKEN = "1" }
 /// `build_failed` or `unparseable_output`. Runs with no tool requirement:
 /// the toolchain's own `bin/` is put first on `PATH`, every `PATH` entry
 /// holding a cargo subcommand is dropped, and `CARGO_HOME` (which cargo
-/// also searches) points at an empty directory.
+/// also searches) points at an empty directory. Colour is forced on and
+/// off: CI's `CARGO_TERM_COLOR=always` wraps cargo's error in escapes.
 #[test]
 fn e2e_missing_cargo_subcommand_reads_tool_missing() {
     let sysroot = Command::new("rustc")
@@ -365,12 +366,22 @@ fn e2e_missing_cargo_subcommand_reads_tool_missing() {
     assert!(sysroot.status.success(), "rustc --print sysroot");
     let toolchain_bin = Path::new(String::from_utf8(sysroot.stdout).unwrap().trim()).join("bin");
     let exe = std::env::consts::EXE_SUFFIX;
+    let holds_a_subcommand = |dir: &Path| {
+        dir.join(format!("cargo-nextest{exe}")).exists()
+            || dir.join(format!("cargo-mutants{exe}")).exists()
+    };
+    // A packaged install (cargo-nextest beside cargo in /usr/bin) cannot
+    // be hidden this way; say so rather than fail on the code.
+    assert!(
+        !holds_a_subcommand(&toolchain_bin),
+        "{} holds cargo-nextest or cargo-mutants beside cargo, so this test \
+         cannot hide them; run it with a rustup toolchain",
+        toolchain_bin.display()
+    );
     let mut path = vec![toolchain_bin];
     path.extend(
-        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).filter(|dir| {
-            !dir.join(format!("cargo-nextest{exe}")).exists()
-                && !dir.join(format!("cargo-mutants{exe}")).exists()
-        }),
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .filter(|dir| !holds_a_subcommand(dir)),
     );
     let scratch = consumer_repo(
         "e2e-tool-missing",
@@ -388,22 +399,29 @@ cwd = "crate"
     );
     let empty_cargo_home = scratch.path().join("empty-cargo-home");
     std::fs::create_dir_all(&empty_cargo_home).unwrap();
-    for suite in ["tests", "mutants"] {
+    for (suite, color) in [
+        ("tests", "never"),
+        ("tests", "always"),
+        ("mutants", "never"),
+        ("mutants", "always"),
+    ] {
         let out = bin()
             .args(["run", suite, "--json"])
             .current_dir(scratch.path())
             .env("PATH", std::env::join_paths(&path).unwrap())
             .env("CARGO_HOME", &empty_cargo_home)
+            .env("CARGO_TERM_COLOR", color)
             .output()
             .unwrap();
+        let label = format!("{suite} (CARGO_TERM_COLOR={color})");
         let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
             panic!(
-                "{suite}: bad json ({e}); stderr: {}",
+                "{label}: bad json ({e}); stderr: {}",
                 String::from_utf8_lossy(&out.stderr)
             )
         });
-        assert_eq!(out.status.code(), Some(4), "{suite}: {json}");
-        assert_eq!(json["verdict"]["reason"], "tool_missing", "{suite}: {json}");
-        assert_eq!(json["tool_exit"], 101, "{suite}: {json}");
+        assert_eq!(out.status.code(), Some(4), "{label}: {json}");
+        assert_eq!(json["verdict"]["reason"], "tool_missing", "{label}: {json}");
+        assert_eq!(json["tool_exit"], 101, "{label}: {json}");
     }
 }

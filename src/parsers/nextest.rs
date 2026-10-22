@@ -11,14 +11,13 @@
 //! output may carry ANSI escapes.
 
 use std::collections::BTreeMap;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::SystemTime;
 
 use regex::Regex;
 
-use super::{ParseOutcome, TestEvidenceSource};
+use super::{ParseOutcome, TestEvidenceSource, read_tail, strip_ansi};
 use crate::store::INTERNAL_NEXTEST_PROFILE_ENV;
 use crate::verdict::{Reason, TestCounts};
 
@@ -193,9 +192,10 @@ pub fn parse(prep: &Prep, run_dir: &Path, tool_exit: Option<i32>) -> ParseOutcom
     // mutants parser does for a red baseline: nextest has already said
     // what happened, and neither case leaves a report or a Summary line to
     // parse — falling through would blame panoptest's parser for a broken
-    // build. cargo exits 101 too when cargo-nextest is not installed at
-    // all, so that case is told apart first, by cargo's own error line.
-    if super::cargo_subcommand_missing(run_dir, tool_exit, "nextest") {
+    // build. cargo exits 101 too when cargo-nextest (or a wrapper such as
+    // cargo-llvm-cov) is not installed, so that case is told apart first,
+    // by cargo's own error line.
+    if super::cargo_subcommand_missing(run_dir, tool_exit) {
         return ParseOutcome::Broken(Reason::ToolMissing);
     }
     match tool_exit {
@@ -290,23 +290,6 @@ fn fail_line_re() -> &'static Regex {
         Regex::new(r"(?m)^\s*FAIL \[[^\]]*\]\s+(?:\(\d+/\d+\)\s+)?(.+?)\r?$")
             .expect("fail-line regex compiles")
     })
-}
-
-fn strip_ansi(text: &str) -> String {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r"\x1b\[[0-9;]*[A-Za-z]").expect("ansi regex compiles"));
-    re.replace_all(text, "").into_owned()
-}
-
-fn read_tail(path: &Path, max: u64) -> Option<String> {
-    let mut file = std::fs::File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    if len > max {
-        file.seek(SeekFrom::Start(len - max)).ok()?;
-    }
-    let mut buf = Vec::new();
-    file.read_to_end(&mut buf).ok()?;
-    Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
 /// Parse one stripped stream tail; the LAST Summary match wins (test output
@@ -812,45 +795,57 @@ mod tests {
     }
 
     /// A missing cargo-nextest exits 101 like a failed build. cargo's own
-    /// error line (real capture) tells the two apart, and only at 101.
+    /// error line (real captures, plain and coloured) tells the two apart,
+    /// and only at 101; a missing wrapper subcommand is a missing tool too.
     #[test]
-    fn missing_cargo_nextest_reads_tool_missing_not_build_failed() {
+    fn missing_cargo_subcommand_reads_tool_missing_not_build_failed() {
         use crate::test_support::scratch::Scratch;
 
         let scratch = Scratch::outside_repo("nextest-tool-missing");
         let dir = scratch.path();
-        let captured = std::fs::read(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/fixtures/cargo/no-such-command-nextest.txt"),
-        )
-        .unwrap();
-        std::fs::write(dir.join("stderr.log"), &captured).unwrap();
         let prep = Prep {
             junit_path: None,
             snapshot: None,
         };
-        assert!(matches!(
-            parse(&prep, dir, Some(101)),
-            ParseOutcome::Broken(Reason::ToolMissing)
-        ));
-        // The same text under another exit is not cargo's refusal.
-        assert!(!matches!(
-            parse(&prep, dir, Some(100)),
-            ParseOutcome::Broken(Reason::ToolMissing)
-        ));
-        // Another subcommand's refusal is not this tool's.
-        std::fs::write(
-            dir.join("stderr.log"),
-            std::fs::read(
-                Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("tests/fixtures/cargo/no-such-command-mutants.txt"),
-            )
-            .unwrap(),
-        )
-        .unwrap();
+        for capture in [
+            "no-such-command-nextest.txt",
+            // CARGO_TERM_COLOR=always: the line starts with escape codes.
+            "no-such-command-nextest-ansi.txt",
+            // `cargo mutants` stands in for any wrapper cargo cannot find.
+            "no-such-command-mutants.txt",
+        ] {
+            super::super::write_cargo_capture(dir, capture);
+            assert!(
+                matches!(
+                    parse(&prep, dir, Some(101)),
+                    ParseOutcome::Broken(Reason::ToolMissing)
+                ),
+                "{capture}"
+            );
+            // The same text under another exit is not cargo's refusal.
+            assert!(
+                !matches!(
+                    parse(&prep, dir, Some(100)),
+                    ParseOutcome::Broken(Reason::ToolMissing)
+                ),
+                "{capture}"
+            );
+        }
+        // A real build failure at 101 stays `build_failed`.
+        std::fs::write(dir.join("stderr.log"), "error: could not compile `x`\n").unwrap();
         assert!(matches!(
             parse(&prep, dir, Some(101)),
             ParseOutcome::Broken(Reason::BuildFailed)
+        ));
+        // A rustup proxy's install progress ahead of cargo's line does not
+        // push it out of reach.
+        let mut long = "info: downloading component 'rust-std'\n".repeat(400);
+        long.push_str("error: no such command: `nextest`\n");
+        assert!(long.len() > 4096);
+        std::fs::write(dir.join("stderr.log"), long).unwrap();
+        assert!(matches!(
+            parse(&prep, dir, Some(101)),
+            ParseOutcome::Broken(Reason::ToolMissing)
         ));
     }
 }

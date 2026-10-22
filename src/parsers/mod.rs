@@ -8,8 +8,11 @@ pub mod mutants;
 pub mod nextest;
 
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::OnceLock;
+
+use regex::Regex;
 
 use crate::config::ParserKind;
 use crate::verdict::{MutantCounts, Reason, TestCounts};
@@ -86,26 +89,85 @@ pub fn parse(prepared: &Prepared, run_dir: &Path, tool_exit: Option<i32>) -> Par
 /// uses for a failed build (capture-pinned, `tests/fixtures/cargo/`).
 const CARGO_NO_SUCH_COMMAND_EXIT: i32 = 101;
 
-/// Whether cargo refused the run because `cargo-<subcommand>` is not
-/// installed: exit 101 with ``error: no such command: `<subcommand>` ``
-/// on stderr. cargo prints it first, so only the head of the log is read.
-pub(crate) fn cargo_subcommand_missing(
-    run_dir: &Path,
-    tool_exit: Option<i32>,
-    subcommand: &str,
-) -> bool {
+/// How much of a stored stream the parsers read. cargo's refusal comes
+/// first, but a rustup proxy installing a pinned toolchain prints its
+/// progress before cargo starts.
+const STREAM_BYTES: u64 = 64 * 1024;
+
+/// Whether cargo refused the run because a subcommand it was asked for —
+/// the parser's own tool or a wrapper such as `cargo llvm-cov nextest` —
+/// is not installed: exit 101 with ``error: no such command: `<name>` ``
+/// on stderr, colour codes and all (`CARGO_TERM_COLOR=always`).
+pub(crate) fn cargo_subcommand_missing(run_dir: &Path, tool_exit: Option<i32>) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
     if tool_exit != Some(CARGO_NO_SUCH_COMMAND_EXIT) {
         return false;
     }
-    let Ok(file) = std::fs::File::open(run_dir.join("stderr.log")) else {
+    let Some(head) = read_head(&run_dir.join("stderr.log"), STREAM_BYTES) else {
         return false;
     };
-    let mut head = Vec::new();
-    if file.take(4096).read_to_end(&mut head).is_err() {
-        return false;
+    let re = RE.get_or_init(|| {
+        Regex::new(r"(?m)^error: no such command: `[^`]+`\r?$")
+            .expect("no-such-command regex compiles")
+    });
+    re.is_match(&strip_ansi(&head))
+}
+
+pub(crate) fn strip_ansi(text: &str) -> String {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"\x1b\[[0-9;]*[A-Za-z]").expect("ansi regex compiles"));
+    re.replace_all(text, "").into_owned()
+}
+
+/// The first `max` bytes of a stored stream.
+fn read_head(path: &Path, max: u64) -> Option<String> {
+    let mut buf = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(max)
+        .read_to_end(&mut buf)
+        .ok()?;
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// The last `max` bytes of a stored stream.
+pub(crate) fn read_tail(path: &Path, max: u64) -> Option<String> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(max))).ok()?;
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf).ok()?;
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// A captured cargo stream from `tests/fixtures/cargo/`, written as a run
+/// dir's `stderr.log`.
+#[cfg(test)]
+pub(crate) fn write_cargo_capture(run_dir: &Path, name: &str) {
+    let capture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/cargo")
+        .join(name);
+    let bytes = std::fs::read(&capture).unwrap_or_else(|e| panic!("{}: {e}", capture.display()));
+    std::fs::write(run_dir.join("stderr.log"), bytes).unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::scratch::Scratch;
+
+    /// Both windows at, under and over the file's length: the tail keeps
+    /// the last `max` bytes, the head the first.
+    #[test]
+    fn stream_windows_keep_their_end_of_the_file() {
+        let scratch = Scratch::outside_repo("parsers-stream-windows");
+        let path = scratch.path().join("stderr.log");
+        std::fs::write(&path, "0123456789").unwrap();
+        assert_eq!(read_tail(&path, 4).as_deref(), Some("6789"));
+        assert_eq!(read_tail(&path, 10).as_deref(), Some("0123456789"));
+        assert_eq!(read_tail(&path, 64).as_deref(), Some("0123456789"));
+        assert_eq!(read_head(&path, 4).as_deref(), Some("0123"));
+        assert_eq!(read_head(&path, 64).as_deref(), Some("0123456789"));
+        assert_eq!(read_tail(&scratch.path().join("absent"), 4), None);
     }
-    let wanted = format!("error: no such command: `{subcommand}`");
-    String::from_utf8_lossy(&head)
-        .lines()
-        .any(|line| line.trim_end() == wanted)
 }

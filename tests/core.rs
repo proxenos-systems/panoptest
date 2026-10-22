@@ -956,3 +956,27 @@ fn init_mcp_writes_the_registration_but_never_overwrites() {
         String::from_utf8_lossy(&out.stdout)
     );
 }
+
+/// A repo initialised before MCP can add it later: `init --mcp` leaves the
+/// existing registry alone and still writes `.mcp.json`, where plain
+/// `init` refuses.
+#[test]
+fn init_mcp_in_an_initialised_repo_adds_only_the_registration() {
+    let scratch = Scratch::new("init-mcp-later");
+    let manifest = scratch.path().join("panoptest.toml");
+    let theirs = "schema = 1\n\n[suite.t]\ncmd = [\"true\"]\nparser = \"generic\"\n";
+    std::fs::write(&manifest, theirs).unwrap();
+    let out = bin()
+        .args(["init", "--mcp"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(std::fs::read_to_string(&manifest).unwrap(), theirs);
+    assert!(scratch.path().join(".mcp.json").is_file());
+}

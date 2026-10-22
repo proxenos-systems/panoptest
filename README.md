@@ -160,7 +160,7 @@ counted), and retention still counts runs, not bytes.
 
 | Command | What |
 |---|---|
-| `panoptest init [--mcp]` | write `panoptest.toml` (refuses to overwrite), add `/.panoptest/` to `.gitignore`; `--mcp` also writes `.mcp.json` unless one exists |
+| `panoptest init [--mcp]` | write `panoptest.toml` (refuses to overwrite), add `/.panoptest/` to `.gitignore`; `--mcp` also writes `.mcp.json` unless one exists, and works in an already-initialised repo |
 | `panoptest list` | the registered suites and gates |
 | `panoptest run <suite> [--param K=V]… [--json]` | run one suite and print its verdict |
 | `panoptest check <gate> [--param K=V]… [--json]` | run a gate's suites in order, stopping at the first violation or instrument error |

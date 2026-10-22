@@ -37,7 +37,7 @@ pub fn prepare(run_dir: &Path, env: &mut BTreeMap<String, String>) -> Prep {
 pub fn parse(prep: &Prep, run_dir: &Path, tool_exit: Option<i32>) -> ParseOutcome {
     // cargo itself exits 101 when cargo-mutants is not installed; without
     // this the absent `mutants.out/` would read as `unparseable_output`.
-    if super::cargo_subcommand_missing(run_dir, tool_exit, "mutants") {
+    if super::cargo_subcommand_missing(run_dir, tool_exit) {
         return ParseOutcome::Broken(Reason::ToolMissing);
     }
     match tool_exit {
@@ -93,11 +93,6 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/mutants")
             .join(name)
-    }
-
-    /// A run dir with no stored streams: nothing for the cargo check to read.
-    fn no_streams() -> PathBuf {
-        fixture_dir("all-caught")
     }
 
     fn raw(tool_exit: Option<i32>) -> RawResult {
@@ -199,29 +194,33 @@ mod tests {
     /// override a red baseline.
     #[test]
     fn baseline_red_exit_wins_over_any_artifacts() {
+        // An empty run dir: no stored stream for the cargo check to read.
+        let scratch = crate::test_support::scratch::Scratch::outside_repo("mutants-exit-codes");
         let prep = Prep {
             artifacts: fixture_dir("all-caught"),
         };
         assert!(matches!(
-            parse(&prep, &no_streams(), Some(4)),
+            parse(&prep, scratch.path(), Some(4)),
             ParseOutcome::Broken(Reason::BaselineFailed)
         ));
     }
 
     #[test]
     fn diff_and_tool_exits_map_to_their_reasons() {
+        // An empty run dir: no stored stream for the cargo check to read.
+        let scratch = crate::test_support::scratch::Scratch::outside_repo("mutants-exit-codes");
         let prep = Prep {
             artifacts: fixture_dir("all-caught"),
         };
         for exit in [5, 6] {
             assert!(matches!(
-                parse(&prep, &no_streams(), Some(exit)),
+                parse(&prep, scratch.path(), Some(exit)),
                 ParseOutcome::Broken(Reason::BadDiff)
             ));
         }
         for exit in [1, 70] {
             assert!(matches!(
-                parse(&prep, &no_streams(), Some(exit)),
+                parse(&prep, scratch.path(), Some(exit)),
                 ParseOutcome::Broken(Reason::ToolError)
             ));
         }
@@ -252,15 +251,7 @@ mod tests {
 
         let scratch = Scratch::outside_repo("mutants-tool-missing");
         let dir = scratch.path();
-        std::fs::write(
-            dir.join("stderr.log"),
-            std::fs::read(
-                Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("tests/fixtures/cargo/no-such-command-mutants.txt"),
-            )
-            .unwrap(),
-        )
-        .unwrap();
+        super::super::write_cargo_capture(dir, "no-such-command-mutants.txt");
         let prep = Prep {
             artifacts: dir.join("artifacts"),
         };
@@ -273,5 +264,32 @@ mod tests {
             parse(&prep, dir, Some(101)),
             ParseOutcome::Broken(Reason::UnparseableOutput)
         ));
+    }
+
+    /// `generated` counts every outcome file. The captures have no
+    /// unviable mutant, so distinct non-zero counts in all four files are
+    /// built here (synthetic, in the captures' one-line-per-mutant format).
+    #[test]
+    fn generated_sums_all_four_outcomes() {
+        use crate::test_support::scratch::Scratch;
+
+        let scratch = Scratch::outside_repo("mutants-generated-sum");
+        let dir = scratch.path();
+        for (file, lines) in [
+            ("caught.txt", 1),
+            ("missed.txt", 1),
+            ("unviable.txt", 2),
+            ("timeout.txt", 1),
+        ] {
+            let text: String = (0..lines)
+                .map(|i| format!("src/lib.rs:{i}:1: replace f with g\n"))
+                .collect();
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        let ParseOutcome::Mutants { counts, .. } = parse_mutants_dir(dir) else {
+            panic!("expected Mutants");
+        };
+        assert_eq!(counts.generated, 5);
+        assert_eq!(counts.unviable, 2);
     }
 }

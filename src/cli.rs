@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -86,7 +87,7 @@ pub enum Cmd {
 #[derive(Args)]
 pub struct InitArgs {
     /// Also write a .mcp.json registering `panoptest mcp` (left alone if
-    /// one exists)
+    /// one exists); allowed in an already-initialised repo
     #[arg(long)]
     pub mcp: bool,
 }
@@ -292,30 +293,36 @@ fn cmd_init(args: InitArgs, selection: RootSelection<'_>) -> Result<(), String> 
         None => current_dir()?,
     };
     let manifest = cwd.join("panoptest.toml");
-    if manifest.exists() {
+    if !manifest.exists() {
+        std::fs::write(&manifest, INIT_TEMPLATE)
+            .map_err(|e| format!("cannot write panoptest.toml: {e}"))?;
+        println!("created panoptest.toml");
+    } else if args.mcp {
+        // An initialised repo adding MCP later: the registry is theirs.
+        println!("panoptest.toml already exists; left unchanged");
+    } else {
         return Err("panoptest.toml already exists here; not overwriting".to_string());
     }
-    std::fs::write(&manifest, INIT_TEMPLATE)
-        .map_err(|e| format!("cannot write panoptest.toml: {e}"))?;
-    println!("created panoptest.toml");
     if append_gitignore_line(&cwd.join(".gitignore"))
         .map_err(|e| format!("cannot update .gitignore: {e}"))?
     {
         println!("added {GITIGNORE_LINE} to .gitignore");
     }
     if args.mcp {
-        let mcp_json = cwd.join(".mcp.json");
-        if mcp_json.exists() {
-            // Never rewrite a client config someone else owns; say what to
-            // add instead.
-            println!(
+        // `create_new` never rewrites a client config someone else owns —
+        // nor follows a dangling symlink in its place.
+        let created = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(cwd.join(".mcp.json"))
+            .and_then(|mut file| file.write_all(MCP_JSON.as_bytes()));
+        match created {
+            Ok(()) => println!("created .mcp.json"),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => println!(
                 ".mcp.json already exists; left unchanged. Add this under \"mcpServers\":\n  \
                  \"panoptest\": {{ \"command\": \"panoptest\", \"args\": [\"mcp\"] }}"
-            );
-        } else {
-            std::fs::write(&mcp_json, MCP_JSON)
-                .map_err(|e| format!("cannot write .mcp.json: {e}"))?;
-            println!("created .mcp.json");
+            ),
+            Err(e) => return Err(format!("cannot write .mcp.json: {e}")),
         }
     }
     Ok(())

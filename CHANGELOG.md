@@ -15,14 +15,16 @@ First-run fixes ahead of the first public release. Records stay
   build — so a missing cargo-nextest read `build_failed`, telling a new user
   their build was broken, and a missing cargo-mutants read
   `unparseable_output`. Both parsers now recognise cargo's own
-  ``error: no such command`` line at exit 101 first; the compact report says
-  the subcommand is not installed.
+  ``error: no such command`` line at exit 101 first — coloured or not, and
+  for any subcommand, so a missing wrapper such as cargo-llvm-cov counts —
+  and the compact report says the subcommand is not installed.
 - The `panoptest init` example is a working registry once uncommented: its
   gate named a `mutants` suite the example never defined. The example now
   defines one.
 - `panoptest init --mcp` also writes the `.mcp.json` that registers
   `panoptest mcp` with Claude Code, and leaves an existing `.mcp.json`
-  untouched (it prints the entry to add instead).
+  untouched (it prints the entry to add instead). It also works in a repo
+  that already has a `panoptest.toml`, which it leaves alone.
 - The README gains a Quickstart with prerequisites and the tested tool
   versions, a CLI reference, platform notes, and a Stability section naming
   the surfaces frozen until 1.0.
