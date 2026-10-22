@@ -20,6 +20,7 @@ cargo fmt --all -- --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo nextest run --locked
 cargo test --doc --locked
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
 cargo run --locked -- check verify          # self-tests + self-e2e, through panoptest
 ```
 
@@ -27,6 +28,22 @@ cargo run --locked -- check verify          # self-tests + self-e2e, through pan
 section). CI runs the same on Linux, macOS and Windows with
 `CARGO_TERM_COLOR=always`; if a change reads tool output, run its tests
 with that set too.
+
+## Reporting results
+
+- **Quote the evidence.** Name each command you ran and its final line
+  (nextest's `Summary`, panoptest's `suite …: MET`). A filtered run,
+  a `--lib` run or a single test passing is not "green".
+- **A bug fix carries its proof.** Its regression test is shown failing on
+  the code before the fix (revert the fix, run the test, restore it), and
+  the report says so. A test that would have passed anyway proves nothing.
+- **Before pushing, an agent gets one fresh review of the branch diff**
+  from a reviewer that did not write it. Only an explicit "clean" passes.
+  A finding that changes behaviour, a contract surface or security goes to
+  the maintainer, not into a quick fix. Stop after two review rounds and
+  report what is left.
+- **At most two pushes to fix a red CI run.** After that, stop and report
+  the failing job's URL and what you tried.
 
 ## Mutation testing
 
@@ -46,9 +63,11 @@ failure panoptest exists to catch.
   keep: the full sweep before each release sets a clean baseline, and
   diff-scoped sweeps on every change keep it. CI runs a focused gate on
   `src/verdict.rs` (`check integrity`) and, once it lands, the same
-  diff-scoped gate on each PR. A diff that touches no Rust source reads `instrument_error`
-  (`unparseable_output`) with "Diff changes no Rust source files" in
-  `stderr.log`; there is nothing to sweep, so skip the step.
+  diff-scoped gate on each PR. A diff with no mutable code reads
+  `instrument_error` (`unparseable_output`), with "Diff changes no Rust
+  source files" or (for comment-only edits) "No mutants to filter" in the
+  run's logs. Only those two messages mean there is nothing to sweep; any
+  other `instrument_error` is a failure.
 - **Moving code counts as changing it.** Moved lines are in the diff, so
   they are mutated again in their new place, and any gap they carried comes
   with them.
@@ -58,6 +77,10 @@ failure panoptest exists to catch.
 - **A `missed` mutant** needs a test that fails on it. Assert the value the
   mutant changes, at the boundary it changes (see
   `stream_windows_keep_their_end_of_the_file` in `src/parsers/mod.rs`).
+- **A survivor in code for another OS** (`cfg(windows)` swept on macOS,
+  say) is recorded, not "fixed", until it is swept on that OS.
+- **Never pass `--in-place`.** cargo-mutants then mutates your working
+  tree, and an interrupted run leaves a mutant in it.
 - **A timed-out mutant is not caught.** It usually hangs a loop or a wait;
   look for a test that fails fast instead of waiting out the timeout.
 - **A mutant that cannot change observable behaviour** (an equivalent
