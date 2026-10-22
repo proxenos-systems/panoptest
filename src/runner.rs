@@ -112,6 +112,33 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// small beside any budget worth setting.
 pub const BUDGET_SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 
+/// When the run dir is next measured: once per [`BUDGET_SAMPLE_INTERVAL`],
+/// the first a full interval after the start.
+struct BudgetSampler {
+    next: Instant,
+}
+
+impl BudgetSampler {
+    fn new(start: Instant) -> Self {
+        Self {
+            next: start + BUDGET_SAMPLE_INTERVAL,
+        }
+    }
+
+    fn due(&mut self, now: Instant) -> bool {
+        if now < self.next {
+            return false;
+        }
+        self.next = now + BUDGET_SAMPLE_INTERVAL;
+        true
+    }
+}
+
+/// A budget is a ceiling the run may reach, not one it must stay under.
+fn over_budget(bytes: u64, budget: u64) -> bool {
+    bytes > budget
+}
+
 /// Bytes under `dir`, files only, symlinks not followed. Entries that
 /// vanish or cannot be read mid-walk are skipped: the tool is still writing.
 pub fn dir_bytes(dir: &Path) -> u64 {
@@ -270,7 +297,7 @@ pub fn execute_with_pid_mirror(
         let _ = std::fs::write(path, &pid);
     }
 
-    let mut next_sample = started + BUDGET_SAMPLE_INTERVAL;
+    let mut sampler = BudgetSampler::new(started);
     loop {
         if let Some(status) = child.try_wait().map_err(RunnerError::Wait)? {
             return Ok(RawResult {
@@ -281,18 +308,16 @@ pub fn execute_with_pid_mirror(
             });
         }
         if let Some(budget) = spec.artifact_budget
-            && Instant::now() >= next_sample
+            && sampler.due(Instant::now())
+            && over_budget(dir_bytes(run_dir), budget)
         {
-            next_sample = Instant::now() + BUDGET_SAMPLE_INTERVAL;
-            if dir_bytes(run_dir) > budget {
-                kill_tree(&mut child);
-                return Ok(RawResult {
-                    tool_exit: None,
-                    timed_out: false,
-                    budget_exceeded: true,
-                    duration_secs: started.elapsed().as_secs_f64(),
-                });
-            }
+            kill_tree(&mut child);
+            return Ok(RawResult {
+                tool_exit: None,
+                timed_out: false,
+                budget_exceeded: true,
+                duration_secs: started.elapsed().as_secs_f64(),
+            });
         }
         #[cfg(unix)]
         if let Some(sig) = signals::pending() {
@@ -428,7 +453,9 @@ mod tests {
             "/c",
             "for /l %i in (0,0,1) do @echo panoptest-budget",
         ];
-        let mut spec = spec(writer, &dir, Some(Duration::from_secs(60)));
+        // The cap stays under cargo-mutants' ~43 s test timeout, so a
+        // broken budget fails this test instead of timing the run out.
+        let mut spec = spec(writer, &dir, Some(Duration::from_secs(10)));
         spec.artifact_budget = Some(64 * 1024);
         let result = execute(&spec, &dir).unwrap();
         assert!(result.budget_exceeded, "the budget never fired");
@@ -447,7 +474,42 @@ mod tests {
         std::fs::write(dir.join("a/b/two"), [0u8; 32]).unwrap();
         assert_eq!(dir_bytes(&dir), 42);
         assert_eq!(dir_bytes(&dir.join("missing")), 0);
+        // A symlink is not followed: what it points at is not the run's.
+        #[cfg(unix)]
+        {
+            let outside = scratch("dir-bytes-outside");
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::write(outside.join("big"), [0u8; 1000]).unwrap();
+            std::os::unix::fs::symlink(outside.join("big"), dir.join("link")).unwrap();
+            let counted = dir_bytes(&dir);
+            let _ = std::fs::remove_dir_all(&outside);
+            assert_eq!(counted, 42, "the link target was counted");
+        }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Sampled once per interval, never at the start; a run dir exactly at
+    /// its budget is within it.
+    #[test]
+    fn the_budget_is_sampled_once_per_interval_and_equal_is_within_it() {
+        let t0 = Instant::now();
+        let mut sampler = BudgetSampler::new(t0);
+        assert!(!sampler.due(t0));
+        assert!(!sampler.due(t0 + Duration::from_millis(999)));
+        assert!(sampler.due(t0 + Duration::from_secs(1)));
+        assert!(!sampler.due(t0 + Duration::from_millis(1500)));
+        assert!(sampler.due(t0 + Duration::from_secs(2)));
+        assert!(!over_budget(64, 64));
+        assert!(over_budget(65, 64));
+    }
+
+    /// A backslash names a directory only on Windows; elsewhere it is part
+    /// of a file name, and the name is looked up on PATH.
+    #[test]
+    fn a_backslash_names_a_path_only_on_windows() {
+        let env = BTreeMap::from([("PATH".to_string(), "/only/here".to_string())]);
+        let expected = (!cfg!(windows)).then(|| "/only/here".to_string());
+        assert_eq!(searched_path(r"dir\tool", &env), expected);
     }
 
     #[test]

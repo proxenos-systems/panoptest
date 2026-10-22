@@ -727,7 +727,24 @@ fn sigint_kills_group_and_leaves_no_verdict() {
     // itself spawned and owns.
     let sent = unsafe { libc::kill(cli.id() as libc::pid_t, libc::SIGINT) };
     assert_eq!(sent, 0, "sending SIGINT to the CLI failed");
-    let status = cli.wait().unwrap();
+    // Bounded: a CLI that ignores the signal would otherwise wait out the
+    // tool's `sleep 60`, past cargo-mutants' test timeout.
+    let bg_pid_hint = bg_pid.trim().parse::<libc::pid_t>().ok();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = cli.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = cli.kill();
+            if let Some(pid) = bg_pid_hint {
+                // SAFETY: cleanup of the background sleep this test started.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+            panic!("the CLI ignored the forwarded SIGINT");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
     assert_eq!(status.signal(), Some(2), "CLI should die BY the signal");
 
     // The whole tool group died with it (retry: delivery is asynchronous)...
@@ -971,7 +988,7 @@ fn an_artifact_budget_ends_a_runaway_run() {
         "[suite.runaway]\n\
          cmd = [\"sh\", \"-c\", \"while :; do echo panoptest-budget; done\"]\n\
          parser = \"generic\"\n\
-         timeout = \"60s\"\n\
+         timeout = \"10s\"\n\
          artifact_budget = \"64K\"\n",
     );
     let out = bin()
@@ -986,7 +1003,7 @@ fn an_artifact_budget_ends_a_runaway_run() {
     assert_eq!(json["verdict"]["reason"], "artifact_budget_exceeded");
     assert_eq!(json["verdict"]["evidence"], "strong");
     assert!(
-        json["duration_secs"].as_f64().unwrap() < 30.0,
+        json["duration_secs"].as_f64().unwrap() < 10.0,
         "the budget, not the cap, must end it"
     );
 }
