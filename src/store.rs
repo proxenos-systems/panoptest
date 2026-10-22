@@ -449,10 +449,19 @@ impl Store {
     /// child. Directory creation, not probability, is the final collision
     /// check.
     pub fn allocate_run_dir(&self) -> Result<(String, PathBuf), StoreError> {
+        self.allocate_run_dir_from(Self::new_run_id)
+    }
+
+    /// [`Store::allocate_run_dir`] drawing ids from `next_id` (tests feed
+    /// a taken id to force the collision path).
+    fn allocate_run_dir_from(
+        &self,
+        mut next_id: impl FnMut() -> String,
+    ) -> Result<(String, PathBuf), StoreError> {
         std::fs::create_dir_all(&self.runs_dir)
             .map_err(|e| StoreError::Io(self.runs_dir.clone(), e))?;
         for _ in 0..1024 {
-            let run_id = Self::new_run_id();
+            let run_id = next_id();
             let dir = self.runs_dir.join(&run_id);
             match std::fs::create_dir(&dir) {
                 Ok(()) => {
@@ -599,7 +608,8 @@ impl Store {
                 format!("violation offset {offset} exceeds total {total}"),
             ));
         }
-        if total == 0 || offset == total {
+        // `offset > total` was refused above, so this covers total == 0.
+        if offset == total {
             return Ok(ViolationsPage {
                 items: Vec::new(),
                 total,
@@ -842,12 +852,13 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
         .map_err(|e| StoreError::Io(path.to_path_buf(), e))
 }
 
+/// Largest index `<= index` on a char boundary of `value`. A search, not a
+/// decrementing loop: nothing here can spin.
 fn floor_char_boundary(value: &str, index: usize) -> usize {
-    let mut index = index.min(value.len());
-    while !value.is_char_boundary(index) {
-        index -= 1;
-    }
-    index
+    (0..=index.min(value.len()))
+        .rev()
+        .find(|&i| value.is_char_boundary(i))
+        .unwrap_or(0)
 }
 
 fn write_violations(path: &Path, violations: &[String]) -> Result<(), StoreError> {
@@ -957,6 +968,19 @@ mod tests {
         let mut broken = record(now, false);
         broken.started = "not-a-timestamp".to_string();
         assert_eq!(broken.state(&clock, None), RunState::Interrupted);
+        // Only a finish stamp AND a verdict make a verdict; either alone
+        // is a run still going (young) or one that died (old).
+        let mut unstamped = record(now, true);
+        unstamped.finished = None;
+        assert_eq!(unstamped.state(&clock, None), RunState::Running);
+        let mut verdictless = record(old, true);
+        verdictless.verdict = None;
+        assert_eq!(verdictless.state(&clock, None), RunState::Interrupted);
+        // The grace boundary: exactly LIVE_GRACE_SECS old is past it.
+        let edge = record(now - Duration::seconds(LIVE_GRACE_SECS), false);
+        assert_eq!(edge.state(&clock, None), RunState::Interrupted);
+        let inside = record(now - Duration::seconds(LIVE_GRACE_SECS - 1), false);
+        assert_eq!(inside.state(&clock, None), RunState::Running);
     }
 
     /// The heartbeat decides, whatever the run's age. Discriminates against
@@ -976,6 +1000,13 @@ mod tests {
         // The threshold itself still reads live.
         let edge = now - Duration::seconds(HEARTBEAT_STALE_SECS);
         assert_eq!(young.state(&clock, Some(edge)), RunState::Running);
+        // Two minutes, by literal rather than by the constant: a beat a
+        // full minute late (an NFS attribute cache's default ceiling) plus
+        // a delayed thread still reads live.
+        let late = now - Duration::seconds(119);
+        assert_eq!(young.state(&clock, Some(late)), RunState::Running);
+        let dead = now - Duration::seconds(121);
+        assert_eq!(young.state(&clock, Some(dead)), RunState::Interrupted);
         // A finished record is finished, beating or not.
         assert_eq!(
             record(now, true).state(&clock, Some(stale)),
@@ -1345,5 +1376,225 @@ mod tests {
             store.heartbeat(id).unwrap() < long_ago + Duration::seconds(1),
             "a dropped heartbeat still beat"
         );
+    }
+
+    /// Record stamps are RFC 3339 in UTC, `Z`-suffixed, and now.
+    #[test]
+    fn now_rfc3339_is_utc_rfc3339_with_z() {
+        let before = OffsetDateTime::now_utc();
+        let stamp = now_rfc3339();
+        let after = OffsetDateTime::now_utc();
+        assert!(stamp.ends_with('Z'), "{stamp}");
+        let parsed = OffsetDateTime::parse(&stamp, &Rfc3339).unwrap();
+        assert!(before <= parsed && parsed <= after, "{stamp}");
+    }
+
+    /// A taken id is retried, not fatal; any other failure is reported at
+    /// once with its own kind and the run dir's path.
+    #[test]
+    fn allocation_retries_a_taken_id_and_reports_any_other_error() {
+        let scratch = Scratch::outside_repo("store-allocate");
+        let store = Store::open(scratch.path());
+        let taken = "20260101-000000Z-1-000001";
+        let fresh = "20260101-000000Z-1-000002";
+        store.create_run_dir(taken).unwrap();
+        let mut ids = [taken, fresh].into_iter().map(String::from);
+        let (id, dir) = store.allocate_run_dir_from(|| ids.next().unwrap()).unwrap();
+        assert_eq!(id, fresh);
+        assert!(dir.join("artifacts").is_dir());
+        let err = store
+            .allocate_run_dir_from(|| "no-such-parent/x".to_string())
+            .unwrap_err();
+        let StoreError::Io(path, e) = err else {
+            panic!("{err}")
+        };
+        assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+        assert!(path.ends_with("no-such-parent/x"), "{}", path.display());
+    }
+
+    /// `show` on a gate hydrates each member from its own child record,
+    /// and refuses a child that belongs to another gate or another suite.
+    #[test]
+    fn a_full_gate_read_hydrates_members_and_refuses_a_mismatched_child() {
+        let scratch = Scratch::outside_repo("store-gate-full");
+        let store = Store::open(scratch.path());
+        let gate = "20260101-000000Z-1-000010";
+        let child = "20260101-000000Z-1-000011";
+        let violations: Vec<String> = (0..7).map(|i| format!("failure-{i}")).collect();
+        store.create_run_dir(child).unwrap();
+        let write_child = |parent: &str, suite: &str| {
+            let mut rec = record(OffsetDateTime::now_utc(), true);
+            rec.run_id = child.to_string();
+            rec.parent_run_id = Some(parent.to_string());
+            if let RunTarget::Suite { name, .. } = &mut rec.target {
+                *name = suite.to_string();
+            }
+            let verdict = rec.verdict.as_mut().unwrap();
+            verdict.kind = VerdictKind::Violated;
+            verdict.violations_total = violations.len() as u64;
+            verdict.violations = violations.clone();
+            store.write_record(&rec).unwrap();
+            rec.verdict
+        };
+        let child_verdict = write_child(gate, "s");
+        store.create_run_dir(gate).unwrap();
+        let mut parent = record(OffsetDateTime::now_utc(), true);
+        parent.run_id = gate.to_string();
+        parent.target = RunTarget::Gate {
+            name: "g".to_string(),
+            members: vec![GateMemberRecord {
+                suite: "s".to_string(),
+                run_id: Some(child.to_string()),
+                state: GateMemberState::Finished,
+                duration_secs: Some(1.0),
+                tool_exit: Some(1),
+                verdict: child_verdict,
+            }],
+        };
+        store.write_record(&parent).unwrap();
+
+        let full = store.read_record_full(gate).unwrap();
+        let RunTarget::Gate { members, .. } = &full.target else {
+            panic!("not a gate")
+        };
+        assert_eq!(members[0].verdict.as_ref().unwrap().violations, violations);
+        write_child("20260101-000000Z-1-000099", "s");
+        assert!(
+            matches!(store.read_record_full(gate), Err(StoreError::Corrupt(..))),
+            "another gate's child"
+        );
+        write_child(gate, "other");
+        assert!(
+            matches!(store.read_record_full(gate), Err(StoreError::Corrupt(..))),
+            "the right gate, the wrong suite"
+        );
+    }
+
+    fn seed_violations(store: &Store, run_id: &str, violations: &[&str]) {
+        store.create_run_dir(run_id).unwrap();
+        let mut rec = record(OffsetDateTime::now_utc(), true);
+        rec.run_id = run_id.to_string();
+        let verdict = rec.verdict.as_mut().unwrap();
+        verdict.kind = VerdictKind::Violated;
+        verdict.violations_total = violations.len() as u64;
+        verdict.violations = violations.iter().map(|s| s.to_string()).collect();
+        store.write_record(&rec).unwrap();
+    }
+
+    /// Violation pages honour the byte cap exactly: a page that fits to
+    /// the byte, a cap across items, one oversized item cut on a char
+    /// boundary, the last page, a short sidecar, and the end page.
+    #[test]
+    fn violation_pages_honour_the_byte_cap_exactly() {
+        let scratch = Scratch::outside_repo("store-violation-bytes");
+        let store = Store::open(scratch.path());
+        let id = "20260101-000000Z-1-000001";
+        let items = [
+            "violation0",
+            "violation1",
+            "violation2",
+            "violation3",
+            "violation4",
+            "\u{e9}\u{e9}\u{e9}\u{e9}",
+        ];
+        seed_violations(&store, id, &items);
+        let page = |offset, limit, max_bytes| {
+            store
+                .read_violations_page(id, offset, limit, max_bytes)
+                .unwrap()
+        };
+
+        let fit = page(0, 2, 20);
+        assert_eq!(fit.items, ["violation0", "violation1"]);
+        assert!(!fit.truncated);
+        assert_eq!(fit.next_offset, Some(2));
+
+        let across = page(0, 10, 25);
+        assert_eq!(across.items, ["violation0", "violation1"]);
+        assert!(across.truncated);
+        assert_eq!(across.next_offset, Some(2));
+
+        let oversized = page(0, 10, 4);
+        assert_eq!(oversized.items, ["viol"]);
+        assert!(oversized.truncated);
+        assert_eq!(oversized.next_offset, Some(1));
+
+        let mid_char = page(5, 10, 3);
+        assert_eq!(mid_char.items, ["\u{e9}"]);
+        assert!(mid_char.truncated);
+        assert_eq!(mid_char.next_offset, None);
+
+        let all = page(0, 10, 4096);
+        assert_eq!(all.items, items);
+        assert!(!all.truncated);
+        assert_eq!(all.next_offset, None);
+
+        let short = "20260101-000000Z-1-000002";
+        seed_violations(&store, short, &["a", "b", "c"]);
+        std::fs::write(
+            store.run_dir(short).join("violations.jsonl"),
+            "\"a\"\n\"b\"\n",
+        )
+        .unwrap();
+        let Err(StoreError::Corrupt(_, msg)) = store.read_violations_page(short, 0, 10, 4096)
+        else {
+            panic!("a short sidecar must read as corrupt")
+        };
+        assert!(msg.contains("ended before"), "{msg}");
+
+        // The end page is known from the total alone; the sidecar is not
+        // opened for it.
+        std::fs::remove_file(store.run_dir(id).join("violations.jsonl")).unwrap();
+        let end = page(6, 10, 4096);
+        assert!(end.items.is_empty());
+        assert_eq!(end.next_offset, None);
+        assert!(!end.truncated);
+    }
+
+    /// Only an absent `runs/` lists as empty; an unreadable one is an error.
+    #[test]
+    fn list_reports_an_unreadable_runs_dir_and_only_absence_reads_empty() {
+        let scratch = Scratch::outside_repo("store-list-errors");
+        let store = Store::open(scratch.path());
+        assert!(store.list().unwrap().is_empty());
+        let dir = scratch.path().join(".panoptest");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("runs"), "").unwrap();
+        assert!(matches!(store.list(), Err(StoreError::Io(..))));
+    }
+
+    /// A run dir with no meta and no heartbeat (mid-allocation, or left by
+    /// a crash) is judged by its own age: kept while young, pruned once
+    /// past the grace window.
+    #[test]
+    fn prune_judges_a_metaless_dir_by_its_age() {
+        let scratch = Scratch::outside_repo("store-prune-metaless");
+        let store = Store::open(scratch.path());
+        let orphan = "20260101-000000Z-1-000001";
+        let newest = "20260101-000000Z-1-000009";
+        let protect = "20260101-000000Z-1-000010";
+        store.create_run_dir(orphan).unwrap();
+        seed(&store, newest, OffsetDateTime::now_utc(), true);
+        let t0 = store.clock();
+        store.prune_at(1, protect, &t0);
+        assert!(
+            store.run_dir(orphan).is_dir(),
+            "a young mid-write dir was pruned"
+        );
+        store.prune_at(1, protect, &at_fs(&t0, LIVE_GRACE_SECS + 60));
+        assert!(
+            !store.run_dir(orphan).exists(),
+            "an hour-old metaless dir stayed"
+        );
+    }
+
+    /// The status preview stops at exactly 2 KiB: four 512-byte items fit
+    /// to the byte, and a fifth of one byte does not.
+    #[test]
+    fn the_status_preview_is_capped_at_exactly_2_kib() {
+        let a = "a".repeat(512);
+        let mut preview = vec![a.clone(), a.clone(), a.clone(), a.clone(), "b".to_string()];
+        bound_preview(&mut preview);
+        assert_eq!(preview, [a.clone(), a.clone(), a.clone(), a]);
     }
 }
