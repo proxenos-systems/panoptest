@@ -834,6 +834,21 @@ fn mcp_get_output_validation_matches_the_cli() {
             "{label} was not refused: {response}"
         );
     }
+    // Validation must not over-refuse: head or tail alone is a legal read.
+    for (label, args) in [
+        ("head alone", json!({"run_id": id, "head": 1})),
+        ("tail alone", json!({"run_id": id, "tail": 1})),
+    ] {
+        let response = client.call_tool("get_output", args);
+        assert!(
+            response.get("error").is_none(),
+            "{label} was refused: {response}"
+        );
+        let text = response["result"]["structuredContent"]["text"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(text.contains("hello"), "{label}: {response}");
+    }
 }
 
 /// cancel_run reaches only this server's own children (the frozen "the
