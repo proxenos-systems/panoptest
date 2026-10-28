@@ -229,7 +229,11 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          # The root .claude/ goes too; the action restores main's copy.
+          # The root copies go too: the action snapshots root config paths
+          # into .claude-pr/ "for review agents", which would make a PR's
+          # root CLAUDE.md a nested one again. Its restore-config.ts (at the
+          # pin) deletes every root config path and then checks each out from
+          # main unconditionally, so main's root copies come back.
           find . -path ./.git -prune -o \
             \( -name CLAUDE.md -o -name CLAUDE.local.md -o -name AGENTS.md -o -name .claude \) \
             -print0 | xargs -0 rm -rf
@@ -329,8 +333,10 @@ jobs:
           if [ "$CONCLUSION" != success ] || ! grep -q '[^[:space:]]' "$body"; then
             msg="did not complete (conclusion: \`${CONCLUSION:-none}\`); nothing was reviewed. See the run."
           elif { [ -n "${OAUTH_TOKEN:-}" ] && grep -qF -- "$OAUTH_TOKEN" "$body"; } ||
-               grep -qE 'gh[opsur]_[A-Za-z0-9]{20,}|github_pat_|sk-ant-' "$body"; then
+               grep -qE 'gh[opsur]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{8,}|sk-ant-[A-Za-z0-9_-]{8,}' "$body"; then
             # A review that quotes a credential is an injection that worked.
+            # Each pattern needs a token body, so a review that only names a
+            # prefix (`sk-ant-`) is not withheld.
             msg="was withheld: its text contains something shaped like a credential. See the run, and review the PR's instruction files by hand."
           else
             ok=1
