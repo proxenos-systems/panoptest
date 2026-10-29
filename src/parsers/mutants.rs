@@ -34,7 +34,12 @@ pub fn prepare(run_dir: &Path, env: &mut BTreeMap<String, String>) -> Prep {
     Prep { artifacts }
 }
 
-pub fn parse(prep: &Prep, tool_exit: Option<i32>) -> ParseOutcome {
+pub fn parse(prep: &Prep, run_dir: &Path, tool_exit: Option<i32>) -> ParseOutcome {
+    // cargo itself exits 101 when cargo-mutants is not installed; without
+    // this the absent `mutants.out/` would read as `unparseable_output`.
+    if super::cargo_subcommand_missing(run_dir, tool_exit) {
+        return ParseOutcome::Broken(Reason::ToolMissing);
+    }
     match tool_exit {
         Some(4) => return ParseOutcome::Broken(Reason::BaselineFailed),
         Some(5) | Some(6) => return ParseOutcome::Broken(Reason::BadDiff),
@@ -189,29 +194,33 @@ mod tests {
     /// override a red baseline.
     #[test]
     fn baseline_red_exit_wins_over_any_artifacts() {
+        // An empty run dir: no stored stream for the cargo check to read.
+        let scratch = crate::test_support::scratch::Scratch::outside_repo("mutants-exit-codes");
         let prep = Prep {
             artifacts: fixture_dir("all-caught"),
         };
         assert!(matches!(
-            parse(&prep, Some(4)),
+            parse(&prep, scratch.path(), Some(4)),
             ParseOutcome::Broken(Reason::BaselineFailed)
         ));
     }
 
     #[test]
     fn diff_and_tool_exits_map_to_their_reasons() {
+        // An empty run dir: no stored stream for the cargo check to read.
+        let scratch = crate::test_support::scratch::Scratch::outside_repo("mutants-exit-codes");
         let prep = Prep {
             artifacts: fixture_dir("all-caught"),
         };
         for exit in [5, 6] {
             assert!(matches!(
-                parse(&prep, Some(exit)),
+                parse(&prep, scratch.path(), Some(exit)),
                 ParseOutcome::Broken(Reason::BadDiff)
             ));
         }
         for exit in [1, 70] {
             assert!(matches!(
-                parse(&prep, Some(exit)),
+                parse(&prep, scratch.path(), Some(exit)),
                 ParseOutcome::Broken(Reason::ToolError)
             ));
         }
@@ -232,5 +241,55 @@ mod tests {
         let _prep = prepare(run_dir, &mut env);
         let value = env.get("CARGO_MUTANTS_OUTPUT").unwrap();
         assert!(value.ends_with("artifacts"), "{value}");
+    }
+
+    /// cargo exits 101 when cargo-mutants is not installed and writes no
+    /// `mutants.out/`: that reads `tool_missing`, not `unparseable_output`.
+    #[test]
+    fn missing_cargo_mutants_reads_tool_missing() {
+        use crate::test_support::scratch::Scratch;
+
+        let scratch = Scratch::outside_repo("mutants-tool-missing");
+        let dir = scratch.path();
+        super::super::write_cargo_capture(dir, "no-such-command-mutants.txt");
+        let prep = Prep {
+            artifacts: dir.join("artifacts"),
+        };
+        assert!(matches!(
+            parse(&prep, dir, Some(101)),
+            ParseOutcome::Broken(Reason::ToolMissing)
+        ));
+        std::fs::write(dir.join("stderr.log"), "error: could not compile\n").unwrap();
+        assert!(matches!(
+            parse(&prep, dir, Some(101)),
+            ParseOutcome::Broken(Reason::UnparseableOutput)
+        ));
+    }
+
+    /// `generated` counts every outcome file. The captures have no
+    /// unviable mutant, so distinct non-zero counts in all four files are
+    /// built here (synthetic, in the captures' one-line-per-mutant format).
+    #[test]
+    fn generated_sums_all_four_outcomes() {
+        use crate::test_support::scratch::Scratch;
+
+        let scratch = Scratch::outside_repo("mutants-generated-sum");
+        let dir = scratch.path();
+        for (file, lines) in [
+            ("caught.txt", 1),
+            ("missed.txt", 1),
+            ("unviable.txt", 2),
+            ("timeout.txt", 1),
+        ] {
+            let text: String = (0..lines)
+                .map(|i| format!("src/lib.rs:{i}:1: replace f with g\n"))
+                .collect();
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        let ParseOutcome::Mutants { counts, .. } = parse_mutants_dir(dir) else {
+            panic!("expected Mutants");
+        };
+        assert_eq!(counts.generated, 5);
+        assert_eq!(counts.unviable, 2);
     }
 }

@@ -137,6 +137,9 @@ pub fn render_compact(record: &RunRecord) -> String {
         (VerdictKind::InstrumentError, Some(Reason::MutantTimeout)) => {
             " — incomplete: timed-out mutants have no verdict"
         }
+        (VerdictKind::InstrumentError, Some(Reason::ToolMissing)) => {
+            " — the suite's cargo subcommand is not installed (cargo's error is in stderr.log)"
+        }
         (VerdictKind::InstrumentError, _) => " — the run measured nothing",
         _ => "",
     };
@@ -347,6 +350,17 @@ mod tests {
         let text = render_compact(&record(v));
         assert!(text.contains("INSTRUMENT ERROR (zero_selected)"), "{text}");
         assert!(text.contains("— the run measured nothing"), "{text}");
+    }
+
+    /// A stranger without cargo-nextest is told what is missing, not that
+    /// their build failed.
+    #[test]
+    fn tool_missing_says_the_subcommand_is_not_installed() {
+        let mut v = verdict(VerdictKind::InstrumentError, Vec::new());
+        v.reason = Some(Reason::ToolMissing);
+        let text = render_compact(&record(v));
+        assert!(text.contains("INSTRUMENT ERROR (tool_missing)"), "{text}");
+        assert!(text.contains("cargo subcommand is not installed"), "{text}");
     }
 
     #[test]

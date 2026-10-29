@@ -88,6 +88,57 @@ fn init_scaffolds_then_refuses_overwrite() {
     );
 }
 
+/// The scaffold's example is a working registry once uncommented: a
+/// stranger's first edit must not be a debugging session (the 0.5 example
+/// gate named a suite the example never defined).
+#[test]
+fn init_example_loads_once_uncommented() {
+    let scratch = Scratch::new("init-example");
+    let out = bin()
+        .arg("init")
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let manifest = scratch.path().join("panoptest.toml");
+    let scaffold = std::fs::read_to_string(&manifest).unwrap();
+    // Uncomment the TOML lines (tables and `key = value`), leave the prose.
+    let uncommented: String = scaffold
+        .lines()
+        .map(|line| match line.strip_prefix("# ") {
+            Some(rest)
+                if rest.starts_with('[')
+                    || rest.split_once(" = ").is_some_and(|(key, _)| {
+                        key.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+                    }) =>
+            {
+                rest
+            }
+            _ => line,
+        })
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert_ne!(
+        uncommented, scaffold,
+        "the scaffold has an example to uncomment"
+    );
+    std::fs::write(&manifest, &uncommented).unwrap();
+    let list = bin()
+        .arg("list")
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&list.stdout);
+    assert_eq!(
+        list.status.code(),
+        Some(0),
+        "{uncommented}\nstderr: {}",
+        String::from_utf8_lossy(&list.stderr)
+    );
+    assert!(stdout.contains("tests"), "{stdout}");
+    assert!(stdout.contains("mutants"), "{stdout}");
+}
+
 #[test]
 fn list_prints_registered_suites() {
     let scratch = Scratch::new("list-suites");
@@ -868,4 +919,64 @@ fn an_artifact_budget_ends_a_runaway_run() {
         json["duration_secs"].as_f64().unwrap() < 30.0,
         "the budget, not the cap, must end it"
     );
+}
+
+/// `init --mcp` writes the Claude Code registration once, and never
+/// rewrites a `.mcp.json` that already exists.
+#[test]
+fn init_mcp_writes_the_registration_but_never_overwrites() {
+    let scratch = Scratch::new("init-mcp");
+    let out = bin()
+        .args(["init", "--mcp"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let written = std::fs::read_to_string(scratch.path().join(".mcp.json")).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&written).unwrap();
+    assert_eq!(json["mcpServers"]["panoptest"]["command"], "panoptest");
+    assert_eq!(json["mcpServers"]["panoptest"]["args"][0], "mcp");
+
+    let other = Scratch::new("init-mcp-existing");
+    let theirs = "{\"mcpServers\": {\"other\": {\"command\": \"x\"}}}\n";
+    std::fs::write(other.path().join(".mcp.json"), theirs).unwrap();
+    let out = bin()
+        .args(["init", "--mcp"])
+        .current_dir(other.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        std::fs::read_to_string(other.path().join(".mcp.json")).unwrap(),
+        theirs
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("left unchanged"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+/// A repo initialised before MCP can add it later: `init --mcp` leaves the
+/// existing registry alone and still writes `.mcp.json`, where plain
+/// `init` refuses.
+#[test]
+fn init_mcp_in_an_initialised_repo_adds_only_the_registration() {
+    let scratch = Scratch::new("init-mcp-later");
+    let manifest = scratch.path().join("panoptest.toml");
+    let theirs = "schema = 1\n\n[suite.t]\ncmd = [\"true\"]\nparser = \"generic\"\n";
+    std::fs::write(&manifest, theirs).unwrap();
+    let out = bin()
+        .args(["init", "--mcp"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(std::fs::read_to_string(&manifest).unwrap(), theirs);
+    assert!(scratch.path().join(".mcp.json").is_file());
 }
