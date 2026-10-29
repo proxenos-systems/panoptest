@@ -539,6 +539,19 @@ mod tests {
         assert!(matches!(err, ConfigError::Parse(_)), "{err}");
     }
 
+    /// A dotted key may extend a table a deeper header created implicitly,
+    /// as the TOML spec allows. Accepted since the toml 1.x update; 0.9
+    /// refused it as a duplicate key (an additive change, see CHANGELOG).
+    #[test]
+    fn a_dotted_key_extends_an_implicitly_created_suite() {
+        let text = "schema = 1\n\n[suite.a.env]\nK = \"v\"\n\n[suite]\n\
+                    a.cmd = [\"x\"]\na.parser = \"generic\"\n";
+        let (_, suites, _) = parse_registry(text).unwrap();
+        let a = &suites["a"];
+        assert_eq!(a.cmd, ["x"]);
+        assert_eq!(a.env.get("K").map(String::as_str), Some("v"));
+    }
+
     // Honesty test 6 (config half): the discriminate contract needs proof of
     // selection, which a generic parser cannot give.
     #[test]
