@@ -651,6 +651,15 @@ fn read_excerpt_from_the_start_never_seeks() {
         offset: 0,
     };
     let excerpt = read_excerpt(&store, id, StreamKind::Artifact, Some("pipe"), &selection);
+    // A read that failed before opening the FIFO leaves the writer blocked
+    // in open(): open a reader here, held until the join, to release it.
+    let _release = excerpt.is_err().then(|| {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&fifo)
+    });
     let written = writer.join().unwrap();
     assert_eq!(excerpt.unwrap().text, "a\nb\n");
     written.unwrap();
@@ -1016,7 +1025,7 @@ fn a_spawn_failure_names_the_searched_path_in_the_run_store() {
 
 /// An opt-in artifact budget ends a run that would otherwise write without
 /// bound, and the record names why. The writer never stops on its own;
-/// without the budget only the 60 s cap would end it, as `timeout`.
+/// without the budget only the suite's 10 s timeout would end it.
 #[cfg(unix)]
 #[test]
 fn an_artifact_budget_ends_a_runaway_run() {

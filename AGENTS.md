@@ -64,10 +64,11 @@ failure panoptest exists to catch.
   diff-scoped sweeps on every change keep it. CI runs a focused gate on
   `src/verdict.rs` (`check integrity`) and, once it lands, the same
   diff-scoped gate on each PR. A diff with no mutable code reads
-  `instrument_error` (`unparseable_output`), with "Diff changes no Rust
-  source files" or (for comment-only edits) "No mutants to filter" in the
-  run's logs. Only those two messages mean there is nothing to sweep; any
-  other `instrument_error` is a failure.
+  `instrument_error` (`unparseable_output`), with one of three messages in
+  the run's logs: "Diff file is empty" (the branch changes no `src/*.rs`
+  file), "Diff changes no Rust source files", or "No mutants to filter" (a
+  comment- or test-only edit). Only those three mean there is nothing to
+  sweep; any other `instrument_error` is a failure.
 - **Moving code counts as changing it.** Moved lines are in the diff, so
   they are mutated again in their new place, and any gap they carried comes
   with them.
