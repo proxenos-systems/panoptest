@@ -1,3 +1,13 @@
+# A hang fails in about 10 s instead of stalling the run. The end-to-end
+# binary builds fixture crates (up to ~70 s on a cold CI runner), so it gets
+# five minutes.
+[profile.default]
+slow-timeout = { period = "5s", terminate-after = 2 }
+
+[[profile.default.overrides]]
+filter = "binary(e2e)"
+slow-timeout = { period = "60s", terminate-after = 5 }
+
 # Junit is on so the self-host suites exercise panoptest's junit-first
 # parsing path (the report lands at target/nextest/<profile>/junit.xml).
 [profile.default.junit]
