@@ -29,6 +29,11 @@ First-run fixes ahead of the first public release. Records stay
   byte cap cuts a line inside a multi-byte character no longer ends that
   line with a newline, which passed the cut line off as whole. It now ends
   exactly as a forward read of the same line does.
+- A registry may extend a suite with dotted keys after a deeper header
+  created it implicitly (`[suite.a.env]`, then `[suite]` with
+  `a.cmd = …`), as the TOML spec allows. It was refused as a duplicate key
+  before the update to toml 1.x. Additive: nothing accepted before is
+  refused now, but such a registry does not load in 0.5 or earlier.
 - The README gains a Quickstart with prerequisites and the tested tool
   versions, a CLI reference, platform notes, and a Stability section naming
   the surfaces frozen until 1.0.
