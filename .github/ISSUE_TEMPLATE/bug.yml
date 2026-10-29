@@ -1,0 +1,58 @@
+name: Bug report
+description: panoptest did something wrong, or read a run wrongly.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. A security problem goes through private
+        vulnerability reporting instead (see SECURITY.md), not here.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened, and what you expected
+      description: The command or MCP call you ran, what panoptest reported, and what it should have reported.
+    validations:
+      required: true
+  - type: input
+    id: panoptest-version
+    attributes:
+      label: panoptest version
+      description: Output of `panoptest --version`.
+      placeholder: panoptest 0.5.0
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: macOS 15.5 (arm64) / Ubuntu 24.04 / Windows 11
+    validations:
+      required: true
+  - type: input
+    id: tool-versions
+    attributes:
+      label: cargo-nextest and cargo-mutants versions
+      description: Output of `cargo nextest --version` and `cargo mutants --version`, or "not installed".
+    validations:
+      required: true
+  - type: textarea
+    id: run-record
+    attributes:
+      label: The run record
+      description: |
+        Output of `panoptest show <run-id> --json` for the run in question
+        (`panoptest runs` lists the ids). Check it for anything you would
+        rather not post, such as local paths.
+      render: json
+  - type: textarea
+    id: registry
+    attributes:
+      label: The suite's registry entry
+      description: The `[suite.…]` (and `[gate.…]`) table from `panoptest.toml`, if relevant.
+      render: toml
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: Relevant lines of the run's `stderr.log` / `stdout.log` (`panoptest output <run-id> --stream stderr --tail 40`), the MCP client in use, and so on.
