@@ -5,6 +5,22 @@
 > Sections marked **FROZEN** are contract; changing one is a deliberate
 > decision recorded in this file, not a refactor.
 
+## v0.6 contract amendments — 2026-10-28
+
+Records stay `schema = 1`; the addition is additive. It supersedes
+conflicting text below:
+
+- **A new `Reason` string, `tool_missing`** (additive to the contract
+  vocabulary). cargo exits 101 when it cannot find a subcommand, which is
+  also nextest's `BUILD_FAILED` code, so a missing cargo-nextest read
+  `build_failed` and a missing cargo-mutants read `unparseable_output`. At
+  exit 101 both parsers now look first for cargo's own
+  ``error: no such command: `<name>` `` line and report
+  `InstrumentError(tool_missing)`; the text output says the suite's cargo
+  subcommand is not installed. Nothing was tested and the suite's build was
+  never attempted. The fixtures capture cargo's message with and without
+  ANSI colour (`tests/fixtures/cargo/`).
+
 ## v0.5 contract amendments — 2026-10-04
 
 A field run — agents driving panoptest over MCP against a few dozen
