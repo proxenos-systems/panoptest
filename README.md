@@ -4,7 +4,7 @@
 [![crates.io](https://img.shields.io/crates/v/panoptest)](https://crates.io/crates/panoptest)
 [![docs.rs](https://img.shields.io/docsrs/panoptest)](https://docs.rs/panoptest)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
-[![MSRV](https://img.shields.io/crates/msrv/panoptest)](Cargo.toml)
+[![MSRV 1.88](https://img.shields.io/badge/MSRV-1.88-blue)](Cargo.toml)
 
 > πανόπτης, "all-seeing" — evidence-grade test orchestration for agent-driven
 > development.
@@ -335,8 +335,8 @@ Neighbouring projects cover parts of this, as each describes itself:
 - **[verdict-mcp](https://github.com/Dgotlieb/verdict-mcp)** replaces an
   agent's `pytest` shell-outs with an MCP server: compact typed verdicts,
   failure fingerprints with a `preexisting` flag, tests selected by the
-  working-tree diff, runs in an ephemeral container, and full tracebacks on
-  demand. It covers Python (pytest, plus ruff and mypy); for a Python
+  working-tree diff, runs in an ephemeral container by default, and full
+  tracebacks on demand. It covers Python (pytest, plus ruff and mypy); for a Python
   project it is the closer fit.
 - **[mcp-testbed](https://github.com/anthonys1760/mcp-testbed)** gives an
   agent an isolated workspace and a deterministic pass/fail verdict over

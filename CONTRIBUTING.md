@@ -41,8 +41,11 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
 cargo run --locked -- check verify     # panoptest runs its own suites
 ```
 
-CI runs the same on Linux, macOS and Windows with `CARGO_TERM_COLOR=always`.
-If your change reads tool output, run its tests with that set too.
+CI runs these on Linux, macOS and Windows with `CARGO_TERM_COLOR=always`,
+except that it runs the `self-tests` suite (`cargo run -- run self-tests`)
+where this list has `check verify`; the e2e tests still run there, through
+`cargo nextest run`. If your change reads tool output, run its tests with
+`CARGO_TERM_COLOR=always` set too.
 
 ### The self-hosting gates
 
