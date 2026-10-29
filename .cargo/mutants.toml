@@ -1,0 +1,10 @@
+# cargo-mutants configuration. The panoptest.toml suites pass
+# --test-tool=nextest too; this makes a direct `cargo mutants` run match.
+test_tool = "nextest"
+
+# Every exclusion carries a one-line reason, and only a maintainer adds one
+# (AGENTS.md, "Mutation testing").
+exclude_re = [
+    # D5: the join only orders one harmless last beat; unobservable without a test-only hook.
+    'replace <impl Drop for Heartbeat>::drop with \(\)',
+]

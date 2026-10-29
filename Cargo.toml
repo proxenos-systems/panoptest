@@ -41,3 +41,9 @@ toml = "0.9"
 # Process-group kills (killpg) and SIGINT/SIGTERM forwarding in the runner —
 # std exposes process_group() for the spawn side but no group kill.
 libc = "0.2"
+
+[lints.clippy]
+# Leftover debugging and stubs; `clippy -D warnings` makes these errors.
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"

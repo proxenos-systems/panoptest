@@ -80,7 +80,14 @@ fn init_scaffolds_then_refuses_overwrite() {
         .output()
         .unwrap();
     assert_eq!(again.status.code(), Some(1));
-    // The gitignore line is appended at most once.
+    // The gitignore line is appended at most once. Plain `init` refused
+    // above before touching .gitignore; `init --mcp` does reach it.
+    let again = bin()
+        .args(["init", "--mcp"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(again.status.code(), Some(0));
     let gitignore = std::fs::read_to_string(scratch.path().join(".gitignore")).unwrap();
     assert_eq!(
         gitignore.lines().filter(|l| *l == "/.panoptest/").count(),
@@ -144,7 +151,9 @@ fn list_prints_registered_suites() {
     let scratch = Scratch::new("list-suites");
     std::fs::write(
         scratch.path().join("panoptest.toml"),
-        "schema = 1\n\n[suite.demo]\ncmd = [\"cargo\", \"--version\"]\nparser = \"generic\"\ndescription = \"a demo suite\"\n",
+        "schema = 1\n\n[suite.demo]\ncmd = [\"cargo\", \"--version\"]\nparser = \"generic\"\ndescription = \"a demo suite\"\n\n\
+         [suite.per_file]\ncmd = [\"echo\", \"{file}\"]\nparams = [\"file\"]\nparser = \"generic\"\n\n\
+         [gate.verify]\nsuites = [\"demo\", \"per_file\"]\n",
     )
     .unwrap();
     let out = bin()
@@ -154,9 +163,42 @@ fn list_prints_registered_suites() {
         .unwrap();
     assert_eq!(out.status.code(), Some(0));
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("demo"), "{text}");
-    assert!(text.contains("generic/pass"), "{text}");
-    assert!(text.contains("a demo suite"), "{text}");
+    // Params are shown exactly where declared; a gate's are its members'.
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "demo      generic/pass  \u{2014} a demo suite",
+            "per_file  generic/pass  params: file",
+            "verify  gate  suites: demo, per_file  params: file",
+        ],
+        "{text}"
+    );
+}
+
+/// A registry with suites but no gates lists its suites, and only an
+/// empty one says nothing is registered.
+#[test]
+fn list_without_gates_still_lists_suites() {
+    let scratch = Scratch::new("list-no-gates");
+    let manifest = scratch.path().join("panoptest.toml");
+    std::fs::write(
+        &manifest,
+        "schema = 1\n\n[suite.demo]\ncmd = [\"true\"]\nparser = \"generic\"\n",
+    )
+    .unwrap();
+    let list = || {
+        bin()
+            .arg("list")
+            .current_dir(scratch.path())
+            .output()
+            .unwrap()
+    };
+    let text = String::from_utf8(list().stdout).unwrap();
+    assert_eq!(text, "demo  generic/pass\n");
+    std::fs::write(&manifest, "schema = 1\n").unwrap();
+    let text = String::from_utf8(list().stdout).unwrap();
+    assert!(text.starts_with("no suites registered in "), "{text}");
 }
 
 fn seed_run(store: &Store, id: &str, finished: bool, started: OffsetDateTime) {
@@ -397,6 +439,8 @@ suites = ["first", "stop", "never"]
     assert_eq!(json["state"], "finished");
     assert_eq!(json["target"]["kind"], "gate");
     assert_eq!(json["verdict"]["kind"], "violated");
+    // All members are generic, so the gate's evidence is weak too.
+    assert_eq!(json["verdict"]["evidence"], "weak");
     let members = json["target"]["members"].as_array().unwrap();
     assert_eq!(members[0]["state"], "finished");
     assert_eq!(members[0]["verdict"]["kind"], "met");
@@ -447,6 +491,9 @@ fn run_timeout_is_instrument_error() {
     assert_eq!(out.status.code(), Some(4));
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(json["verdict"]["reason"], "timeout");
+    // A killed run is never parsed: its evidence is the kill, not the
+    // generic parser's weak exit-code reading.
+    assert_eq!(json["verdict"]["evidence"], "strong");
 }
 
 /// `run --json` and a later `show --json` emit the same canonical
@@ -547,6 +594,76 @@ fn print_run_id_never_released_on_usage_error() {
         !stderr.lines().any(id_shaped),
         "an id was released on a usage error: {stderr}"
     );
+}
+
+/// `Selection.offset` is for forward reads; a tail read ignores it (the
+/// library contract — the CLI never sends one and MCP refuses the pair).
+#[test]
+fn read_excerpt_tail_ignores_offset() {
+    use panoptest::output::{Selection, StreamKind, read_excerpt};
+
+    let scratch = Scratch::new("output-tail-offset");
+    let store = Store::open(scratch.path());
+    let id = "20260101-000000Z-7-000001";
+    seed_run(&store, id, true, OffsetDateTime::now_utc());
+    std::fs::write(store.run_dir(id).join("stdout.log"), "a\nb\nc\n").unwrap();
+    let selection = Selection {
+        grep: None,
+        head: None,
+        tail: Some(3),
+        max_bytes: None,
+        offset: 2,
+    };
+    let excerpt = read_excerpt(&store, id, StreamKind::Stdout, None, &selection).unwrap();
+    assert_eq!(excerpt.text, "a\nb\nc\n");
+}
+
+/// A forward read from the start never seeks, so a stream that cannot seek
+/// (a FIFO a tool left in artifacts/) still reads. Discriminates against
+/// seeking at offset 0, which fails there with ESPIPE.
+#[cfg(unix)]
+#[test]
+fn read_excerpt_from_the_start_never_seeks() {
+    use panoptest::output::{Selection, StreamKind, read_excerpt};
+
+    let scratch = Scratch::new("output-fifo");
+    let store = Store::open(scratch.path());
+    let id = "20260101-000000Z-7-000002";
+    seed_run(&store, id, true, OffsetDateTime::now_utc());
+    let artifacts = store.run_dir(id).join("artifacts");
+    std::fs::create_dir_all(&artifacts).unwrap();
+    let fifo = artifacts.join("pipe");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success(), "mkfifo failed");
+    // Opening either end blocks until the other opens: write from a thread.
+    let writer = {
+        let fifo = fifo.clone();
+        std::thread::spawn(move || std::fs::write(fifo, "a\nb\n"))
+    };
+    let selection = Selection {
+        grep: None,
+        head: None,
+        tail: None,
+        max_bytes: None,
+        offset: 0,
+    };
+    let excerpt = read_excerpt(&store, id, StreamKind::Artifact, Some("pipe"), &selection);
+    // A read that returned without opening the FIFO leaves the writer
+    // blocked in open(): open a reader here, held until the join, to release
+    // it (harmless when the read did open it: the writer is done).
+    let _release = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&fifo)
+    };
+    let written = writer.join().unwrap();
+    assert_eq!(excerpt.unwrap().text, "a\nb\n");
+    written.unwrap();
 }
 
 #[test]
@@ -658,7 +775,24 @@ fn sigint_kills_group_and_leaves_no_verdict() {
     // itself spawned and owns.
     let sent = unsafe { libc::kill(cli.id() as libc::pid_t, libc::SIGINT) };
     assert_eq!(sent, 0, "sending SIGINT to the CLI failed");
-    let status = cli.wait().unwrap();
+    // Bounded: a CLI that ignores the signal would otherwise wait out the
+    // tool's `sleep 60`, past cargo-mutants' test timeout.
+    let bg_pid_hint = bg_pid.trim().parse::<libc::pid_t>().ok();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = cli.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = cli.kill();
+            if let Some(pid) = bg_pid_hint {
+                // SAFETY: cleanup of the background sleep this test started.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+            panic!("the CLI ignored the forwarded SIGINT");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
     assert_eq!(status.signal(), Some(2), "CLI should die BY the signal");
 
     // The whole tool group died with it (retry: delivery is asynchronous)...
@@ -891,8 +1025,9 @@ fn a_spawn_failure_names_the_searched_path_in_the_run_store() {
 }
 
 /// An opt-in artifact budget ends a run that would otherwise write without
-/// bound, and the record names why. The writer never stops on its own;
-/// without the budget only the 60 s cap would end it, as `timeout`.
+/// bound, and the record names why. The writer stops by itself after 20 s
+/// or 4M lines, so a broken kill leaves no orphan writing for hours; it is
+/// a copy of `BOUNDED_WRITER` in src/runner.rs, kept in step with it.
 #[cfg(unix)]
 #[test]
 fn an_artifact_budget_ends_a_runaway_run() {
@@ -900,9 +1035,12 @@ fn an_artifact_budget_ends_a_runaway_run() {
     write_registry(
         scratch.path(),
         "[suite.runaway]\n\
-         cmd = [\"sh\", \"-c\", \"while :; do echo panoptest-budget; done\"]\n\
+         cmd = [\"sh\", \"-c\", \"end=$(($(date +%s) + 20)); n=0; \
+         while [ $n -lt 4000 ] && [ \\\"$(date +%s)\\\" -lt \\\"$end\\\" ]; do \
+         i=0; while [ $i -lt 1000 ]; do echo panoptest-budget; i=$((i + 1)); done; \
+         n=$((n + 1)); done\"]\n\
          parser = \"generic\"\n\
-         timeout = \"60s\"\n\
+         timeout = \"10s\"\n\
          artifact_budget = \"64K\"\n",
     );
     let out = bin()
@@ -915,9 +1053,22 @@ fn an_artifact_budget_ends_a_runaway_run() {
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(json["verdict"]["kind"], "instrument_error");
     assert_eq!(json["verdict"]["reason"], "artifact_budget_exceeded");
+    assert_eq!(json["verdict"]["evidence"], "strong");
     assert!(
-        json["duration_secs"].as_f64().unwrap() < 30.0,
+        json["duration_secs"].as_f64().unwrap() < 10.0,
         "the budget, not the cap, must end it"
+    );
+    // Killed, not just reported: nothing writes once the run is over.
+    let stdout_log = scratch
+        .path()
+        .join(json["run_dir"].as_str().unwrap())
+        .join("stdout.log");
+    let written = std::fs::metadata(&stdout_log).unwrap().len();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(
+        std::fs::metadata(&stdout_log).unwrap().len(),
+        written,
+        "the writer outlived the run"
     );
 }
 

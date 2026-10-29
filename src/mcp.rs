@@ -52,7 +52,7 @@
 //! error: the spec reserves protocol errors for malformed requests, and
 //! clients treat them as a broken server (some circuit-break the tools
 //! after a few, locking them away precisely when the agent most needs to
-//! read the error). See [`ResolutionError`].
+//! read the error). See `ResolutionError`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -554,7 +554,9 @@ fn percent_decode(input: &str) -> Option<String> {
         if byte == b'%' {
             let hi = hex_nibble(bytes.next()?)?;
             let lo = hex_nibble(bytes.next()?)?;
-            out.push((hi << 4) | lo);
+            // Arithmetic, not `(hi << 4) | lo`: the nibbles never overlap,
+            // so `|` and `^` agree and a mutant swapping them is invisible.
+            out.push(hi * 16 + lo);
         } else {
             out.push(byte);
         }
@@ -863,18 +865,7 @@ impl PanoptestMcp {
                 }))
             }
             Ok(Ok(first)) => {
-                let mut message = first.unwrap_or_default();
-                while message.len() < 8192 {
-                    match tokio::time::timeout(EXIT_TIMEOUT, lines.next_line()).await {
-                        Ok(Ok(Some(line))) => {
-                            if !message.is_empty() {
-                                message.push('\n');
-                            }
-                            message.push_str(&line);
-                        }
-                        _ => break,
-                    }
-                }
+                let mut message = drain_refusal(first, &mut lines).await;
                 let _ = tokio::time::timeout(EXIT_TIMEOUT, child.wait()).await;
                 if message.is_empty() {
                     message = "the runner exited without releasing a run id".to_string();
@@ -967,6 +958,28 @@ fn assert_expected_branch(bound: &Bound, expected: &str) -> Result<(), ErrorData
             Some(_) => Ok(()),
         },
     }
+}
+
+/// The CLI's refusal before it released a run id: its first stderr line
+/// and every line after it, joined, until the stream ends, a line is slow
+/// to come, or 8 KiB have been gathered.
+async fn drain_refusal<R: tokio::io::AsyncBufRead + Unpin>(
+    first: Option<String>,
+    lines: &mut tokio::io::Lines<R>,
+) -> String {
+    let mut message = first.unwrap_or_default();
+    while message.len() < 8192 {
+        match tokio::time::timeout(EXIT_TIMEOUT, lines.next_line()).await {
+            Ok(Ok(Some(line))) => {
+                if !message.is_empty() {
+                    message.push('\n');
+                }
+                message.push_str(&line);
+            }
+            _ => break,
+        }
+    }
+    message
 }
 
 /// The finish stamp is the record's own: stamped and verdict-bearing means
@@ -1418,6 +1431,19 @@ mod tests {
 
     #[test]
     fn file_uris_decode_to_paths() {
+        // Hex letters in both cases, as a two-byte UTF-8 character: any
+        // wrong nibble breaks the sequence. (`b` alone would not do — a
+        // `byte / 97 + 10` mutant happens to get it right.)
+        assert_eq!(
+            file_uri_to_path("file:///tmp/caf%C3%A9"),
+            Some(PathBuf::from("/tmp/café")),
+            "uppercase hex"
+        );
+        assert_eq!(
+            file_uri_to_path("file:///tmp/caf%c3%a9"),
+            Some(PathBuf::from("/tmp/café")),
+            "lowercase hex"
+        );
         assert_eq!(
             file_uri_to_path("file:///Users/dev/repo"),
             Some(PathBuf::from("/Users/dev/repo"))
@@ -1468,5 +1494,48 @@ mod tests {
         ] {
             assert_eq!(file_uri_to_path(uri), None, "{uri}");
         }
+    }
+
+    fn drain(first: &str, rest: &'static [u8]) -> String {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let mut lines = tokio::io::BufReader::new(rest).lines();
+            drain_refusal(Some(first.to_string()), &mut lines).await
+        })
+    }
+
+    /// A multi-line refusal arrives whole, line breaks kept, up to the
+    /// 8 KiB cap and no further.
+    #[test]
+    fn a_pre_id_refusal_relays_every_line_up_to_the_cap() {
+        assert_eq!(
+            drain("error: one", b"two\nthree\n"),
+            "error: one\ntwo\nthree"
+        );
+        let at_cap = "x".repeat(8192);
+        assert_eq!(drain(&at_cap, b"more\n"), at_cap);
+        let under = "x".repeat(8191);
+        assert_eq!(drain(&under, b"y\n"), format!("{under}\ny"));
+    }
+
+    /// With the child known dead, only a stamped record that carries a
+    /// verdict reads finished; either half alone reads interrupted.
+    #[test]
+    fn a_dead_child_reads_finished_only_with_stamp_and_verdict() {
+        let raw = r#"{"schema":1,"run_id":"20260101-000000Z-1-000001",
+            "target":{"kind":"suite","name":"t","argv":["true"],"cwd":".","env_names":[]},
+            "started":"2026-01-01T00:00:00Z","finished":"2026-01-01T00:00:01Z",
+            "duration_secs":1.0,"tool_exit":0,
+            "verdict":{"kind":"met","evidence":"weak","counts":{},"violations_total":0,"violations":[]}}"#;
+        let mut record: RunRecord = serde_json::from_str(raw).unwrap();
+        assert_eq!(finished_or_interrupted(&record), RunState::Finished);
+        let verdict = record.verdict.take();
+        assert_eq!(finished_or_interrupted(&record), RunState::Interrupted);
+        record.verdict = verdict;
+        record.finished = None;
+        assert_eq!(finished_or_interrupted(&record), RunState::Interrupted);
     }
 }

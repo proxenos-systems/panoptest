@@ -112,6 +112,33 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// small beside any budget worth setting.
 pub const BUDGET_SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 
+/// When the run dir is next measured: once per [`BUDGET_SAMPLE_INTERVAL`],
+/// the first a full interval after the start.
+struct BudgetSampler {
+    next: Instant,
+}
+
+impl BudgetSampler {
+    fn new(start: Instant) -> Self {
+        Self {
+            next: start + BUDGET_SAMPLE_INTERVAL,
+        }
+    }
+
+    fn due(&mut self, now: Instant) -> bool {
+        if now < self.next {
+            return false;
+        }
+        self.next = now + BUDGET_SAMPLE_INTERVAL;
+        true
+    }
+}
+
+/// A budget is a ceiling the run may reach, not one it must stay under.
+fn over_budget(bytes: u64, budget: u64) -> bool {
+    bytes > budget
+}
+
 /// Bytes under `dir`, files only, symlinks not followed. Entries that
 /// vanish or cannot be read mid-walk are skipped: the tool is still writing.
 pub fn dir_bytes(dir: &Path) -> u64 {
@@ -183,15 +210,14 @@ fn kill_tree(child: &mut Child) {
     #[cfg(unix)]
     {
         // The tool is its own group leader (`process_group(0)` at spawn), so
-        // its pid names the group. Any failure (ESRCH: the group is already
-        // gone) falls back to the direct kill; the wait below reaps either
-        // way.
+        // its pid names the group. The direct kill always follows: the
+        // backstop when killpg fails (ESRCH: the group is already gone), and
+        // harmless after it succeeds (the child is unreaped until the wait
+        // below, so its pid cannot have been reused).
         // SAFETY: killpg only sends a signal; the pgid is the child's own
         // group, created fresh at spawn, never this process's.
-        let rc = unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
-        if rc != 0 {
-            let _ = child.kill();
-        }
+        let _ = unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
+        let _ = child.kill();
     }
     #[cfg(windows)]
     {
@@ -270,7 +296,7 @@ pub fn execute_with_pid_mirror(
         let _ = std::fs::write(path, &pid);
     }
 
-    let mut next_sample = started + BUDGET_SAMPLE_INTERVAL;
+    let mut sampler = BudgetSampler::new(started);
     loop {
         if let Some(status) = child.try_wait().map_err(RunnerError::Wait)? {
             return Ok(RawResult {
@@ -281,18 +307,16 @@ pub fn execute_with_pid_mirror(
             });
         }
         if let Some(budget) = spec.artifact_budget
-            && Instant::now() >= next_sample
+            && sampler.due(Instant::now())
+            && over_budget(dir_bytes(run_dir), budget)
         {
-            next_sample = Instant::now() + BUDGET_SAMPLE_INTERVAL;
-            if dir_bytes(run_dir) > budget {
-                kill_tree(&mut child);
-                return Ok(RawResult {
-                    tool_exit: None,
-                    timed_out: false,
-                    budget_exceeded: true,
-                    duration_secs: started.elapsed().as_secs_f64(),
-                });
-            }
+            kill_tree(&mut child);
+            return Ok(RawResult {
+                tool_exit: None,
+                timed_out: false,
+                budget_exceeded: true,
+                duration_secs: started.elapsed().as_secs_f64(),
+            });
         }
         #[cfg(unix)]
         if let Some(sig) = signals::pending() {
@@ -317,6 +341,15 @@ pub fn execute_with_pid_mirror(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Writes past any test budget, then stops by itself after 20 s or 4M
+    /// lines (~68 MB), so a broken kill leaves no orphan writing for hours.
+    /// tests/core.rs carries a copy; keep the two in step.
+    #[cfg(unix)]
+    const BOUNDED_WRITER: &str = "end=$(($(date +%s) + 20)); n=0; \
+        while [ $n -lt 4000 ] && [ \"$(date +%s)\" -lt \"$end\" ]; do \
+        i=0; while [ $i -lt 1000 ]; do echo panoptest-budget; i=$((i + 1)); done; \
+        n=$((n + 1)); done";
 
     fn scratch(name: &str) -> PathBuf {
         let dir =
@@ -413,22 +446,25 @@ mod tests {
     }
 
     /// A run that writes past its budget is killed — process group and
-    /// all — and says why, instead of filling the disk. The writer here
-    /// never stops on its own, so only the budget can end it.
+    /// all — and says why, instead of filling the disk. A writer that ended
+    /// by itself would leave `tool_exit` set and the budget unfired.
     #[test]
     fn an_artifact_budget_kills_a_run_that_outgrows_it() {
         let dir = scratch("budget");
         #[cfg(unix)]
         // A shell loop, not `yes`: `yes` can write gigabytes within one
         // sample interval, and the overshoot would land on the test disk.
-        let writer: &[&str] = &["sh", "-c", "while :; do echo panoptest-budget; done"];
+        let writer: &[&str] = &["sh", "-c", BOUNDED_WRITER];
         #[cfg(windows)]
+        // Bounded too (1M lines, ~17 MB), for the same reason.
         let writer: &[&str] = &[
             "cmd",
             "/c",
-            "for /l %i in (0,0,1) do @echo panoptest-budget",
+            "for /l %i in (1,1,1000000) do @echo panoptest-budget",
         ];
-        let mut spec = spec(writer, &dir, Some(Duration::from_secs(60)));
+        // The cap stays under cargo-mutants' ~43 s test timeout, so a
+        // broken budget fails this test instead of timing the run out.
+        let mut spec = spec(writer, &dir, Some(Duration::from_secs(10)));
         spec.artifact_budget = Some(64 * 1024);
         let result = execute(&spec, &dir).unwrap();
         assert!(result.budget_exceeded, "the budget never fired");
@@ -436,6 +472,9 @@ mod tests {
         assert_eq!(result.tool_exit, None);
         let written = dir_bytes(&dir);
         assert!(written > 64 * 1024, "{written}");
+        // Killed, not just reported: nothing writes once the run is over.
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(dir_bytes(&dir), written, "the writer outlived the run");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -447,7 +486,42 @@ mod tests {
         std::fs::write(dir.join("a/b/two"), [0u8; 32]).unwrap();
         assert_eq!(dir_bytes(&dir), 42);
         assert_eq!(dir_bytes(&dir.join("missing")), 0);
+        // A symlink is not followed: what it points at is not the run's.
+        #[cfg(unix)]
+        {
+            let outside = scratch("dir-bytes-outside");
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::write(outside.join("big"), [0u8; 1000]).unwrap();
+            std::os::unix::fs::symlink(outside.join("big"), dir.join("link")).unwrap();
+            let counted = dir_bytes(&dir);
+            let _ = std::fs::remove_dir_all(&outside);
+            assert_eq!(counted, 42, "the link target was counted");
+        }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Sampled once per interval, never at the start; a run dir exactly at
+    /// its budget is within it.
+    #[test]
+    fn the_budget_is_sampled_once_per_interval_and_equal_is_within_it() {
+        let t0 = Instant::now();
+        let mut sampler = BudgetSampler::new(t0);
+        assert!(!sampler.due(t0));
+        assert!(!sampler.due(t0 + Duration::from_millis(999)));
+        assert!(sampler.due(t0 + Duration::from_secs(1)));
+        assert!(!sampler.due(t0 + Duration::from_millis(1500)));
+        assert!(sampler.due(t0 + Duration::from_secs(2)));
+        assert!(!over_budget(64, 64));
+        assert!(over_budget(65, 64));
+    }
+
+    /// A backslash names a directory only on Windows; elsewhere it is part
+    /// of a file name, and the name is looked up on PATH.
+    #[test]
+    fn a_backslash_names_a_path_only_on_windows() {
+        let env = BTreeMap::from([("PATH".to_string(), "/only/here".to_string())]);
+        let expected = (!cfg!(windows)).then(|| "/only/here".to_string());
+        assert_eq!(searched_path(r"dir\tool", &env), expected);
     }
 
     #[test]

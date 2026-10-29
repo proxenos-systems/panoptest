@@ -56,17 +56,16 @@ pub struct Excerpt {
 }
 
 /// Largest index `<= index` that lands on a char boundary of `s`.
-/// (`str::floor_char_boundary` is still unstable; a char is at most 4 bytes,
-/// so this loop takes at most 3 steps.)
+/// (`str::floor_char_boundary` is not stable at the 1.88 MSRV. A search,
+/// not a decrementing loop: nothing here can spin.)
 fn floor_char_boundary(s: &str, index: usize) -> usize {
     if index >= s.len() {
         return s.len();
     }
-    let mut i = index;
-    while !s.is_char_boundary(i) {
-        i -= 1;
-    }
-    i
+    (0..=index)
+        .rev()
+        .find(|&i| s.is_char_boundary(i))
+        .unwrap_or(0)
 }
 
 /// Reject absolute paths and any non-plain component (`..`, prefixes):
@@ -221,16 +220,14 @@ fn stream_excerpt(
                 continue;
             }
             let original_len = line.len();
-            if let Some(cap) = selection.max_bytes
-                && line.len() > cap
-            {
+            // Bounds memory: `tail N` never holds N long lines whole. A
+            // line that already fits is left as it is.
+            if let Some(cap) = selection.max_bytes {
                 line.truncate(floor_char_boundary(&line, cap));
             }
-            if tail > 0 {
-                lines.push_back((line, original_len));
-                if lines.len() > tail {
-                    lines.pop_front();
-                }
+            lines.push_back((line, original_len));
+            if lines.len() > tail {
+                lines.pop_front();
             }
         }
         let selected_bytes = lines
@@ -238,8 +235,14 @@ fn stream_excerpt(
             .map(|(_, original_len)| original_len.saturating_add(1))
             .sum::<usize>();
         let mut text = String::new();
-        for (line, _) in lines {
+        for (line, original_len) in lines {
             if append_line_bounded(&mut text, &line, selection.max_bytes).is_some() {
+                break;
+            }
+            // A line cut above can still fit here whole: drop the newline,
+            // as a forward read would, and stop (nothing more fits).
+            if line.len() < original_len {
+                text.pop();
                 break;
             }
         }
@@ -313,39 +316,6 @@ fn stream_excerpt(
     })
 }
 
-/// Select lines (grep, then head|tail), then enforce the byte cap.
-pub fn excerpt(source: &str, selection: &Selection) -> Excerpt {
-    let total_bytes = source.len();
-    let lines: Vec<&str> = match &selection.grep {
-        Some(re) => source.lines().filter(|l| re.is_match(l)).collect(),
-        None => source.lines().collect(),
-    };
-    let selected: &[&str] = if let Some(n) = selection.head {
-        &lines[..n.min(lines.len())]
-    } else if let Some(n) = selection.tail {
-        &lines[lines.len() - n.min(lines.len())..]
-    } else {
-        &lines
-    };
-    let mut text = selected.join("\n");
-    if !text.is_empty() {
-        text.push('\n');
-    }
-    let mut truncated = false;
-    if let Some(cap) = selection.max_bytes
-        && text.len() > cap
-    {
-        text.truncate(floor_char_boundary(&text, cap));
-        truncated = true;
-    }
-    Excerpt {
-        text,
-        truncated,
-        total_bytes,
-        next_offset: None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,6 +330,11 @@ mod tests {
         }
     }
 
+    /// The shipped streaming path over an in-memory `source`.
+    fn read(source: &str, selection: &Selection) -> Excerpt {
+        stream_excerpt(std::io::Cursor::new(source), source.len(), selection).unwrap()
+    }
+
     /// Honesty test 7: the cap holds for EVERY value, the output stays valid
     /// UTF-8 (mid-char truncation backs off), and the true total is always
     /// reported.
@@ -369,17 +344,22 @@ mod tests {
         for cap in 0..source.len() + 4 {
             // NB: `String::truncate` panics on a non-boundary index, so the
             // loop surviving every cap value IS the mid-UTF-8 proof.
-            let ex = excerpt(source, &plain(Some(cap)));
-            assert!(ex.text.len() <= cap, "cap {cap}: got {}", ex.text.len());
-            assert_eq!(ex.total_bytes, source.len());
-            assert_eq!(ex.truncated, ex.text.len() < source.len());
+            let tail = Selection {
+                tail: Some(2),
+                ..plain(Some(cap))
+            };
+            for ex in [read(source, &plain(Some(cap))), read(source, &tail)] {
+                assert!(ex.text.len() <= cap, "cap {cap}: got {}", ex.text.len());
+                assert_eq!(ex.total_bytes, source.len());
+                assert_eq!(ex.truncated, ex.text.len() < source.len());
+            }
         }
     }
 
     #[test]
     fn grep_then_tail_compose() {
         let source = "keep 1\ndrop\nkeep 2\nkeep 3\n";
-        let ex = excerpt(
+        let ex = read(
             source,
             &Selection {
                 grep: Some(Regex::new("^keep").unwrap()),
@@ -392,11 +372,22 @@ mod tests {
         assert_eq!(ex.text, "keep 2\nkeep 3\n");
         assert!(!ex.truncated);
         assert_eq!(ex.total_bytes, source.len());
+        let one = read(
+            source,
+            &Selection {
+                grep: Some(Regex::new("^keep").unwrap()),
+                head: None,
+                tail: Some(1),
+                max_bytes: None,
+                offset: 0,
+            },
+        );
+        assert_eq!(one.text, "keep 3\n");
     }
 
     #[test]
     fn head_takes_the_first_lines() {
-        let ex = excerpt(
+        let ex = read(
             "a\nb\nc\n",
             &Selection {
                 grep: None,
@@ -427,7 +418,7 @@ mod tests {
 
     #[test]
     fn empty_selection_is_empty_not_a_newline() {
-        let ex = excerpt(
+        let ex = read(
             "a\nb\n",
             &Selection {
                 grep: Some(Regex::new("nomatch").unwrap()),
@@ -556,5 +547,62 @@ mod tests {
             "",
             "past the end is empty"
         );
+    }
+
+    fn tail_read(source: &[u8], grep: Option<&str>, tail: usize, cap: usize) -> Excerpt {
+        let selection = Selection {
+            grep: grep.map(|re| Regex::new(re).unwrap()),
+            head: None,
+            tail: Some(tail),
+            max_bytes: Some(cap),
+            offset: 0,
+        };
+        stream_excerpt(std::io::Cursor::new(source), source.len(), &selection).unwrap()
+    }
+
+    /// The shipped tail path: the last matching lines, within the cap,
+    /// and `truncated` exactly when the selection did not fit.
+    #[test]
+    fn tail_keeps_the_last_matching_lines_within_the_cap() {
+        let source = b"keep 1\ndrop\nkeep 2\nkeep 3\n";
+        let fits = tail_read(source, Some("^keep"), 2, 14);
+        assert_eq!(fits.text, "keep 2\nkeep 3\n");
+        assert!(!fits.truncated);
+        assert_eq!(fits.next_offset, None);
+        assert_eq!(fits.total_bytes, source.len());
+        let over = tail_read(source, Some("^keep"), 2, 13);
+        assert_eq!(over.text, "keep 2\nkeep 3");
+        assert!(over.truncated);
+        assert_eq!(tail_read(source, None, 0, 64).text, "");
+    }
+
+    /// A cap inside a multi-byte char backs off the same way on both paths:
+    /// a tail read of one line prints exactly what a forward read prints,
+    /// never a newline after a cut line (which would pass it off as whole).
+    #[test]
+    fn tail_and_forward_cut_a_line_alike() {
+        let source = "aaa€\n".as_bytes();
+        for cap in 0..source.len() + 2 {
+            assert_eq!(
+                tail_read(source, None, 1, cap).text,
+                page(source, None, cap, 0).text,
+                "cap {cap}"
+            );
+        }
+    }
+
+    /// A grep page stops exactly at the cap: a selection that fits to the
+    /// byte is one page; one byte less stops before the line that spills.
+    #[test]
+    fn grep_page_stops_exactly_at_the_cap() {
+        let source = b"m1\nm2\n";
+        let fits = page(source, Some("^m"), 6, 0);
+        assert_eq!(fits.text, "m1\nm2\n");
+        assert!(!fits.truncated);
+        assert_eq!(fits.next_offset, None);
+        let over = page(source, Some("^m"), 5, 0);
+        assert_eq!(over.text, "m1\n");
+        assert!(over.truncated);
+        assert_eq!(over.next_offset, Some(3));
     }
 }

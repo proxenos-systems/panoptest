@@ -605,6 +605,32 @@ mod tests {
         for bad in ["", "45", "0m", "-1s", "1d", "m", "1 m"] {
             assert!(parse_timeout(bad).is_err(), "{bad}");
         }
+        // A bare number is told what is missing, not that its unit is odd.
+        let err = parse_timeout("45").unwrap_err();
+        assert!(err.contains("needs a unit suffix"), "{err}");
+    }
+
+    /// Each unit's multiplier, and a bare number told what is missing.
+    #[test]
+    fn bytes_grammar() {
+        assert_eq!(parse_bytes("64K"), Ok(64 << 10));
+        assert_eq!(parse_bytes("512M"), Ok(512 << 20));
+        assert_eq!(parse_bytes("2G"), Ok(2 << 30));
+        let err = parse_bytes("20").unwrap_err();
+        assert!(err.contains("needs a unit suffix"), "{err}");
+    }
+
+    /// No program, or an empty one, is a config error naming the suite —
+    /// never a spawn of `""` (or a panic indexing an empty argv).
+    #[test]
+    fn empty_cmd_is_refused() {
+        for cmd in ["[]", "[\"\"]"] {
+            let err = one_suite(&format!("cmd = {cmd}\nparser = \"generic\"")).unwrap_err();
+            assert!(
+                err.to_string().contains("cmd must name a program"),
+                "{cmd}: {err}"
+            );
+        }
     }
 
     /// The budget is opt-in: absent unless a suite or `[limits]` sets it,

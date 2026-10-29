@@ -108,23 +108,20 @@ fn locate_junit(
 /// never claim nextest's top config slot, or the repository config it
 /// displaces stops governing the run.
 fn remove_owned_options(argv: &mut Vec<String>) {
-    let mut kept = Vec::with_capacity(argv.len());
-    let mut index = 0;
-    while index < argv.len() {
-        let arg = &argv[index];
+    // An iterator, not index arithmetic: nothing here can loop forever.
+    let mut args = std::mem::take(argv).into_iter();
+    while let Some(arg) = args.next() {
         if arg == "--" {
-            kept.extend_from_slice(&argv[index..]);
+            argv.push(arg);
+            argv.extend(args);
             break;
-        } else if matches!(arg.as_str(), "-P" | "--profile") {
-            index += 2;
-        } else if arg.starts_with("-P=") || arg.starts_with("--profile=") {
-            index += 1;
-        } else {
-            kept.push(arg.clone());
-            index += 1;
+        }
+        if arg == "-P" || arg == "--profile" {
+            args.next(); // its value
+        } else if !(arg.starts_with("-P=") || arg.starts_with("--profile=")) {
+            argv.push(arg);
         }
     }
-    *argv = kept;
 }
 
 pub fn prepare(
@@ -455,6 +452,7 @@ mod tests {
                 assert_eq!(source, TestEvidenceSource::Junit);
                 assert_eq!(counts.run, 2);
                 assert_eq!(counts.failed, 0);
+                assert_eq!(counts.passed, 2);
             }
             other => panic!("{other:?}"),
         }
@@ -462,6 +460,7 @@ mod tests {
             Some(ParseOutcome::Tests { counts, failed, .. }) => {
                 assert_eq!(counts.run, 2);
                 assert_eq!(counts.failed, 1);
+                assert_eq!(counts.passed, 1);
                 assert_eq!(failed, vec!["both-colours::kill::kills_all_mutants"]);
             }
             other => panic!("{other:?}"),
@@ -500,7 +499,7 @@ mod tests {
 
     /// The whole isolated-JUnit path through prepare.
     #[test]
-    fn prepare_locates_and_parse_uses_a_fresh_junit() {
+    fn a_recognized_nextest_run_parses_its_isolated_junit() {
         let cwd =
             std::env::temp_dir().join(format!("panoptest-nextest-locate-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&cwd);
@@ -847,5 +846,146 @@ mod tests {
             parse(&prep, dir, Some(101)),
             ParseOutcome::Broken(Reason::ToolMissing)
         ));
+    }
+
+    /// The profile selector is panoptest's in every spelling; everything
+    /// else, and anything after `--`, is the consumer's and kept verbatim.
+    #[test]
+    fn owned_profile_options_are_stripped_in_every_spelling() {
+        let strip = |args: &[&str]| {
+            let mut argv: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            remove_owned_options(&mut argv);
+            argv
+        };
+        assert_eq!(strip(&["-P=c", "-P", "a", "keep"]), ["keep"]);
+        assert_eq!(
+            strip(&[
+                "cargo",
+                "nextest",
+                "run",
+                "-P",
+                "a",
+                "--locked",
+                "--profile=b",
+                "-E",
+                "x",
+                "-P=c",
+                "--no-fail-fast",
+                "--profile",
+                "d",
+                "--",
+                "-P",
+                "e",
+            ]),
+            [
+                "cargo",
+                "nextest",
+                "run",
+                "--locked",
+                "-E",
+                "x",
+                "--no-fail-fast",
+                "--",
+                "-P",
+                "e",
+            ]
+        );
+        // A trailing selector with no value is still the selector.
+        assert_eq!(strip(&["run", "--profile"]), ["run"]);
+    }
+
+    /// An unrecognised wrapper keeps its argv, and the report is looked up
+    /// where the repository's own config puts it: the selected profile
+    /// inheriting `default`'s junit path, under CARGO_TARGET_DIR.
+    #[test]
+    fn an_unrecognized_wrapper_keeps_its_argv_and_finds_the_configured_junit() {
+        use crate::test_support::scratch::Scratch;
+
+        let scratch = Scratch::outside_repo("nextest-locate-junit");
+        let cwd = scratch.path().join("repo");
+        let run_dir = scratch.path().join("run");
+        std::fs::create_dir_all(cwd.join(".config")).unwrap();
+        std::fs::create_dir_all(&run_dir).unwrap();
+        std::fs::write(
+            cwd.join(".config/nextest.toml"),
+            "[profile.default.junit]\npath = \"junit.xml\"\n",
+        )
+        .unwrap();
+        let original: Vec<String> = ["cargo", "xtask", "run", "--profile", "ci"]
+            .iter()
+            .map(|a| a.to_string())
+            .collect();
+        let mut argv = original.clone();
+        let mut env = BTreeMap::from([(
+            "CARGO_TARGET_DIR".to_string(),
+            cwd.join("tgt").to_string_lossy().into_owned(),
+        )]);
+        let prep = prepare(&run_dir, &cwd, &mut argv, &mut env).unwrap();
+        assert_eq!(prep.junit_path, Some(cwd.join("tgt/nextest/ci/junit.xml")));
+        assert_eq!(prep.snapshot, None);
+        assert_eq!(argv, original);
+        assert!(!env.contains_key(INTERNAL_NEXTEST_PROFILE_ENV), "{env:?}");
+    }
+
+    /// Every count bucket, from nodes: a skipped case is not run, a
+    /// failure and an error both fail, and a class-less name stands alone.
+    #[test]
+    fn junit_counts_every_bucket_and_names_classless_failures() {
+        let xml = r#"<testsuites><testsuite name="s">
+            <testcase name="ok" classname="c"/>
+            <testcase name="skip" classname="c"><skipped/></testcase>
+            <testcase name="bad" classname=""><failure/></testcase>
+            <testcase name="err" classname="c"><error/></testcase>
+        </testsuite></testsuites>"#;
+        let Some(ParseOutcome::Tests { counts, failed, .. }) = parse_junit(xml) else {
+            panic!("expected Tests");
+        };
+        assert_eq!(
+            counts,
+            TestCounts {
+                run: 3,
+                passed: 1,
+                failed: 2,
+                skipped: 1,
+                not_run: None,
+            }
+        );
+        assert_eq!(failed, ["bad", "c::err"]);
+    }
+
+    /// nextest prints its final failure list after the Summary line, so
+    /// with dozens of failures the summary sits kilobytes from the end.
+    #[test]
+    fn a_summary_ahead_of_a_long_failure_list_is_found() {
+        use crate::test_support::scratch::Scratch;
+
+        let scratch = Scratch::outside_repo("nextest-long-tail");
+        let dir = scratch.path();
+        let mut log = String::new();
+        for k in 1..=100 {
+            log.push_str(&format!(
+                "        FAIL [   0.010s] ({k}/100) crate::t{k:03}\n"
+            ));
+        }
+        log.push_str("     Summary [   0.500s] 100 tests run: 0 passed, 100 failed, 0 skipped\n");
+        for k in 1..=100 {
+            log.push_str(&format!("        FAIL [   0.010s] crate::t{k:03}\n"));
+        }
+        log.push_str("error: test run failed\n");
+        std::fs::write(dir.join("stderr.log"), log).unwrap();
+        let ParseOutcome::Tests { counts, failed, .. } = parse_summary_streams(dir) else {
+            panic!("expected Tests");
+        };
+        assert_eq!(
+            counts,
+            TestCounts {
+                run: 100,
+                passed: 0,
+                failed: 100,
+                skipped: 0,
+                not_run: None,
+            }
+        );
+        assert_eq!(failed.len(), 100);
     }
 }

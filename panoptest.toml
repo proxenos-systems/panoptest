@@ -26,7 +26,19 @@ params = ["file"]
 parser = "mutants"
 expect = "all-caught"
 timeout = "45m"
+# A mutant that loops in code that prints can fill a disk (one field run
+# left 20 GB in a single run directory); cap what one sweep may write.
+artifact_budget = "10G"
 description = "scoped mutation sweep of panoptest itself (local use)"
+
+[suite.self-mutants-diff]
+cmd = ["cargo", "mutants", "--in-diff", "{diff}", "--test-tool=nextest"]
+params = ["diff"]
+parser = "mutants"
+expect = "all-caught"
+timeout = "45m"
+artifact_budget = "10G"
+description = "mutation sweep of only the lines a diff touches (every push; see AGENTS.md)"
 
 [gate.verify]
 suites = ["self-tests", "self-e2e"]
