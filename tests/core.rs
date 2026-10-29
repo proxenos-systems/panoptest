@@ -618,6 +618,44 @@ fn read_excerpt_tail_ignores_offset() {
     assert_eq!(excerpt.text, "a\nb\nc\n");
 }
 
+/// A forward read from the start never seeks, so a stream that cannot seek
+/// (a FIFO a tool left in artifacts/) still reads. Discriminates against
+/// seeking at offset 0, which fails there with ESPIPE.
+#[cfg(unix)]
+#[test]
+fn read_excerpt_from_the_start_never_seeks() {
+    use panoptest::output::{Selection, StreamKind, read_excerpt};
+
+    let scratch = Scratch::new("output-fifo");
+    let store = Store::open(scratch.path());
+    let id = "20260101-000000Z-7-000002";
+    seed_run(&store, id, true, OffsetDateTime::now_utc());
+    let artifacts = store.run_dir(id).join("artifacts");
+    std::fs::create_dir_all(&artifacts).unwrap();
+    let fifo = artifacts.join("pipe");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success(), "mkfifo failed");
+    // Opening either end blocks until the other opens: write from a thread.
+    let writer = {
+        let fifo = fifo.clone();
+        std::thread::spawn(move || std::fs::write(fifo, "a\nb\n"))
+    };
+    let selection = Selection {
+        grep: None,
+        head: None,
+        tail: None,
+        max_bytes: None,
+        offset: 0,
+    };
+    let excerpt = read_excerpt(&store, id, StreamKind::Artifact, Some("pipe"), &selection);
+    let written = writer.join().unwrap();
+    assert_eq!(excerpt.unwrap().text, "a\nb\n");
+    written.unwrap();
+}
+
 #[test]
 fn output_bounded_retrieval_and_traversal_guard() {
     let scratch = Scratch::new("output-retrieval");
