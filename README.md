@@ -1,5 +1,11 @@
 # panoptest
 
+[![CI](https://img.shields.io/github/actions/workflow/status/proxenos-systems/panoptest/ci.yml?branch=main&label=CI)](https://github.com/proxenos-systems/panoptest/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/panoptest)](https://crates.io/crates/panoptest)
+[![docs.rs](https://img.shields.io/docsrs/panoptest)](https://docs.rs/panoptest)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
+[![MSRV](https://img.shields.io/crates/msrv/panoptest)](Cargo.toml)
+
 > πανόπτης, "all-seeing" — evidence-grade test orchestration for agent-driven
 > development.
 >
@@ -303,6 +309,49 @@ Coverage, flake detection, watch mode, remote execution, being a test
 framework, replacing your runner. LLM summarization of stored output is
 planned post-v0 — OFF by default, via a user-configured OpenAI-compatible
 endpoint, with deterministic pre-trimming.
+
+## Related work
+
+panoptest is Rust-first: its structural parsers read cargo-nextest and
+cargo-mutants, and anything else runs through a generic exit-code parser
+that marks its verdicts as weak evidence. What it adds:
+
+- **"The instrument measured nothing" is a verdict.** Zero tests
+  selected, zero mutants generated, a baseline already failing: each reads
+  `instrument_error`, never a pass and never a failure.
+- **`expect = "fail"` is a contract.** The run must select at least one
+  test and see at least one fail, so a splice-and-check harness cannot pass
+  on a no-op.
+- **Mutation suites are ordinary gate members**, run in order beside test
+  suites, under one verdict and one exit code.
+- **Violations are kept whole and read in bounds**: an immutable
+  `violations.jsonl` per run, paged over MCP, with a five-item preview in
+  status reads.
+- **Long runs never block an MCP turn.** `start_run` returns a run id at
+  once, and the caller polls.
+
+Neighbouring projects cover parts of this, as each describes itself:
+
+- **[verdict-mcp](https://github.com/Dgotlieb/verdict-mcp)** replaces an
+  agent's `pytest` shell-outs with an MCP server: compact typed verdicts,
+  failure fingerprints with a `preexisting` flag, tests selected by the
+  working-tree diff, runs in an ephemeral container, and full tracebacks on
+  demand. It covers Python (pytest, plus ruff and mypy); for a Python
+  project it is the closer fit.
+- **[mcp-testbed](https://github.com/anthonys1760/mcp-testbed)** gives an
+  agent an isolated workspace and a deterministic pass/fail verdict over
+  MCP, reading `node --test`, TAP, Jest, Vitest and Mocha output. It shares
+  panoptest's caution: a run killed on timeout is never a pass, and output
+  no parser recognises reports null counts rather than a guess.
+- **[mutmut-mcp](https://github.com/wdm0006/mutmut-mcp)** runs mutation
+  testing with mutmut 3.x over MCP for Python, listing surviving and
+  uncovered mutants and ranking them by likely materiality.
+- **The [in-toto Test Result predicate](https://github.com/in-toto/attestation/blob/main/spec/predicates/test-result.md)**
+  and **[`kosli attest junit`](https://docs.kosli.com/client_reference/kosli_attest_junit)**
+  record a test run for a software supply chain after the fact: in-toto as
+  a schema with a `PASSED` / `WARNED` / `FAILED` result, Kosli by reporting
+  JUnit XML results as an attestation. They record a result; panoptest is
+  concerned with whether the result measured anything.
 
 ## License
 
