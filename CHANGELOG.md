@@ -25,6 +25,10 @@ First-run fixes ahead of the first public release. Records stay
   `panoptest mcp` with Claude Code, and leaves an existing `.mcp.json`
   untouched (it prints the entry to add instead). It also works in a repo
   that already has a `panoptest.toml`, which it leaves alone.
+- A tail read (`panoptest output --tail`, `get_output` with `tail`) whose
+  byte cap cuts a line inside a multi-byte character no longer ends that
+  line with a newline, which passed the cut line off as whole. It now ends
+  exactly as a forward read of the same line does.
 - The README gains a Quickstart with prerequisites and the tested tool
   versions, a CLI reference, platform notes, and a Stability section naming
   the surfaces frozen until 1.0.
