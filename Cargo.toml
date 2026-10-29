@@ -14,8 +14,8 @@ categories = ["development-tools::testing"]
 publish = false
 
 [dependencies]
-# The M2 dep shortlist is frozen in docs/kickoff-v0.md; anything beyond it
-# needs a stated reason. anyhow is used only in the binary edge (src/main.rs).
+# The M2 dep shortlist is frozen in docs/design/kickoff-v0.md; anything
+# beyond it needs a stated reason. anyhow is used only in the binary edge (src/main.rs).
 anyhow = "1"
 atomic-write-file = "0.3"
 clap = { version = "4", features = ["derive"] }

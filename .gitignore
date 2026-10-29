@@ -1,3 +1,5 @@
 /target
 /.panoptest/
 /mutants.out*/
+# Local agent state and notes (nothing under it is tracked).
+/.claude/

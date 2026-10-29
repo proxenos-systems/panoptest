@@ -32,14 +32,20 @@ First-run fixes ahead of the first public release. Records stay
 - The README gains a Quickstart with prerequisites and the tested tool
   versions, a CLI reference, platform notes, and a Stability section naming
   the surfaces frozen until 1.0.
+- The design records moved: `docs/kickoff-v0.md` is now
+  `docs/design/kickoff-v0.md`, and the findings in `docs/future/` are now in
+  `docs/design/findings/`. The repository gains CONTRIBUTING.md,
+  SECURITY.md, a code of conduct, issue and pull-request templates, and a
+  Related work section in the README.
 
 ## [0.5.0] — 2026-10-04
 
 Nine fixes from a field run in which agents drove panoptest over MCP
 against a few dozen third-party repositories. Each finding, with its
-evidence and the option chosen, is in `docs/future/`; the contract changes
-are recorded in the v0.5 amendment section of `docs/kickoff-v0.md`. Records
-stay `schema = 1`, and every addition is additive.
+evidence and the option chosen, is in `docs/design/findings/`; the
+contract changes are recorded in the v0.5 amendment section of
+`docs/design/kickoff-v0.md`. Records stay `schema = 1`, and every addition
+is additive.
 
 - A fail-fast nextest run no longer reads as panoptest failing. nextest's
   default profile stops after the first failure and summarises
@@ -321,4 +327,14 @@ stay `schema = 1`, and every addition is additive.
 - Repo bootstrap: reserved CLI surface, frozen exit-code contract
   (0 met / 1 usage / 2 violated / 4 instrument error), CI on
   Linux/macOS/Windows, dual MIT OR Apache-2.0 licensing, and the frozen v0
-  design document (`docs/kickoff-v0.md`).
+  design document (`docs/design/kickoff-v0.md`).
+
+<!-- Compare links use only the tags that exist. 0.3.0, 0.4.0, 0.4.1 and
+0.4.2 have no tags yet; once they do, add their links and narrow 0.5.0's
+to v0.4.2...v0.5.0. -->
+
+[Unreleased]: https://github.com/proxenos-systems/panoptest/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/proxenos-systems/panoptest/compare/v0.2.1...v0.5.0
+[0.2.1]: https://github.com/proxenos-systems/panoptest/compare/v0.2.0...v0.2.1
+[0.2.0]: https://github.com/proxenos-systems/panoptest/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/proxenos-systems/panoptest/releases/tag/v0.1.0

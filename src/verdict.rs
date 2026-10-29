@@ -211,10 +211,11 @@ fn timeout_evidence(missed: &[String], timed_out: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// The frozen expectation semantics (docs/kickoff-v0.md, "FROZEN — verdicts
-/// and exit codes"): map what the parser proved and what the process did
-/// onto a three-valued verdict. Disagreement between counts and the tool's
-/// own exit code is an instrument error, never resolved by trusting one side.
+/// The frozen expectation semantics (docs/design/kickoff-v0.md, "FROZEN —
+/// verdicts and exit codes"): map what the parser proved and what the
+/// process did onto a three-valued verdict. Disagreement between counts and
+/// the tool's own exit code is an instrument error, never resolved by
+/// trusting one side.
 pub fn decide(expect: Expect, outcome: &ParseOutcome, raw: &RawResult) -> Verdict {
     let evidence = match outcome {
         ParseOutcome::Weak => Evidence::Weak,

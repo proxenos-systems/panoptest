@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The frozen exit-code contract. Agents branch on these values, so a value
-//! is never repurposed; see `docs/kickoff-v0.md` "FROZEN — verdicts and exit
-//! codes". Note the deliberate mirroring of the wrapped tools: cargo-mutants
-//! exits 1 on usage, 2 on missed mutants, 4 on a failed baseline; nextest
-//! exits 4 when no tests ran — so inner and outer exits agree in the common
-//! cases.
+//! is never repurposed; see `docs/design/kickoff-v0.md` "FROZEN — verdicts
+//! and exit codes". Note the deliberate mirroring of the wrapped tools:
+//! cargo-mutants exits 1 on usage, 2 on missed mutants, 4 on a failed
+//! baseline; nextest exits 4 when no tests ran — so inner and outer exits
+//! agree in the common cases.
 
 /// Expectation met, with structural evidence (the Greek *telos* — the
 /// contract reached its proper end).

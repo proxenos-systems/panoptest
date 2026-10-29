@@ -1,0 +1,20 @@
+name: Feature request
+description: Something panoptest should do that it does not.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you were trying to do, and where panoptest got in the way or fell short.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like
+      description: The behaviour you have in mind. If it touches a frozen surface (exit codes, the registry format, verdict and reason strings, MCP tool shapes), say how it stays additive.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered

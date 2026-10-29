@@ -65,4 +65,4 @@ Option 1 was chosen (2026-10-04), with the outcome named `call_bound`.
    `detail` when it appears as a note beside a readable record, and
    keep the `panoptest init` advice for the error path.
 
-[cl]: ../../CHANGELOG.md
+[cl]: ../../../CHANGELOG.md

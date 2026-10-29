@@ -37,7 +37,8 @@ the server.
   `env_clear` appears nowhere in `src/`.
 - The frozen registry sketch says it in one comment:
   `env = { ... }   # optional, merged over inherited env`
-  (`docs/kickoff-v0.md:295`). The README does not mention suite `env`.
+  (`docs/design/kickoff-v0.md`, "FROZEN — registry"). The README does not
+  mention suite `env`.
 - A run records env-override *names* only (by design: values can be
   secrets). A `spawn_failed` for `cargo` says
   ``cannot spawn `cargo`: …`` (`src/runner.rs:41-42`) but not which
