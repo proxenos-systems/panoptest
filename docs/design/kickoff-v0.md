@@ -378,7 +378,7 @@ runner's raw output. Two failure modes motivated this tool:
    The fix is not a different transport — bytes cost the same wherever they
    land — it is an **output contract**: a verdict plus only the violations,
    with full logs stored for explicit, bounded retrieval.
-2. **Instrument lies.** Two real incidents (observed 2026-08 in a private
+2. **Instrument lies.** Two real incidents (observed 2026-08 in another
    Rust workspace, retold here from scratch): (a) a scripted source-splice
    harness whose text anchor had drifted applied as a no-op, so a
    discriminating test read as non-discriminating; (b) a nextest exact-match
@@ -570,9 +570,8 @@ with the rmcp SDK. Pin rmcp to an exact version at M3 start (it is pre-1.0).
   without a stated reason.
 - **M3 — MCP facade**: rmcp pinned exact, the five tools above, honesty test
   10, a documented Claude Code smoke test via a local `.mcp.json`
-  (`{"panoptest": {"command": "panoptest", "args": ["mcp"]}}`). Tag v0.1.0
-  (repo still private).
-- **After v0.1.0** (each its own go/no-go): first consumer adoption (below);
+  (`{"panoptest": {"command": "panoptest", "args": ["mcp"]}}`). Tag v0.1.0.
+- **After v0.1.0** (each its own go/no-go): first consumer adoption;
   public flip + crates.io publish (`publish = false` comes off only then —
   crates.io names are permanent; `panoptest` verified free on crates.io and
   npm 2026-08-16); post-v0: LLM summarizer (OFF by default,
@@ -582,18 +581,17 @@ with the rmcp SDK. Pin rmcp to an exact version at M3 start (it is pre-1.0).
 
 ## First consumer (what adoption needs from v0)
 
-The first consuming repo is a large Rust workspace whose runner is nextest
-with serial test groups, and whose mutation runs are scoped per milestone
-(`-p <crate>`, `--file`, or `--in-diff <git diff>`), never workspace-wide.
-Adoption shape: a `panoptest.toml` with `mutants-crate` / `mutants-diff` /
-`mutants-files` suites (all `expect = "all-caught"`, all
-`--test-tool=nextest`), a `.cargo/mutants.toml` (`test_tool = "nextest"`),
-and a project `.mcp.json`. v0 must therefore support: param templating into
-`-p`/`--file`/`--in-diff`, `CARGO_MUTANTS_OUTPUT` redirection, and feature
-passthrough embedded in suite `cmd` (e.g. `--features desktop`). Consumer-
-side caveats (platform-cfg'd code shows false survivors on the wrong host;
-property tests with random seeds are flaky mutant-killers; doctest-only pins
-show as survivors under nextest) live in the consumer's own docs, not here.
+> *Edited 2026-10-28, before the public release:* this section described
+> the first consuming repository, which is not public, and that
+> description was removed. What it required of v0 stays: `{param}`
+> templating into `-p` / `--file` / `--in-diff`, `CARGO_MUTANTS_OUTPUT`
+> redirection, and feature flags passed inside a suite's `cmd`. All three
+> shipped in v0.1.0.
+
+Consumer-side caveats (platform-cfg'd code shows false survivors on the
+wrong host; property tests with random seeds are flaky mutant-killers;
+doctest-only pins show as survivors under nextest) live in the consumer's
+own docs, not here.
 
 ## Fact pack — cargo-mutants (verified 2026-08-16, mutants.rs + nexte.st)
 
@@ -745,7 +743,9 @@ kickoff left open.
 
 ## Conventions
 
-- Rust, edition 2024, MSRV 1.85 (raise deliberately, changelog it).
+- Rust, edition 2024, MSRV 1.88 (raised from 1.85 at M3; see above). Raise
+  it deliberately, and changelog it. `rust-version` in `Cargo.toml` is the
+  source of truth.
 - `// SPDX-License-Identifier: MIT OR Apache-2.0` one-liner atop each `.rs`.
 - Merge commits only (squash/rebase disabled repo-side); commit trailers:
   `Co-Authored-By` when applicable.
