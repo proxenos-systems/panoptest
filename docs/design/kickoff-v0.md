@@ -24,8 +24,8 @@ conflicting text below:
 ## v0.5 contract amendments — 2026-10-04
 
 A field run — agents driving panoptest over MCP against a few dozen
-third-party repositories — filed nine findings (`docs/future/`), each fixed
-under a ruled option. Those that touch a frozen clause or a contract
+third-party repositories — filed nine findings (`docs/design/findings/`),
+each fixed under a ruled option. Those that touch a frozen clause or a contract
 vocabulary are recorded here. Records stay `schema = 1`; every addition is
 additive and older records read unchanged. These supersede conflicting
 text below:

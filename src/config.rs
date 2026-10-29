@@ -364,8 +364,8 @@ fn validate_suite(name: &str, raw: RawSuite) -> Result<Suite, ConfigError> {
         }
     };
     // Expectation/parser combinations without defined verdict semantics are
-    // refused here, before anything runs (docs/kickoff-v0.md, "FROZEN —
-    // verdicts and exit codes").
+    // refused here, before anything runs (docs/design/kickoff-v0.md,
+    // "FROZEN — verdicts and exit codes").
     if expect == Expect::Fail && parser == ParserKind::Generic {
         return Err(suite_err(
             name,

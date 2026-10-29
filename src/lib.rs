@@ -7,7 +7,7 @@
 //! (`Met | Violated | InstrumentError`) backed by structural evidence; "the
 //! instrument did not actually measure anything" is a first-class outcome
 //! that can never masquerade as success — or as failure. The frozen design
-//! lives in `docs/kickoff-v0.md`.
+//! lives in `docs/design/kickoff-v0.md`.
 
 pub mod cli;
 pub mod config;

@@ -4,7 +4,8 @@
 > `agent/v0-4-caller-supplied-binding`). Written 2026-08-17 at the close of
 > v0.3 (`agent/v0-3-worktree-binding`), which shipped the visibility half of
 > this problem. The contract now lives in the v0.4 amendment section of
-> `docs/kickoff-v0.md`; this file is kept as the reasoning that produced it.
+> `docs/design/kickoff-v0.md`; this file is kept as the reasoning that
+> produced it.
 >
 > The open questions below resolved as: **`expected_head` — declined**
 > (YAGNI; callers rarely know their sha, and the detached-HEAD refusal

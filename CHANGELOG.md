@@ -37,9 +37,10 @@ First-run fixes ahead of the first public release. Records stay
 
 Nine fixes from a field run in which agents drove panoptest over MCP
 against a few dozen third-party repositories. Each finding, with its
-evidence and the option chosen, is in `docs/future/`; the contract changes
-are recorded in the v0.5 amendment section of `docs/kickoff-v0.md`. Records
-stay `schema = 1`, and every addition is additive.
+evidence and the option chosen, is in `docs/design/findings/`; the
+contract changes are recorded in the v0.5 amendment section of
+`docs/design/kickoff-v0.md`. Records stay `schema = 1`, and every addition
+is additive.
 
 - A fail-fast nextest run no longer reads as panoptest failing. nextest's
   default profile stops after the first failure and summarises
@@ -321,4 +322,4 @@ stay `schema = 1`, and every addition is additive.
 - Repo bootstrap: reserved CLI surface, frozen exit-code contract
   (0 met / 1 usage / 2 violated / 4 instrument error), CI on
   Linux/macOS/Windows, dual MIT OR Apache-2.0 licensing, and the frozen v0
-  design document (`docs/kickoff-v0.md`).
+  design document (`docs/design/kickoff-v0.md`).

@@ -8,10 +8,12 @@
 
 **Status: v0.5.0, early.** The core engine and MCP facade are
 self-hosting; the contract surfaces are frozen (see
-[Stability](#stability)), the rest may still move. Named gates make mutation testing part of the same required
-verification contract as ordinary tests. The original design record lives
-in [docs/kickoff-v0.md](docs/kickoff-v0.md); its dated amendment sections
-(v0.2 through v0.5) supersede the early frozen sketches.
+[Stability](#stability)), the rest may still move. Named gates make
+mutation testing part of the same required verification contract as
+ordinary tests. The original design record lives in
+[docs/design/kickoff-v0.md](docs/design/kickoff-v0.md); its dated amendment
+sections (v0.2 through v0.6) supersede the early frozen sketches, and
+[docs/design/](docs/design/README.md) holds the dated records behind them.
 
 ## Why
 
