@@ -210,15 +210,14 @@ fn kill_tree(child: &mut Child) {
     #[cfg(unix)]
     {
         // The tool is its own group leader (`process_group(0)` at spawn), so
-        // its pid names the group. Any failure (ESRCH: the group is already
-        // gone) falls back to the direct kill; the wait below reaps either
-        // way.
+        // its pid names the group. The direct kill always follows: the
+        // backstop when killpg fails (ESRCH: the group is already gone), and
+        // harmless after it succeeds (the child is unreaped until the wait
+        // below, so its pid cannot have been reused).
         // SAFETY: killpg only sends a signal; the pgid is the child's own
         // group, created fresh at spawn, never this process's.
-        let rc = unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
-        if rc != 0 {
-            let _ = child.kill();
-        }
+        let _ = unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
+        let _ = child.kill();
     }
     #[cfg(windows)]
     {
