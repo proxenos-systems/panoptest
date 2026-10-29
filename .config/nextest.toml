@@ -8,11 +8,13 @@ slow-timeout = { period = "5s", terminate-after = 2 }
 filter = "binary(e2e)"
 slow-timeout = { period = "60s", terminate-after = 5 }
 
-# Tests with their own deadline (10-30 s waits) get a minute, so that
-# deadline fires first and its message and cleanup still run.
+# Tests with their own deadline (10-30 s waits) get 35 s: past that
+# deadline, so its message and cleanup still run, and under cargo-mutants'
+# per-mutant timeout (5x the ~8 s baseline), so a mutant that hangs one of
+# them still reads caught, not timeout.
 [[profile.default.overrides]]
 filter = "binary(mcp) | test(/sigint_kills_group|an_artifact_budget|the_heartbeat_beats_until_dropped/)"
-slow-timeout = { period = "30s", terminate-after = 2 }
+slow-timeout = { period = "35s", terminate-after = 1 }
 
 # Junit is on so the self-host suites exercise panoptest's junit-first
 # parsing path (the report lands at target/nextest/<profile>/junit.xml).

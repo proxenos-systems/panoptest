@@ -651,15 +651,16 @@ fn read_excerpt_from_the_start_never_seeks() {
         offset: 0,
     };
     let excerpt = read_excerpt(&store, id, StreamKind::Artifact, Some("pipe"), &selection);
-    // A read that failed before opening the FIFO leaves the writer blocked
-    // in open(): open a reader here, held until the join, to release it.
-    let _release = excerpt.is_err().then(|| {
+    // A read that returned without opening the FIFO leaves the writer
+    // blocked in open(): open a reader here, held until the join, to release
+    // it (harmless when the read did open it: the writer is done).
+    let _release = {
         use std::os::unix::fs::OpenOptionsExt;
         std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NONBLOCK)
             .open(&fifo)
-    });
+    };
     let written = writer.join().unwrap();
     assert_eq!(excerpt.unwrap().text, "a\nb\n");
     written.unwrap();

@@ -67,11 +67,14 @@ failure panoptest exists to catch.
   `instrument_error` (`unparseable_output`), with one of three messages in
   the run's logs: "Diff file is empty" (the branch changes no `src/*.rs`
   file), "Diff changes no Rust source files", or "No mutants to filter" (a
-  comment- or test-only edit). Only those three mean there is nothing to
-  sweep; any other `instrument_error` is a failure.
+  comment- or test-only edit, or a renamed file; see the next rule). Only
+  those three mean there is nothing to sweep; any other `instrument_error`
+  is a failure.
 - **Moving code counts as changing it.** Moved lines are in the diff, so
   they are mutated again in their new place, and any gap they carried comes
-  with them.
+  with them. A renamed file is the exception: its diff has no hunks, so
+  the diff sweep reads "No mutants to filter". Sweep it whole at its new
+  path.
 - **Sweep a whole file** (`run self-mutants --param file=src/<file>.rs`)
   when a diff-scoped sweep cannot see the risk, as in the last two cases
   below.
