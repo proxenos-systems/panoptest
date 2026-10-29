@@ -1025,8 +1025,9 @@ fn a_spawn_failure_names_the_searched_path_in_the_run_store() {
 }
 
 /// An opt-in artifact budget ends a run that would otherwise write without
-/// bound, and the record names why. The writer never stops on its own;
-/// without the budget only the suite's 10 s timeout would end it.
+/// bound, and the record names why. The writer stops by itself after 20 s
+/// or 4M lines, so a broken kill leaves no orphan writing for hours; it is
+/// a copy of `BOUNDED_WRITER` in src/runner.rs, kept in step with it.
 #[cfg(unix)]
 #[test]
 fn an_artifact_budget_ends_a_runaway_run() {
@@ -1034,7 +1035,10 @@ fn an_artifact_budget_ends_a_runaway_run() {
     write_registry(
         scratch.path(),
         "[suite.runaway]\n\
-         cmd = [\"sh\", \"-c\", \"while :; do echo panoptest-budget; done\"]\n\
+         cmd = [\"sh\", \"-c\", \"end=$(($(date +%s) + 20)); n=0; \
+         while [ $n -lt 4000 ] && [ \\\"$(date +%s)\\\" -lt \\\"$end\\\" ]; do \
+         i=0; while [ $i -lt 1000 ]; do echo panoptest-budget; i=$((i + 1)); done; \
+         n=$((n + 1)); done\"]\n\
          parser = \"generic\"\n\
          timeout = \"10s\"\n\
          artifact_budget = \"64K\"\n",
@@ -1053,6 +1057,18 @@ fn an_artifact_budget_ends_a_runaway_run() {
     assert!(
         json["duration_secs"].as_f64().unwrap() < 10.0,
         "the budget, not the cap, must end it"
+    );
+    // Killed, not just reported: nothing writes once the run is over.
+    let stdout_log = scratch
+        .path()
+        .join(json["run_dir"].as_str().unwrap())
+        .join("stdout.log");
+    let written = std::fs::metadata(&stdout_log).unwrap().len();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(
+        std::fs::metadata(&stdout_log).unwrap().len(),
+        written,
+        "the writer outlived the run"
     );
 }
 

@@ -342,6 +342,15 @@ pub fn execute_with_pid_mirror(
 mod tests {
     use super::*;
 
+    /// Writes past any test budget, then stops by itself after 20 s or 4M
+    /// lines (~68 MB), so a broken kill leaves no orphan writing for hours.
+    /// tests/core.rs carries a copy; keep the two in step.
+    #[cfg(unix)]
+    const BOUNDED_WRITER: &str = "end=$(($(date +%s) + 20)); n=0; \
+        while [ $n -lt 4000 ] && [ \"$(date +%s)\" -lt \"$end\" ]; do \
+        i=0; while [ $i -lt 1000 ]; do echo panoptest-budget; i=$((i + 1)); done; \
+        n=$((n + 1)); done";
+
     fn scratch(name: &str) -> PathBuf {
         let dir =
             std::env::temp_dir().join(format!("panoptest-runner-{name}-{}", std::process::id()));
@@ -437,20 +446,21 @@ mod tests {
     }
 
     /// A run that writes past its budget is killed — process group and
-    /// all — and says why, instead of filling the disk. The writer here
-    /// never stops on its own, so only the budget can end it.
+    /// all — and says why, instead of filling the disk. A writer that ended
+    /// by itself would leave `tool_exit` set and the budget unfired.
     #[test]
     fn an_artifact_budget_kills_a_run_that_outgrows_it() {
         let dir = scratch("budget");
         #[cfg(unix)]
         // A shell loop, not `yes`: `yes` can write gigabytes within one
         // sample interval, and the overshoot would land on the test disk.
-        let writer: &[&str] = &["sh", "-c", "while :; do echo panoptest-budget; done"];
+        let writer: &[&str] = &["sh", "-c", BOUNDED_WRITER];
         #[cfg(windows)]
+        // Bounded too (1M lines, ~17 MB), for the same reason.
         let writer: &[&str] = &[
             "cmd",
             "/c",
-            "for /l %i in (0,0,1) do @echo panoptest-budget",
+            "for /l %i in (1,1,1000000) do @echo panoptest-budget",
         ];
         // The cap stays under cargo-mutants' ~43 s test timeout, so a
         // broken budget fails this test instead of timing the run out.
@@ -462,6 +472,9 @@ mod tests {
         assert_eq!(result.tool_exit, None);
         let written = dir_bytes(&dir);
         assert!(written > 64 * 1024, "{written}");
+        // Killed, not just reported: nothing writes once the run is over.
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(dir_bytes(&dir), written, "the writer outlived the run");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
