@@ -1262,3 +1262,28 @@ fn metrics_switched_off_reads_no_other_setting() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!stderr.contains("metrics"), "{stderr}");
 }
+
+/// Metrics are off unless switched on: with no `[metrics]` table and no
+/// environment setting, a run writes nothing into the repository's git
+/// directory.
+#[test]
+fn metrics_are_off_unless_switched_on() {
+    let scratch = Scratch::new("core-metrics-default-off");
+    std::fs::write(
+        scratch.path().join("panoptest.toml"),
+        "schema = 1\n[suite.ok]\ncmd = [\"cargo\", \"--version\"]\nparser = \"generic\"\n",
+    )
+    .unwrap();
+    git::init_committed(scratch.path());
+    let out = bin()
+        .env_remove("PANOPTEST_METRICS")
+        .env_remove("PANOPTEST_METRICS_DIR")
+        .args(["run", "ok", "--json"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(!scratch.path().join(".git/panoptest").exists());
+    assert!(!scratch.path().join(".panoptest/metrics").exists());
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("metrics"));
+}

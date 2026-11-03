@@ -17,8 +17,9 @@ First-run fixes ahead of the first public release. Records stay
   history that outlives it. `panoptest metrics [--since DATE] [--json]` and
   the new `get_metrics` MCP tool report runs by verdict, instrument errors
   by reason, and mutation gaps: missed mutants found, and those the same
-  suite later caught at the same `line:col` after the tree's content
-  changed (`gaps.closed`), or any suite caught anywhere after a change
+  suite later caught at the same `line:col`, with none of its occurrences
+  gone, after the tree's content changed (`gaps.closed`), or any suite
+  caught anywhere after a change
   (`gaps.closed_any_scope`). Catches on unchanged content are reported
   apart and never counted as fixes.
   Files are `YYYY-MM-DD.jsonl.gz`, one JSON object per line, and closed

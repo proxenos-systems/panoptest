@@ -317,7 +317,8 @@ older versions ignore. It reports:
   diff after adding a test catches the same mutant in the same place.
   `gaps.closed_any_scope` adds catches after a change by a different suite,
   or by the same suite somewhere else (`caught_elsewhere`: the code moved,
-  or another occurrence of the same name was caught). Quote the two
+  another occurrence of the same name was caught, or an occurrence was
+  deleted since the miss, so a sibling may sit in its place). Quote the two
   together: the strict count runs low by design. A catch on unchanged
   content (`caught_unchanged`, a flaky test) or without a fingerprint or
   position (`unverified`) is reported apart and never counted as a fix,
@@ -327,7 +328,11 @@ older versions ignore. It reports:
 What `closed` cannot rule out: the fingerprint covers the whole tree, so a
 flaky test that passes after an unrelated edit also lands there, and so
 can a catch whose intervening evidence was lost — a sweep that timed out
-or recorded no observations, or a damaged or deleted day.
+or recorded no observations, or a damaged or deleted day. A catch is a
+test *failing*, so a test that fails for no good reason counts too: under
+a parallel sweep (`CARGO_MUTANTS_JOBS`, which is not part of the suite's
+arguments) load can kill a test, so check such sweeps with
+`scripts/mutants-attribution.py`.
 
 The counts show tests getting stronger, not bugs prevented: a gap is a
 place a bug could hide, not one that did.

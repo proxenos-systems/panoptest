@@ -242,6 +242,52 @@ The rule that replaced it:
 This change came after the last review round AGENTS.md allows. It's
 verified by tests and the mutation sweep, not by another review.
 
+## Review round 3 (a delta, at the maintainer's request)
+
+A fresh reviewer read what changed after round 2: metrics off by default,
+position-matched closures, the round-2 fixes, and the parallel-sweep rule
+with its script. Here is how each finding was resolved:
+
+- **The re-run command could test nothing and still pass.** `--re` takes
+  a regex. Of 290 real mutant names, 124 matched no mutant ("Found 0
+  mutants", exit 0), 12 matched every mutant, and 6 did not parse. The
+  script now prints an escaped, anchored command per flagged mutant,
+  using the characters Rust's `regex::escape` escapes. AGENTS.md requires
+  the re-run to report exactly one mutant tested, and caught. All three
+  flagged mutants of the final sweep were re-run this way: `3 mutants
+  tested in 54s: 3 caught`.
+- **The script missed load kills.** It now:
+  - counts a nextest TIMEOUT or signal as load-sensitive whatever the
+    test is called;
+  - never lets `--aimed` suppress a flag;
+  - reads only the failure list after nextest's final `Summary`, ignoring
+    nested output from a failing e2e test;
+  - exits 2 on any unreadable input.
+- **Two `decode_members` mutants were killed only by nextest's
+  slow-timeout cutting off a hang.** The resync now slices the remainder
+  it searched (`&rest[at..]`). There is no index arithmetic left, so the
+  read always moves forward and those mutants no longer exist.
+- **Strict `closed` still overcounted two ways (maintainer decisions:
+  guard deletions; document the parallel risk).**
+  - **A deleted mutant's same-named sibling could slide into its
+    `line:col`.** A gap now remembers how many occurrences the missing
+    sweep generated; if fewer are generated at the catch, nothing is
+    strict.
+  - **A parallel sweep shares the serial sweep's scope.** Its jobs
+    setting is an environment variable, not argv. This is documented
+    alongside the attribution check, rather than keeping parallel catches
+    out of strict, which would put strict back near 0 for anyone
+    following the new rule.
+- **A strict event's count included occurrences caught elsewhere
+  (maintainer decision: split).** One catch now yields a `closed` event
+  for the occurrences caught in place, and a `caught_elsewhere` event for
+  the rest.
+- **Tests:**
+  - the place a catch is judged against is the *last* miss's;
+  - nothing is written with metrics left unset;
+  - each new rule's test was shown failing with that rule disabled.
+- **The stdin feed is bounded** by the same deadline as stdout.
+
 ## Measurements (gate before release)
 
 **Setup:** a release build on an Apple-silicon Mac, measured against

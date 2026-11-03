@@ -22,7 +22,10 @@
 //! against the sweep that last missed the gap, so a flaky test that
 //! happens to pass after an unrelated edit counts too, as does a catch
 //! whose intervening evidence was lost (a sweep that timed out, a damaged
-//! or deleted day). Deleting history changes what can be matched in both
+//! or deleted day), and so does a test that fails for no good reason — a
+//! catch is a failure, and a parallel sweep's load can produce one
+//! (`CARGO_MUTANTS_JOBS` is not part of a suite's argv, so it shares the
+//! serial sweep's scope). Deleting history changes what can be matched in both
 //! directions: closures whose miss is gone are lost, and a gap open since
 //! before the cut is found again on its next miss.
 //!
@@ -377,9 +380,15 @@ fn run_bounded(
         .stderr(Stdio::piped())
         .spawn()
         .ok()?;
-    let feeder = stdin.map(|input| {
+    // Fed from a thread, its result back over a channel: the write is
+    // bounded by the same deadline as everything else.
+    let fed = stdin.map(|input| {
         let mut pipe = child.stdin.take().expect("stdin was piped");
-        std::thread::spawn(move || pipe.write_all(&input))
+        let (sender, written) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(pipe.write_all(&input));
+        });
+        written
     });
     let mut stdout = child.stdout.take().expect("stdout was piped");
     let mut stderr = child.stderr.take().expect("stderr was piped");
@@ -414,8 +423,11 @@ fn run_bounded(
         .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
         .ok()?
         .ok()?;
-    if let Some(feeder) = feeder {
-        feeder.join().ok()?.ok()?;
+    if let Some(written) = fed {
+        written
+            .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+            .ok()?
+            .ok()?;
     }
     status.success().then_some(out)
 }
@@ -768,6 +780,10 @@ struct Open {
     tree: Option<String>,
     /// Where the last miss found it (`line:col`, one per occurrence).
     places: Vec<String>,
+    /// How many occurrences of the name the last missing sweep generated,
+    /// missed or caught. Fewer later means one was deleted, and a sibling
+    /// may now sit where it was.
+    generated: u64,
 }
 
 /// What one entry did to the open set.
@@ -819,9 +835,11 @@ impl Gaps {
             }
             if closed > 0 {
                 let open = &self.open[gap];
+                // Occurrences this sweep generated: missed or caught.
+                let generated = missed_now + sweep.caught.get(gap).copied().unwrap_or(0);
                 applied
                     .closures
-                    .push(closure(gap, open, closed, entry, sweep));
+                    .extend(closures(gap, open, closed, generated, entry, sweep));
             }
             self.set(gap, now, missed_now, entry, sweep);
         }
@@ -842,6 +860,7 @@ impl Gaps {
             argv: sweep.argv.clone(),
             tree: sweep.tree.clone(),
             places: Vec::new(),
+            generated: 0,
         });
         open.count = now;
         if missed_now > 0 {
@@ -849,29 +868,52 @@ impl Gaps {
             open.argv = sweep.argv.clone();
             open.tree = sweep.tree.clone();
             open.places = sweep.missed_at.get(gap).cloned().unwrap_or_default();
+            open.generated = missed_now + sweep.caught.get(gap).copied().unwrap_or(0);
         }
     }
 }
 
-fn closure(gap: &str, open: &Open, count: u64, entry: &Entry, sweep: &Sweep) -> Closure {
+/// The closure events for `count` occurrences of `gap` leaving the open
+/// set. Strict `closed` takes only the occurrences caught where the last
+/// miss found them, and none at all if an occurrence has vanished since
+/// (a deleted mutant's sibling can slide into its place); the rest of the
+/// count gets the kind that explains it.
+fn closures(
+    gap: &str,
+    open: &Open,
+    count: u64,
+    generated: u64,
+    entry: &Entry,
+    sweep: &Sweep,
+) -> Vec<Closure> {
     let tree_changed = match (&open.tree, &sweep.tree) {
         (Some(before), Some(after)) => Some(before != after),
         _ => None,
     };
     let same_scope = open.suite == entry.suite && open.argv == sweep.argv;
-    // Caught where it was last missed? Unknown when either side recorded
-    // no positions.
+    // Occurrences caught where the last miss found them; unknown when
+    // either side recorded no positions.
     let caught_at = sweep.caught_at.get(gap).map_or(&[][..], Vec::as_slice);
-    let same_place = (!open.places.is_empty() && !caught_at.is_empty())
-        .then(|| caught_at.iter().any(|at| open.places.contains(at)));
-    let kind = match (same_scope, tree_changed, same_place) {
-        (false, _, _) => ClosureKind::CaughtOtherScope,
-        (true, None, _) | (true, Some(true), None) => ClosureKind::Unverified,
-        (true, Some(false), _) => ClosureKind::CaughtUnchanged,
-        (true, Some(true), Some(false)) => ClosureKind::CaughtElsewhere,
-        (true, Some(true), Some(true)) => ClosureKind::Closed,
+    let at_last_miss = (!open.places.is_empty() && !caught_at.is_empty()).then(|| {
+        caught_at
+            .iter()
+            .filter(|at| open.places.contains(at))
+            .count() as u64
+    });
+    let none_vanished = generated >= open.generated;
+    let (kind, strict) = match (same_scope, tree_changed, at_last_miss) {
+        (false, _, _) => (ClosureKind::CaughtOtherScope, 0),
+        (true, None, _) | (true, Some(true), None) => (ClosureKind::Unverified, 0),
+        (true, Some(false), _) => (ClosureKind::CaughtUnchanged, 0),
+        (true, Some(true), Some(matched)) => (
+            ClosureKind::CaughtElsewhere,
+            match none_vanished {
+                true => matched.min(count),
+                false => 0,
+            },
+        ),
     };
-    Closure {
+    let event = |kind, count| Closure {
         gap: gap.to_string(),
         kind,
         count,
@@ -885,7 +927,16 @@ fn closure(gap: &str, open: &Open, count: u64, entry: &Entry, sweep: &Sweep) -> 
         suite: entry.suite.clone(),
         run_id: entry.run_id.clone(),
         repeat: false,
+    };
+    let mut events = Vec::new();
+    if strict > 0 {
+        events.push(event(ClosureKind::Closed, strict));
     }
+    let rest = count - strict;
+    if rest > 0 {
+        events.push(event(kind, rest));
+    }
+    events
 }
 
 /// An RFC 3339 stamp as a time; `None` (sorting first) when it is not one.
@@ -976,8 +1027,12 @@ fn decode_members(mut bytes: &[u8]) -> (Vec<u8>, u64) {
             }
             Err(_) => {
                 damaged += 1;
-                bytes = match bytes[1..].windows(3).position(|w| w == MAGIC) {
-                    Some(at) => &bytes[at + 1..],
+                // Search past the failed member's first byte, and slice that
+                // same remainder: no index arithmetic to get wrong, and the
+                // read always moves forward.
+                let rest = &bytes[1..];
+                bytes = match rest.windows(3).position(|w| w == MAGIC) {
+                    Some(at) => &rest[at..],
                     None => &[],
                 };
             }
@@ -2372,6 +2427,81 @@ mod tests {
             (0, 1, 1)
         );
         assert_eq!(summary.gaps.not_closed, 0);
+    }
+
+    fn placed(places: &[(&str, &[&str])]) -> BTreeMap<String, Vec<String>> {
+        places
+            .iter()
+            .map(|(gap, at)| (gap.to_string(), at.iter().map(|p| p.to_string()).collect()))
+            .collect()
+    }
+
+    fn kinds_and_counts(applied: &Applied) -> Vec<(ClosureKind, u64)> {
+        applied.closures.iter().map(|c| (c.kind, c.count)).collect()
+    }
+
+    /// A deleted mutant's same-named sibling can slide into its line:col.
+    /// The sweep that missed it generated two occurrences; one is gone, so
+    /// the catch is no strict closure — and with both still there, it is.
+    #[test]
+    fn a_vanished_occurrence_keeps_a_catch_out_of_strict() {
+        let miss = || {
+            let mut entry = observe(sweep(1, "s"), Some("a"), &[("x", 1)], &[("x", 1)]);
+            let sweep = entry.mutants.as_mut().unwrap();
+            sweep.missed_at = placed(&[("x", &["10:5"])]);
+            sweep.caught_at = placed(&[("x", &["11:5"])]);
+            entry
+        };
+        let catch = |caught: u64, places: &[&str]| {
+            let mut entry = observe(sweep(2, "s"), Some("b"), &[], &[("x", caught)]);
+            entry.mutants.as_mut().unwrap().caught_at = placed(&[("x", places)]);
+            entry
+        };
+        let mut gaps = Gaps::default();
+        gaps.apply(&miss());
+        let slid = gaps.apply(&catch(1, &["10:5"]));
+        assert_eq!(kinds_and_counts(&slid), [(ClosureKind::CaughtElsewhere, 1)]);
+        let mut gaps = Gaps::default();
+        gaps.apply(&miss());
+        let kept = gaps.apply(&catch(2, &["10:5", "11:5"]));
+        assert_eq!(kinds_and_counts(&kept), [(ClosureKind::Closed, 1)]);
+    }
+
+    /// Only the occurrences caught where they were missed are strict; the
+    /// rest of the same catch is reported as caught elsewhere.
+    #[test]
+    fn a_strict_closure_counts_only_what_it_caught_in_place() {
+        let mut gaps = Gaps::default();
+        let mut miss = observe(sweep(1, "s"), Some("a"), &[("x", 2)], &[]);
+        miss.mutants.as_mut().unwrap().missed_at = placed(&[("x", &["1:1", "2:1"])]);
+        gaps.apply(&miss);
+        let mut catch = observe(sweep(2, "s"), Some("b"), &[], &[("x", 2)]);
+        catch.mutants.as_mut().unwrap().caught_at = placed(&[("x", &["1:1", "7:1"])]);
+        let applied = gaps.apply(&catch);
+        assert_eq!(
+            kinds_and_counts(&applied),
+            [(ClosureKind::Closed, 1), (ClosureKind::CaughtElsewhere, 1)]
+        );
+    }
+
+    /// The place a catch is judged against is the *last* miss's.
+    #[test]
+    fn the_last_miss_sets_the_place() {
+        let missed_at = |minute: u32, tree: &str, place: &str| {
+            let mut entry = observe(sweep(minute, "s"), Some(tree), &[("x", 1)], &[]);
+            entry.mutants.as_mut().unwrap().missed_at = placed(&[("x", &[place])]);
+            entry
+        };
+        let mut gaps = Gaps::default();
+        gaps.apply(&missed_at(1, "a", "5:1"));
+        gaps.apply(&missed_at(2, "b", "9:1"));
+        let mut catch = observe(sweep(3, "s"), Some("c"), &[], &[("x", 1)]);
+        catch.mutants.as_mut().unwrap().caught_at = placed(&[("x", &["5:1"])]);
+        let applied = gaps.apply(&catch);
+        assert_eq!(
+            kinds_and_counts(&applied),
+            [(ClosureKind::CaughtElsewhere, 1)]
+        );
     }
 
     /// Without positions on either side the place cannot be checked: the

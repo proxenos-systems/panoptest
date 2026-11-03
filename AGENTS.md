@@ -76,18 +76,23 @@ failure panoptest exists to catch.
   memory and disk usually run out before cores do. Start near half the
   cores and back off if the machine swaps or a sweep slows down. For
   example, 8 jobs on an 18-core laptop took a 313-mutant sweep from about
-  30 minutes to about 5. A loaded machine can fail a timing-sensitive test
-  for reasons unrelated to the mutant, which scores the mutant caught. So
-  a parallel sweep's `met` counts only together with:
+  30 minutes to about 5. A loaded machine can fail a test for reasons
+  unrelated to the mutant — a timing-sensitive assertion, or nextest's
+  slow-timeout killing a test that merely ran slowly — which scores the
+  mutant caught. So a parallel sweep's `met` counts only together with:
 
   ```console
   python3 -I scripts/mutants-attribution.py \
       .panoptest/runs/<run-id>/artifacts/mutants.out --aimed '<tests for your change>'
   ```
 
-  It must exit 0. A flagged mutant is re-run alone
-  (`cargo mutants --re '<name>'`, no jobs override) or given a test aimed
-  at it. Quote the script's summary line next to the sweep's.
+  It exits 0 when it flags nothing. For each mutant it flags, it prints a
+  command that re-runs that one mutant (`--re` takes a regex, so the name
+  is escaped and anchored; a bare name can match no mutant and still exit
+  0). Run each with the suite's own options and no jobs override: it must
+  report exactly one mutant tested, and caught. A flagged mutant that
+  fails its re-run gets a test aimed at it. Quote the script's summary line, and each re-run's, next to
+  the sweep's.
 - **Moving code counts as changing it.** Moved lines are in the diff, so
   they are mutated again in their new place, and any gap they carried comes
   with them. A renamed file is the exception: its diff has no hunks, so
