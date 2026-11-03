@@ -42,23 +42,52 @@ struct McpClient {
 
 impl McpClient {
     fn spawn(dir: &std::path::Path) -> Self {
-        Self::spawn_inner(dir, Vec::new(), &[])
+        Self::spawn_inner(dir, Vec::new(), &[], &[])
     }
 
     /// A client that declares `roots` and answers with `roots`, the way a
     /// session-aware host does.
     fn spawn_with_roots(dir: &std::path::Path, roots: &[&std::path::Path]) -> Self {
-        Self::spawn_inner(dir, roots.iter().map(|p| file_uri(p)).collect(), &[])
+        Self::spawn_inner(dir, roots.iter().map(|p| file_uri(p)).collect(), &[], &[])
     }
 
     /// A server pinned at launch with `--root`: the deliberate binding a
     /// per-call `root` may agree with, but must never silently override.
     fn spawn_pinned(dir: &std::path::Path, pin: &std::path::Path) -> Self {
-        Self::spawn_inner(dir, Vec::new(), &[OsStr::new("--root"), pin.as_os_str()])
+        Self::spawn_inner(
+            dir,
+            Vec::new(),
+            &[OsStr::new("--root"), pin.as_os_str()],
+            &[],
+        )
     }
 
-    fn spawn_inner(dir: &std::path::Path, roots: Vec<String>, extra: &[&OsStr]) -> Self {
+    /// Spawn with metrics switched on and recorded into `metrics_dir`.
+    fn spawn_with_metrics(dir: &std::path::Path, metrics_dir: &std::path::Path) -> Self {
+        Self::spawn_inner(
+            dir,
+            Vec::new(),
+            &[],
+            &[
+                ("PANOPTEST_METRICS", OsStr::new("on")),
+                ("PANOPTEST_METRICS_DIR", metrics_dir.as_os_str()),
+            ],
+        )
+    }
+
+    fn spawn_inner(
+        dir: &std::path::Path,
+        roots: Vec<String>,
+        extra: &[&OsStr],
+        env: &[(&str, &OsStr)],
+    ) -> Self {
+        // Metrics off unless a test opts in (`env`): the server's runs
+        // inherit its environment, and scratch repos sit under target/tmp,
+        // inside this repository, whose real ledger they must never touch.
         let mut child = Command::new(env!("CARGO_BIN_EXE_panoptest"))
+            .env("PANOPTEST_METRICS", "off")
+            .env_remove("PANOPTEST_METRICS_DIR")
+            .envs(env.iter().copied())
             .arg("mcp")
             .args(extra)
             .current_dir(dir)
@@ -305,6 +334,7 @@ fn mcp_initialize_names_the_server_and_lists_tools() {
         names,
         [
             "cancel_run",
+            "get_metrics",
             "get_output",
             "get_violations",
             "list_gates",
@@ -420,7 +450,12 @@ fn mcp_lists_and_starts_named_gates() {
 }
 
 fn cli() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_panoptest"))
+    // Metrics off unless a test opts in: scratch repos sit under target/tmp,
+    // inside this repository, whose real ledger they must never touch.
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_panoptest"));
+    cmd.env("PANOPTEST_METRICS", "off")
+        .env_remove("PANOPTEST_METRICS_DIR");
+    cmd
 }
 
 /// Poll `run_status` until the given state (deadline 30s); returns the
@@ -1822,4 +1857,164 @@ fn mcp_a_foreign_run_still_needs_the_live_binding() {
         );
     }
     assert_eq!(client.close(), Some(0));
+}
+
+/// `get_metrics` answers from the shared metrics directory: a run started
+/// over MCP lands there (the server's environment reaches its runs), and
+/// the summary names this repository and counts it.
+#[test]
+fn mcp_get_metrics_summarizes_the_ledger() {
+    let scratch = Scratch::new("mcp-metrics");
+    let metrics = Scratch::new("mcp-metrics-dir");
+    commit_repo(scratch.path(), &suite("ok"));
+    let root = scratch.path().to_str().unwrap();
+    let mut client = McpClient::spawn_with_metrics(scratch.path(), metrics.path());
+
+    let started = client.call_tool("start_run", json!({"suite": "ok", "root": root}));
+    let run_id = started["result"]["structuredContent"]["run_id"]
+        .as_str()
+        .expect("start_run returns a run_id")
+        .to_string();
+    poll_until_state(&mut client, &run_id, "finished");
+
+    let response = client.call_tool("get_metrics", json!({"root": root}));
+    let summary = &response["result"]["structuredContent"];
+    assert_eq!(summary["experimental"], true, "{response}");
+    assert_eq!(
+        summary["metrics_dir"],
+        reported(metrics.path()),
+        "{response}"
+    );
+    assert_eq!(
+        summary["repo"],
+        reported(&scratch.path().join(".git")),
+        "{response}"
+    );
+    assert_eq!(summary["runs"]["total"], 1, "{response}");
+    assert_eq!(summary["runs"]["met"], 1, "{response}");
+    assert_eq!(summary["suites"][0]["suite"], "ok", "{response}");
+    assert_eq!(summary["gaps"]["found"], 0, "{response}");
+
+    // A window that starts after the run counts nothing.
+    let later = client.call_tool("get_metrics", json!({"root": root, "since": "2999-01-01"}));
+    assert_eq!(
+        later["result"]["structuredContent"]["runs"]["total"], 0,
+        "{later}"
+    );
+    let bad = client.call_tool("get_metrics", json!({"root": root, "since": "soon"}));
+    assert!(
+        refusal(&bad).is_some_and(|text| text.contains("soon")),
+        "{bad}"
+    );
+}
+
+/// Hundreds of closures still answer within the 8192-byte cap, and the
+/// totals say how much was cut.
+#[test]
+fn mcp_get_metrics_fits_the_cap() {
+    use panoptest::metrics::{Entry, EntryGit, Sweep, append};
+    use std::collections::BTreeMap;
+
+    let scratch = Scratch::new("mcp-metrics-cap");
+    let metrics = Scratch::new("mcp-metrics-cap-dir");
+    commit_repo(scratch.path(), &suite("ok"));
+    let repo = reported(&scratch.path().join(".git"));
+    let at = |n: u32| format!("2026-11-01T{:02}:{:02}:00Z", n / 60, n % 60);
+    let entry = |n: u32, tree: &str, missed: &[String], caught: &[String]| Entry {
+        v: 1,
+        repo: repo.clone(),
+        run_id: format!("run-{n}"),
+        parent_run_id: None,
+        suite: "mutants".to_string(),
+        parser: "mutants".to_string(),
+        started: at(n),
+        finished: at(n),
+        verdict: "violated".to_string(),
+        reason: None,
+        git: Some(EntryGit {
+            head: format!("{n:040}"),
+            branch: Some("main".to_string()),
+            dirty: false,
+        }),
+        mutants: Some(Sweep {
+            argv: vec!["cargo".to_string(), "mutants".to_string()],
+            tree: Some(tree.to_string()),
+            baseline_skipped: false,
+            missed: missed
+                .iter()
+                .map(|g| (g.clone(), 1))
+                .collect::<BTreeMap<_, _>>(),
+            caught: caught
+                .iter()
+                .map(|g| (g.clone(), 1))
+                .collect::<BTreeMap<_, _>>(),
+            missed_at: missed
+                .iter()
+                .map(|g| (g.clone(), vec!["1:1".to_string()]))
+                .collect::<BTreeMap<_, _>>(),
+            caught_at: caught
+                .iter()
+                .map(|g| (g.clone(), vec!["1:1".to_string()]))
+                .collect::<BTreeMap<_, _>>(),
+        }),
+    };
+    let gaps: Vec<String> = (0..300)
+        .map(|i| format!("crates/proxenos-mesh/src/frame.rs: replace == with != in decode_{i}"))
+        .collect();
+    let day = time::OffsetDateTime::now_utc();
+    append(metrics.path(), &entry(0, "before", &gaps, &[]), day).unwrap();
+    for (i, gap) in gaps.iter().enumerate() {
+        let n = 1 + i as u32;
+        append(
+            metrics.path(),
+            &entry(n, "after", &[], std::slice::from_ref(gap)),
+            day,
+        )
+        .unwrap();
+    }
+
+    let mut client = McpClient::spawn_with_metrics(scratch.path(), metrics.path());
+    let response = client.call_tool(
+        "get_metrics",
+        json!({"root": scratch.path().to_str().unwrap()}),
+    );
+    let summary = &response["result"]["structuredContent"];
+    assert_eq!(summary["gaps"]["closed"], 300, "{response}");
+    assert_eq!(summary["gaps"]["closures_total"], 300, "{response}");
+    let shown = summary["gaps"]["closures"].as_array().unwrap();
+    assert!(
+        !shown.is_empty() && shown.len() < 300,
+        "{} shown",
+        shown.len()
+    );
+    assert_eq!(shown[0]["run_id"], "run-300", "newest first");
+    let bytes = serde_json::to_vec(summary).unwrap().len();
+    assert!(bytes <= 8192, "{bytes} bytes");
+}
+
+/// Metrics settings are resolved after the run id is released: a bad
+/// setting is a warning about metrics, never a refusal of the run.
+#[test]
+fn mcp_start_run_survives_a_bad_metrics_setting() {
+    let scratch = Scratch::new("mcp-metrics-bad");
+    commit_repo(scratch.path(), &suite("ok"));
+    let mut client = McpClient::spawn_inner(
+        scratch.path(),
+        Vec::new(),
+        &[],
+        &[("PANOPTEST_METRICS", OsStr::new("bogus"))],
+    );
+    let response = client.call_tool(
+        "start_run",
+        json!({"suite": "ok", "root": scratch.path().to_str().unwrap()}),
+    );
+    let run_id = response["result"]["structuredContent"]["run_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the run must start: {response}"))
+        .to_string();
+    let status = poll_until_state(&mut client, &run_id, "finished");
+    assert_eq!(
+        status["result"]["structuredContent"]["record"]["verdict"]["kind"], "met",
+        "{status}"
+    );
 }

@@ -64,6 +64,9 @@ and stamps the record `root_source: "call"` so the binding is provable.
   the session moves somewhere with no registry. Passing `root` to a read is a
   hard error by design: a read must never be redirected away from the store
   holding its evidence.
+- **`get_metrics`** (experimental) is not a run read: it takes `root` like a
+  start call. Every worktree of a repository shares its metrics, so any
+  worktree's root answers for the repository.
 - **Unknown arguments are refused, not ignored** — a misspelled
   `expected_branch` would otherwise silently disarm the guard it was meant to be.
 

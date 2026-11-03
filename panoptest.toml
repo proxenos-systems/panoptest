@@ -6,6 +6,10 @@ schema = 1
 # and panoptest's own zero_selected guard supervises the filters: a rename
 # that empties one exits 4 loudly instead of green.
 
+# panoptest records its own metrics (`panoptest metrics`): the dogfood.
+[metrics]
+enabled = true
+
 [suite.self-tests]
 cmd = ["cargo", "nextest", "run", "--locked", "-E", "not test(/^e2e_/)"]
 parser = "nextest"

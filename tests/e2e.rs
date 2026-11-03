@@ -16,10 +16,15 @@ use std::path::Path;
 use std::process::Command;
 
 mod common;
-use common::Scratch;
+use common::{Scratch, git};
 
 fn bin() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_panoptest"))
+    // Metrics off unless a test opts in: scratch repos sit under target/tmp,
+    // inside this repository, whose real ledger they must never touch.
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_panoptest"));
+    cmd.env("PANOPTEST_METRICS", "off")
+        .env_remove("PANOPTEST_METRICS_DIR");
+    cmd
 }
 
 fn require_tool(name: &str, probe: &[&str]) -> bool {
@@ -74,7 +79,17 @@ fn consumer_repo(name: &str, suites: &str) -> Scratch {
 }
 
 fn run_json(scratch: &Scratch, args: &[&str]) -> (Option<i32>, serde_json::Value) {
+    run_json_with(scratch, args, &[])
+}
+
+/// [`run_json`] with environment overrides (e.g. metrics switched on).
+fn run_json_with(
+    scratch: &Scratch,
+    args: &[&str],
+    env: &[(&str, &std::ffi::OsStr)],
+) -> (Option<i32>, serde_json::Value) {
     let out = bin()
+        .envs(env.iter().copied())
         .args(args)
         .current_dir(scratch.path())
         .output()
@@ -424,4 +439,132 @@ cwd = "crate"
         assert_eq!(json["verdict"]["reason"], "tool_missing", "{label}: {json}");
         assert_eq!(json["tool_exit"], 101, "{label}: {json}");
     }
+}
+
+/// The fixture's killing test with its assertions removed, as a file: the
+/// tree a developer has before writing the test that kills the mutants.
+const UNASSERTED_KILL_RS: &str = "use both_colours::{describe, is_even};
+
+#[test]
+fn kills_all_mutants() {
+    let _ = (describe(2), is_even(2));
+}
+
+#[test]
+fn second_test_for_plural_summary() {}
+";
+
+/// A consumer repo under git, so runs carry a repository key and a tree
+/// fingerprint, plus a metrics directory outside it.
+fn metrics_repo(name: &str, suites: &str) -> (Scratch, Scratch) {
+    let scratch = consumer_repo(name, suites);
+    std::fs::write(scratch.path().join(".gitignore"), "target/\n.panoptest/\n").unwrap();
+    (scratch, Scratch::new(&format!("{name}-metrics")))
+}
+
+fn metrics_env(dir: &Scratch) -> [(&'static str, &std::ffi::OsStr); 2] {
+    [
+        ("PANOPTEST_METRICS", std::ffi::OsStr::new("on")),
+        ("PANOPTEST_METRICS_DIR", dir.path().as_os_str()),
+    ]
+}
+
+/// The headline metric, end to end: real survivors on a tree without the
+/// killing assertions, then the same suite catching them once the test is
+/// written. Every survivor is one gap found and one gap closed by a change.
+#[test]
+fn e2e_metrics_count_a_gap_closed_by_a_test_change() {
+    if !require_tool("cargo-mutants", &["cargo", "mutants", "--version"]) {
+        return;
+    }
+    let (scratch, metrics) = metrics_repo(
+        "e2e-metrics-closed",
+        r#"[suite.mutants-sweep]
+cmd = ["cargo", "mutants"]
+parser = "mutants"
+expect = "all-caught"
+cwd = "crate"
+"#,
+    );
+    let kill = scratch.path().join("crate/tests/kill.rs");
+    let asserting = std::fs::read_to_string(&kill).unwrap();
+    std::fs::write(&kill, UNASSERTED_KILL_RS).unwrap();
+    git::init_committed(scratch.path());
+    let env = metrics_env(&metrics);
+
+    let (code, json) = run_json_with(&scratch, &["run", "mutants-sweep", "--json"], &env);
+    assert_eq!(code, Some(2), "{json}");
+    let missed = json["verdict"]["counts"]["mutants"]["missed"]
+        .as_u64()
+        .unwrap();
+    assert!(missed >= 1, "{json}");
+
+    std::fs::write(&kill, asserting).unwrap();
+    let (code, json) = run_json_with(&scratch, &["run", "mutants-sweep", "--json"], &env);
+    assert_eq!(code, Some(0), "{json}");
+
+    let (code, summary) = run_json_with(&scratch, &["metrics", "--json"], &env);
+    assert_eq!(code, Some(0), "{summary}");
+    let gaps = &summary["gaps"];
+    assert_eq!(summary["runs"]["total"], 2, "{summary}");
+    assert_eq!(gaps["sweeps"], 2, "{summary}");
+    assert_eq!(gaps["found"], missed, "{summary}");
+    assert_eq!(gaps["closed"], missed, "{summary}");
+    assert_eq!(gaps["closed_any_scope"], missed, "{summary}");
+    assert_eq!(gaps["not_closed"], 0, "{summary}");
+    let closure = &gaps["closures"][0];
+    assert_eq!(closure["kind"], "closed", "{summary}");
+    assert_eq!(closure["tree_changed"], true, "{summary}");
+    assert!(
+        closure["gap"]
+            .as_str()
+            .unwrap()
+            .starts_with("crate/src/lib.rs: "),
+        "{summary}"
+    );
+}
+
+/// The same tree caught by a different suite (the strong one, after the
+/// env-weakened one missed) is no fix, and is never counted as one.
+#[test]
+fn e2e_metrics_do_not_credit_a_catch_without_a_change() {
+    if !require_tool("cargo-mutants", &["cargo", "mutants", "--version"]) {
+        return;
+    }
+    let (scratch, metrics) = metrics_repo(
+        "e2e-metrics-unchanged",
+        r#"[suite.mutants-sweep]
+cmd = ["cargo", "mutants"]
+parser = "mutants"
+expect = "all-caught"
+cwd = "crate"
+
+[suite.mutants-sweep-weak]
+cmd = ["cargo", "mutants"]
+parser = "mutants"
+expect = "all-caught"
+cwd = "crate"
+env = { PANOPTEST_FIXTURE_WEAKEN = "1" }
+"#,
+    );
+    git::init_committed(scratch.path());
+    let env = metrics_env(&metrics);
+
+    let (code, json) = run_json_with(&scratch, &["run", "mutants-sweep-weak", "--json"], &env);
+    assert_eq!(code, Some(2), "{json}");
+    let missed = json["verdict"]["counts"]["mutants"]["missed"]
+        .as_u64()
+        .unwrap();
+    assert!(missed >= 1, "{json}");
+    let (code, json) = run_json_with(&scratch, &["run", "mutants-sweep", "--json"], &env);
+    assert_eq!(code, Some(0), "{json}");
+
+    let (_, summary) = run_json_with(&scratch, &["metrics", "--json"], &env);
+    let gaps = &summary["gaps"];
+    assert_eq!(gaps["found"], missed, "{summary}");
+    assert_eq!(gaps["caught_other_scope"], missed, "{summary}");
+    assert_eq!(gaps["closed"], 0, "{summary}");
+    assert_eq!(gaps["closed_any_scope"], 0, "{summary}");
+    assert_eq!(gaps["not_closed"], missed, "{summary}");
+    assert_eq!(gaps["closures"][0]["tree_changed"], false, "{summary}");
 }

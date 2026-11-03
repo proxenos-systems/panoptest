@@ -13,6 +13,7 @@ pub mod cli;
 pub mod config;
 pub mod exit;
 pub mod mcp;
+pub mod metrics;
 pub mod output;
 pub mod parsers;
 pub mod provenance;

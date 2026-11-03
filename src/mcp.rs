@@ -232,6 +232,18 @@ struct StartGateRequest {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct GetMetricsRequest {
+    /// Absolute path of the directory you are working in right now. Every
+    /// worktree of one repository shares its metrics, so any of them
+    /// answers for the repository.
+    root: Option<String>,
+    /// Only count runs that finished at or after this time: RFC 3339, or
+    /// YYYY-MM-DD for midnight UTC. Omit it for all recorded history.
+    since: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct RunStatusRequest {
     /// A run id as returned by start_run (or `panoptest runs`)
     run_id: String,
@@ -1341,6 +1353,42 @@ impl PanoptestMcp {
             run_id: req.run_id,
             result: "killed".to_string(),
         }))
+    }
+
+    #[tool(
+        description = "Experimental: what panoptest has caught in this repository, across all \
+                       its worktrees — runs by verdict, instrument errors by reason (a run \
+                       that would have read green while measuring nothing), and mutation gaps \
+                       found and closed. Quote `gaps.closed` (the scope that missed a mutant \
+                       caught it at the same position after the code changed) together with \
+                       `gaps.closed_any_scope`, never alone: the strict count runs low by \
+                       design. Capped at 8192 bytes; `*_total` fields show any cut."
+    )]
+    async fn get_metrics(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(req): Parameters<GetMetricsRequest>,
+    ) -> Result<Json<crate::metrics::Summary>, ResolutionError> {
+        let bound = self
+            .resolve(&peer, req.root.as_deref().map(Path::new))
+            .await?;
+        let since = req
+            .since
+            .as_deref()
+            .map(crate::metrics::parse_since)
+            .transpose()
+            .map_err(invalid)?;
+        let registry = bound.registry;
+        // A year of history must not stall the reactor.
+        let mut summary =
+            tokio::task::spawn_blocking(move || crate::metrics::summary_for(&registry, since))
+                .await
+                .map_err(|e| {
+                    ErrorData::internal_error(format!("the metrics read task failed: {e}"), None)
+                })?
+                .map_err(invalid)?;
+        crate::metrics::fit(&mut summary, MCP_HARD_CAP_BYTES);
+        Ok(Json(summary))
     }
 
     #[tool(description = "List the suites registered in panoptest.toml")]

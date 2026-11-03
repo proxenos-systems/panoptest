@@ -58,8 +58,15 @@ panoptest treats a test run as an **instrument reading**, not a text stream.
   only a five-item/2 KiB preview.
 - **MCP-native** — `panoptest mcp` serves the same core over the Model
   Context Protocol: suite and gate discovery/start, state-aware
-  `run_status`, hard-capped `get_output`, paginated `get_violations`, and
-  `cancel_run`. Long runs never block a turn.
+  `run_status`, hard-capped `get_output`, paginated `get_violations`,
+  `cancel_run`, and (experimental) `get_metrics`. Long runs never block a
+  turn.
+- **Metrics (experimental, opt-in)** — with `[metrics] enabled = true`
+  (which `panoptest init` writes), every run is tallied in a ledger shared
+  by all of a repository's worktrees, so `panoptest metrics` can say what
+  panoptest has caught: instrument errors that would have read green, and
+  missed mutants later caught after the code changed. See
+  [Metrics](#metrics-experimental).
 - **Parsers** — cargo-nextest, cargo-mutants, and a generic exit-code parser
   (which honestly marks its verdicts as weak evidence). Recognized nextest
   commands receive a per-run JUnit/store configuration, so concurrent runs
@@ -176,6 +183,7 @@ counted), and retention still counts runs, not bytes.
 | `panoptest show <run-id> [--json]` | a stored run's verdict |
 | `panoptest output <run-id> [--stream stdout\|stderr\|artifact] [--path REL] [--grep RE] [--head N\|--tail N] [--max-bytes B]` | a bounded excerpt of what a run stored |
 | `panoptest mcp` | serve the same core over MCP on stdio |
+| `panoptest metrics [--since DATE] [--json]` | what panoptest has caught in this repository, across its worktrees (experimental; see [Metrics](#metrics-experimental)) |
 
 Every command takes `--root DIR` to name the directory holding
 `panoptest.toml` instead of searching upward from the working directory.
@@ -202,7 +210,7 @@ from a clone, `cargo install --locked --path .`). Then register it in a
 ```
 
 Smoke test: start `claude` in that repo, approve the `panoptest` server
-when prompted, and check `/mcp` shows the eight tools. Then, from the
+when prompted, and check `/mcp` shows the nine tools. Then, from the
 session: `list_suites`/`list_gates` inspect the registry;
 `start_run`/`start_gate` return a run id immediately; `run_status` polls
 the complete state-aware record; `get_output` retrieves a bounded excerpt,
@@ -212,7 +220,9 @@ limits what you can reach: a `get_output` read that stops short returns
 `next_offset`, which you pass back as `offset` to read the next page, so a
 stream of any size can be read whole. `run_status` inlines at most five
 violations; when that preview is shorter than `violations_total`, the reply
-carries `more_violations` naming `get_violations`.
+carries `more_violations` naming `get_violations`. `get_metrics`
+(experimental) answers whether panoptest has been catching anything here;
+see [Metrics](#metrics-experimental).
 
 ### A suite's environment
 
@@ -283,6 +293,85 @@ climb out of the git worktree it starts in, so a worktree without its own
 `panoptest.toml` is an error naming `panoptest init` rather than a silent
 bind to the parent checkout.
 
+## Metrics (experimental)
+
+With metrics on, every finished suite run is tallied in a metrics ledger,
+so you can ask whether panoptest has been helping, and how: `panoptest
+metrics`, or the `get_metrics` MCP tool. **Metrics are off by default**:
+`panoptest init` writes `[metrics] enabled = true` into the registry it
+creates, and an existing registry opts in with that line (or a person with
+`PANOPTEST_METRICS=on`). A registry that uses the `[metrics]` table does
+not load in panoptest 0.5 or earlier — upgrade every machine that runs the
+registry before adding it, or start with the environment variable, which
+older versions ignore. It reports:
+
+- **runs by verdict**, per suite;
+- **instrument errors by reason** — `zero_selected` and `zero_mutants` are
+  runs that would have read green while measuring nothing;
+- **mutation gaps**: a *gap* is a missed mutant, named by its file and
+  description without line or column, so the name survives code moving.
+  `gaps.found` counts gaps that opened; `gaps.closed` counts gaps the
+  *same suite, with the same arguments*, caught again **at the same
+  `line:col`** after the tree's content changed — usually a test that got
+  stronger. That holds for diff-scoped sweeps too: re-sweeping the same
+  diff after adding a test catches the same mutant in the same place.
+  `gaps.closed_any_scope` adds catches after a change by a different suite,
+  or by the same suite somewhere else (`caught_elsewhere`: the code moved,
+  or another occurrence of the same name was caught). Quote the two
+  together: the strict count runs low by design. A catch on unchanged
+  content (`caught_unchanged`, a flaky test) or without a fingerprint or
+  position (`unverified`) is reported apart and never counted as a fix,
+  and a gap that is never generated again — its code deleted, or
+  excluded — never closes.
+
+What `closed` cannot rule out: the fingerprint covers the whole tree, so a
+flaky test that passes after an unrelated edit also lands there, and so
+can a catch whose intervening evidence was lost — a sweep that timed out
+or recorded no observations, or a damaged or deleted day.
+
+The counts show tests getting stronger, not bugs prevented: a gap is a
+place a bug could hide, not one that did.
+
+**Where.** By default in the repository's shared git directory,
+`<git common dir>/panoptest/metrics/`, so every worktree feeds one history
+that outlives the worktree (outside git, `.panoptest/metrics/`). Override
+it per repository in `panoptest.toml`, or per person in the environment;
+the environment wins:
+
+```toml
+[metrics]
+enabled = true          # off unless true (or PANOPTEST_METRICS=on)
+dir = "/var/lib/panoptest/myrepo"   # relative paths are from the config root
+```
+
+`PANOPTEST_METRICS=on|off` and `PANOPTEST_METRICS_DIR=<absolute path>`
+override `enabled` and `dir`. In the repository's own directory (its git
+directory or `.panoptest/`) every entry counts, so a moved or renamed
+repository keeps its history. A `dir` outside the repository may be shared
+by several, so there only entries recorded under this repository's path
+count, and `other_repos` says how many were left out — after a move, this
+repository's own older entries among them. A directory inside the worktree must be
+under `.panoptest/`: anywhere else, every later run would read its own
+metrics as a dirty tree. A metrics failure is reported on stderr and never
+changes a run's verdict or exit code.
+
+**Files.** One `YYYY-MM-DD.jsonl.gz` per UTC day, one JSON object per
+line: read them with `zcat`, `zgrep` or `zcat … | jq`. The current day
+grows one gzip member per run; a day two or more days old is recompressed
+in place as one stream (about 12x smaller than plain JSON). Nothing is
+deleted automatically — prune old days with `find -mtime` or cron if you
+want to. Deleting history changes the counts in both directions: a
+closure whose miss is gone is lost, and a gap open since before the cut is
+counted as found again on its next miss — and losing a miss in between
+can turn a flaky catch into `closed`.
+
+**Cost.** Before each mutation sweep panoptest takes a content
+fingerprint of the tree with git plumbing — no index refresh, no git
+objects written; clean filters run as for `git status`, so git-lfs may
+cache a changed LFS file — and asks cargo for the workspace root, about
+70 ms on a large repository, each query bounded at 30 s. In a year of 50 sweeps and 200 other runs a day,
+the ledger is about 4 MB and `panoptest metrics` answers in about 0.2 s.
+
 ## Stability
 
 Until 1.0, these surfaces are frozen — they change only additively, and
@@ -294,6 +383,12 @@ every addition is named in the [changelog](CHANGELOG.md):
   `reason` strings (new reasons may be added);
 - the MCP tool names, their parameters and their response shapes, and the
   8192-byte caps.
+
+The `[metrics]` keys `enabled` and `dir` are part of `schema = 1` and
+frozen with it. Experimental, outside the freeze until the changelog says
+otherwise: `panoptest metrics` and its JSON, the `get_metrics` tool's
+response shape, the `PANOPTEST_METRICS` and `PANOPTEST_METRICS_DIR`
+variables, and the metrics files' format.
 
 Everything else — the compact text output, the run-store layout beyond
 the files listed above, the Rust library API (internal; the crate is
