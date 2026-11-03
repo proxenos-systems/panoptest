@@ -9,6 +9,9 @@ All notable changes to panoptest are documented here. The format follows
 First-run fixes ahead of the first public release. Records stay
 `schema = 1`, and every addition is additive.
 
+- Builds of this unreleased line report `0.6.0-dev`, so they can't be
+  mistaken for 0.5.0, which refuses a registry that uses `[metrics]`.
+
 - **Metrics (experimental, off by default).** With `[metrics] enabled =
   true` — which `panoptest init` now writes — or `PANOPTEST_METRICS=on`,
   every finished suite run is tallied in a ledger in the repository's
