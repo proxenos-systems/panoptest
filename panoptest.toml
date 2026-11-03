@@ -44,6 +44,13 @@ timeout = "45m"
 artifact_budget = "10G"
 description = "mutation sweep of only the lines a diff touches (every push; see AGENTS.md)"
 
+[suite.self-attribution-table]
+cmd = ["python3", "-I", "scripts/mutants-attribution-table.py"]
+parser = "generic"
+expect = "pass"
+timeout = "2m"
+description = "the table for scripts/mutants-attribution.py, on real per-mutant logs (tests/fixtures/attribution); run it when the script changes"
+
 [gate.verify]
 suites = ["self-tests", "self-e2e"]
 description = "the complete non-mutation verification battery"

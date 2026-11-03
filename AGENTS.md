@@ -91,8 +91,9 @@ failure panoptest exists to catch.
   is escaped and anchored; a bare name can match no mutant and still exit
   0). Run each with the suite's own options and no jobs override: it must
   report exactly one mutant tested, and caught. A flagged mutant that
-  fails its re-run gets a test aimed at it. Quote the script's summary line, and each re-run's, next to
-  the sweep's.
+  fails its re-run gets a test aimed at it. Quote the script's summary
+  line, and each re-run's, next to the sweep's. A change to the script
+  runs its table: `cargo run --locked -- run self-attribution-table`.
 - **Moving code counts as changing it.** Moved lines are in the diff, so
   they are mutated again in their new place, and any gap they carried comes
   with them. A renamed file is the exception: its diff has no hunks, so

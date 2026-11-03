@@ -1,0 +1,32 @@
+# Attribution fixtures: cargo-mutants per-mutant logs
+
+Real captures, copied byte for byte (never edit them; recapture instead).
+They feed `scripts/mutants-attribution-table.py`, the table for
+`scripts/mutants-attribution.py`.
+
+- **Tools:** cargo-mutants 27.1.0, cargo-nextest 0.9.137
+- **OS:** macOS (Darwin 27.2.0), arm64
+- **Date:** 2026-11-03
+- **Command:** from this repository, on the tree committed as `5a726a1`:
+  `CARGO_MUTANTS_JOBS=8 cargo run --locked -- run self-mutants-diff --param diff=target/mutants.diff`.
+  That runs `cargo mutants --in-diff target/mutants.diff --test-tool=nextest`
+  with 8 jobs.
+- **Exit code:** 0 (`self-mutants-diff: MET`, 313 generated, 290 caught)
+- **Run directory:** `.panoptest/runs/20261103-224837Z-3817-000000/`
+  (local only)
+
+| Fixture | Source log under `artifacts/mutants.out/` | Mutant | What it shows |
+|---|---|---|---|
+| `timeout-kill.log` | `log/src__metrics.rs_line_980_col_43.log` | `src/metrics.rs:980:43: replace + with - in decode_members` | Caught only by a nextest TIMEOUT. A `TERMINATING` line comes before the final `Summary`; only the failure list after it counts. |
+| `timing-test-kill.log` | `log/src__metrics.rs_line_400_col_20_001.log` | `src/metrics.rs:400:20: replace match guard … with false in run_bounded` | Caught by a FAIL of a test whose name marks it timing-sensitive (`…_hangs_…`). |
+| `aimed-kill.log` | `log/src__metrics.rs_line_108_col_5.log` | `src/metrics.rs:108:5: replace switched_on -> Result<bool, String> with Ok(true)` | Caught by an ordinary FAIL of an aimed test. |
+
+The logs carry this machine's absolute paths, as the other captures here do.
+
+**Synthetic parts:**
+- The table builds each `outcomes.json` itself, so it can point at these
+  logs in any combination. Its field names (`outcomes`, `summary`,
+  `log_path`, `scenario.Mutant.name`) match the 27.1.0 capture in
+  `tests/fixtures/mutants/missed/outcomes.json`.
+- The one cargo-test-format failure line is an inline string, because no
+  sweep here runs cargo-mutants without nextest.

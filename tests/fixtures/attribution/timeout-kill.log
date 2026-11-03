@@ -1,0 +1,917 @@
+
+*** src/metrics.rs:980:43: replace + with - in decode_members
+
+*** mutation diff:
+--- src/metrics.rs
++++ replace + with - in decode_members
+@@ -972,17 +972,17 @@
+         match decoder.read_to_end(&mut member) {
+             Ok(_) => {
+                 text.extend_from_slice(&member);
+                 bytes = decoder.into_inner();
+             }
+             Err(_) => {
+                 damaged += 1;
+                 bytes = match bytes[1..].windows(3).position(|w| w == MAGIC) {
+-                    Some(at) => &bytes[at + 1..],
++                    Some(at) => &bytes[at - /* ~ changed by cargo-mutants ~ */ 1..],
+                     None => &[],
+                 };
+             }
+         }
+     }
+     (text, damaged)
+ }
+ 
+
+
+*** /Users/dustin/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo nextest run --no-run --verbose --package=panoptest@0.5.0
+   Compiling panoptest v0.5.0 (/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.45s
+
+*** result: Success
+
+*** /Users/dustin/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo nextest run --verbose --package=panoptest@0.5.0
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.11s
+────────────
+ Nextest run ID 364439f7-6f89-4114-95ef-8e22f3da02fc with nextest profile: default
+    Starting 288 tests across 5 binaries
+       START [         ] (  1/288) panoptest config::tests::all_caught_requires_the_mutants_parser_and_vice_versa
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact config::tests::all_caught_requires_the_mutants_parser_and_vice_versa --nocapture
+       START [         ] (  1/288) panoptest cli::tests::gitignore_line_is_appended_exactly_once
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact cli::tests::gitignore_line_is_appended_exactly_once --nocapture
+       START [         ] (  1/288) panoptest config::tests::a_dotted_key_extends_an_implicitly_created_suite
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact config::tests::a_dotted_key_extends_an_implicitly_created_suite --nocapture
+       START [         ] (  1/288) panoptest cli::tests::mcp_json_is_created_once_and_failures_are_errors
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact cli::tests::mcp_json_is_created_once_and_failures_are_errors --nocapture
+       START [         ] (  1/288) panoptest config::tests::bytes_grammar
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact config::tests::bytes_grammar --nocapture
+       START [         ] (  1/288) panoptest config::tests::artifact_budget_is_off_by_default_and_suite_beats_registry
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact config::tests::artifact_budget_is_off_by_default_and_suite_beats_registry --nocapture
+       START [         ] (  1/288) panoptest config::tests::discover_root_resolves_within_the_worktree
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact config::tests::discover_root_resolves_within_the_worktree --nocapture
+       START [         ] (  1/288) panoptest config::tests::discover_root_refuses_to_leave_the_worktree
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact config::tests::discover_root_refuses_to_leave_the_worktree --nocapture
+       START [         ] (  1/288) panoptest config::tests::empty_cmd_is_refused
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact config::tests::empty_cmd_is_refused --nocapture
+       START [         ] (  1/288) panoptest config::tests::discover_root_walks_upward
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact config::tests::discover_root_walks_upward --nocapture
+       START [         ] (  1/288) panoptest config::tests::expect_fail_on_generic_is_refused_at_load
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact config::tests::expect_fail_on_generic_is_refused_at_load --nocapture
+       START [         ] (  1/288) panoptest config::tests::escaping_cwd_is_refused
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact config::tests::escaping_cwd_is_refused --nocapture
+       START [         ] (  1/288) panoptest config::tests::metrics_keys_are_the_frozen_pair
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact config::tests::metrics_keys_are_the_frozen_pair --nocapture
+       START [         ] (  1/288) panoptest config::tests::gates_validate_members_and_derive_parameter_union
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact config::tests::gates_validate_members_and_derive_parameter_union --nocapture
+       START [         ] (  1/288) panoptest config::tests::minimal_suite_defaults
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact config::tests::minimal_suite_defaults --nocapture
+       START [         ] (  1/288) panoptest config::tests::metrics_refuses_unknown_keys_and_an_empty_dir
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact config::tests::metrics_refuses_unknown_keys_and_an_empty_dir --nocapture
+       START [         ] (  1/288) panoptest config::tests::retention_default_and_floor
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact config::tests::retention_default_and_floor --nocapture
+       START [         ] (  1/288) panoptest config::tests::params_must_match_uses_both_directions
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact config::tests::params_must_match_uses_both_directions --nocapture
+        PASS [   0.011s] (  1/288) panoptest config::tests::bytes_grammar
+       START [         ] (  2/288) panoptest config::tests::schema_other_than_1_is_refused
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact config::tests::schema_other_than_1_is_refused --nocapture
+        PASS [   0.013s] (  2/288) panoptest config::tests::metrics_refuses_unknown_keys_and_an_empty_dir
+       START [         ] (  3/288) panoptest config::tests::timeout_grammar
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact config::tests::timeout_grammar --nocapture
+        PASS [   0.014s] (  3/288) panoptest config::tests::a_dotted_key_extends_an_implicitly_created_suite
+       START [         ] (  4/288) panoptest config::tests::unknown_fields_are_refused_not_defaulted
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact config::tests::unknown_fields_are_refused_not_defaulted --nocapture
+        PASS [   0.015s] (  4/288) panoptest config::tests::all_caught_requires_the_mutants_parser_and_vice_versa
+       START [         ] (  5/288) panoptest exit::tests::exit_codes_are_frozen
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact exit::tests::exit_codes_are_frozen --nocapture
+        PASS [   0.014s] (  5/288) panoptest config::tests::gates_validate_members_and_derive_parameter_union
+       START [         ] (  6/288) panoptest mcp::tests::a_dead_child_reads_finished_only_with_stamp_and_verdict
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact mcp::tests::a_dead_child_reads_finished_only_with_stamp_and_verdict --nocapture
+        PASS [   0.014s] (  6/288) panoptest config::tests::expect_fail_on_generic_is_refused_at_load
+        PASS [   0.014s] (  7/288) panoptest config::tests::minimal_suite_defaults
+       START [         ] (  8/288) panoptest mcp::tests::file_uris_decode_to_paths
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact mcp::tests::file_uris_decode_to_paths --nocapture
+       START [         ] (  8/288) panoptest mcp::tests::a_pre_id_refusal_relays_every_line_up_to_the_cap
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact mcp::tests::a_pre_id_refusal_relays_every_line_up_to_the_cap --nocapture
+        PASS [   0.014s] (  8/288) panoptest config::tests::metrics_keys_are_the_frozen_pair
+       START [         ] (  9/288) panoptest mcp::tests::non_local_or_malformed_uris_are_declined
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact mcp::tests::non_local_or_malformed_uris_are_declined --nocapture
+        PASS [   0.014s] (  9/288) panoptest config::tests::empty_cmd_is_refused
+        PASS [   0.015s] ( 10/288) panoptest config::tests::retention_default_and_floor
+        PASS [   0.015s] ( 11/288) panoptest config::tests::escaping_cwd_is_refused
+        PASS [   0.015s] ( 12/288) panoptest cli::tests::mcp_json_is_created_once_and_failures_are_errors
+        PASS [   0.015s] ( 13/288) panoptest config::tests::params_must_match_uses_both_directions
+       START [         ] ( 14/288) panoptest metrics::tests::a_bounded_query_that_hangs_is_abandoned
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::a_bounded_query_that_hangs_is_abandoned --nocapture
+       START [         ] ( 14/288) panoptest mcp::tests::windows_drive_letters_shed_the_uri_slash
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact mcp::tests::windows_drive_letters_shed_the_uri_slash --nocapture
+       START [         ] ( 14/288) panoptest metrics::tests::a_baseline_skipped_sweep_opens_but_never_closes
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::a_baseline_skipped_sweep_opens_but_never_closes --nocapture
+       START [         ] ( 14/288) panoptest metrics::tests::a_bounded_query_returns_stdout_only_on_success
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::a_bounded_query_returns_stdout_only_on_success --nocapture
+       START [         ] ( 14/288) panoptest metrics::tests::a_catch_somewhere_else_counts_only_in_any_scope
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::a_catch_somewhere_else_counts_only_in_any_scope --nocapture
+        PASS [   0.015s] ( 14/288) panoptest config::tests::artifact_budget_is_off_by_default_and_suite_beats_registry
+       START [         ] ( 15/288) panoptest metrics::tests::a_catch_without_positions_is_unverified
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::a_catch_without_positions_is_unverified --nocapture
+        PASS [   0.016s] ( 15/288) panoptest cli::tests::gitignore_line_is_appended_exactly_once
+       START [         ] ( 16/288) panoptest metrics::tests::a_closed_day_is_not_rewritten_and_drops_its_damage_once
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::a_closed_day_is_not_rewritten_and_drops_its_damage_once --nocapture
+        PASS [   0.012s] ( 16/288) panoptest config::tests::schema_other_than_1_is_refused
+       START [         ] ( 17/288) panoptest metrics::tests::a_day_is_recompressed_once_it_is_two_days_old
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::a_day_is_recompressed_once_it_is_two_days_old --nocapture
+        PASS [   0.012s] ( 17/288) panoptest config::tests::unknown_fields_are_refused_not_defaulted
+        PASS [   0.010s] ( 18/288) panoptest mcp::tests::non_local_or_malformed_uris_are_declined
+       START [         ] ( 19/288) panoptest metrics::tests::a_gap_opens_once_however_often_it_is_missed
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::a_gap_opens_once_however_often_it_is_missed --nocapture
+        PASS [   0.012s] ( 19/288) panoptest config::tests::timeout_grammar
+        PASS [   0.011s] ( 20/288) panoptest mcp::tests::file_uris_decode_to_paths
+       START [         ] ( 21/288) panoptest metrics::tests::a_dir_is_the_repository_s_own_inside_its_git_dir_or_run_store
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::a_dir_is_the_repository_s_own_inside_its_git_dir_or_run_store --nocapture
+       START [         ] ( 21/288) panoptest metrics::tests::a_partial_catch_closes_only_what_it_caught
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::a_partial_catch_closes_only_what_it_caught --nocapture
+       START [         ] ( 21/288) panoptest metrics::tests::a_nested_repository_does_not_break_the_fingerprint
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::a_nested_repository_does_not_break_the_fingerprint --nocapture
+        PASS [   0.013s] ( 21/288) panoptest exit::tests::exit_codes_are_frozen
+       START [         ] ( 22/288) panoptest metrics::tests::a_partial_catch_keeps_the_scope_of_the_last_miss
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::a_partial_catch_keeps_the_scope_of_the_last_miss --nocapture
+        PASS [   0.013s] ( 22/288) panoptest mcp::tests::a_dead_child_reads_finished_only_with_stamp_and_verdict
+        PASS [   0.012s] ( 23/288) panoptest mcp::tests::windows_drive_letters_shed_the_uri_slash
+       START [         ] ( 24/288) panoptest metrics::tests::a_summary_lists_the_latest_closures_and_counts_them_all
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::a_summary_lists_the_latest_closures_and_counts_them_all --nocapture
+       START [         ] ( 24/288) panoptest metrics::tests::a_sweep_that_never_generated_a_gap_leaves_it_open
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::a_sweep_that_never_generated_a_gap_leaves_it_open --nocapture
+        PASS [   0.013s] ( 24/288) panoptest metrics::tests::a_baseline_skipped_sweep_opens_but_never_closes
+       START [         ] ( 25/288) panoptest metrics::tests::a_torn_write_costs_only_itself
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::a_torn_write_costs_only_itself --nocapture
+        PASS [   0.013s] ( 25/288) panoptest metrics::tests::a_catch_without_positions_is_unverified
+       START [         ] ( 26/288) panoptest metrics::tests::alternating_worktrees_count_one_fix_once
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::alternating_worktrees_count_one_fix_once --nocapture
+        PASS [   0.013s] ( 26/288) panoptest metrics::tests::a_catch_somewhere_else_counts_only_in_any_scope
+       START [         ] ( 27/288) panoptest metrics::tests::an_exclusive_dir_counts_entries_from_before_a_move
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::an_exclusive_dir_counts_entries_from_before_a_move --nocapture
+        PASS [   0.014s] ( 27/288) panoptest mcp::tests::a_pre_id_refusal_relays_every_line_up_to_the_cap
+       START [         ] ( 28/288) panoptest metrics::tests::an_in_tree_dir_must_live_under_the_run_store
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::an_in_tree_dir_must_live_under_the_run_store --nocapture
+        PASS [   0.035s] ( 28/288) panoptest config::tests::discover_root_walks_upward
+       START [         ] ( 29/288) panoptest metrics::tests::an_unreadable_metrics_dir_is_an_error
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::an_unreadable_metrics_dir_is_an_error --nocapture
+        PASS [   0.012s] ( 29/288) panoptest metrics::tests::a_gap_opens_once_however_often_it_is_missed
+       START [         ] ( 30/288) panoptest metrics::tests::appended_entries_read_back_in_started_order
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::appended_entries_read_back_in_started_order --nocapture
+        PASS [   0.011s] ( 30/288) panoptest metrics::tests::a_partial_catch_keeps_the_scope_of_the_last_miss
+       START [         ] ( 31/288) panoptest metrics::tests::baseline_skip_is_read_before_the_separator
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::baseline_skip_is_read_before_the_separator --nocapture
+        PASS [   0.012s] ( 31/288) panoptest metrics::tests::a_partial_catch_closes_only_what_it_caught
+       START [         ] ( 32/288) panoptest metrics::tests::compact_text_adds_lines_only_when_they_have_something_to_say
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::compact_text_adds_lines_only_when_they_have_something_to_say --nocapture
+        PASS [   0.012s] ( 32/288) panoptest metrics::tests::a_sweep_that_never_generated_a_gap_leaves_it_open
+       START [         ] ( 33/288) panoptest metrics::tests::compact_text_names_the_counts_or_says_there_is_nothing
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::compact_text_names_the_counts_or_says_there_is_nothing --nocapture
+        PASS [   0.014s] ( 33/288) panoptest metrics::tests::a_summary_lists_the_latest_closures_and_counts_them_all
+       START [         ] ( 34/288) panoptest metrics::tests::compact_text_survives_a_head_that_is_not_ascii
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::compact_text_survives_a_head_that_is_not_ascii --nocapture
+        PASS [   0.015s] ( 34/288) panoptest metrics::tests::a_dir_is_the_repository_s_own_inside_its_git_dir_or_run_store
+       START [         ] ( 35/288) panoptest metrics::tests::day_files_are_exactly_dated_gzip_jsonl
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::day_files_are_exactly_dated_gzip_jsonl --nocapture
+        PASS [   0.012s] ( 35/288) panoptest metrics::tests::an_exclusive_dir_counts_entries_from_before_a_move
+       START [         ] ( 36/288) panoptest metrics::tests::entries_round_trip_and_omit_their_defaults
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::entries_round_trip_and_omit_their_defaults --nocapture
+        PASS [   0.013s] ( 36/288) panoptest metrics::tests::alternating_worktrees_count_one_fix_once
+       START [         ] ( 37/288) panoptest metrics::tests::entry_for_names_gaps_and_keeps_only_caught_gaps_ever_missed
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::entry_for_names_gaps_and_keeps_only_caught_gaps_ever_missed --nocapture
+        PASS [   0.018s] ( 37/288) panoptest metrics::tests::an_in_tree_dir_must_live_under_the_run_store
+       START [         ] ( 38/288) panoptest metrics::tests::entry_for_records_no_observations_it_cannot_trust
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::entry_for_records_no_observations_it_cannot_trust --nocapture
+        PASS [   0.013s] ( 38/288) panoptest metrics::tests::compact_text_names_the_counts_or_says_there_is_nothing
+       START [         ] ( 39/288) panoptest metrics::tests::env_text_refuses_what_it_cannot_read
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::env_text_refuses_what_it_cannot_read --nocapture
+        PASS [   0.013s] ( 39/288) panoptest metrics::tests::compact_text_adds_lines_only_when_they_have_something_to_say
+       START [         ] ( 40/288) panoptest metrics::tests::every_other_catch_has_its_own_kind
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::every_other_catch_has_its_own_kind --nocapture
+        PASS [   0.038s] ( 40/288) panoptest metrics::tests::a_closed_day_is_not_rewritten_and_drops_its_damage_once
+       START [         ] ( 41/288) panoptest metrics::tests::fit_cuts_oldest_closures_then_smallest_suites_to_the_byte
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::fit_cuts_oldest_closures_then_smallest_suites_to_the_byte --nocapture
+        PASS [   0.034s] ( 41/288) panoptest metrics::tests::a_day_is_recompressed_once_it_is_two_days_old
+       START [         ] ( 42/288) panoptest metrics::tests::fit_honours_the_cap_on_pathological_contents
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::fit_honours_the_cap_on_pathological_contents --nocapture
+        PASS [   0.015s] ( 42/288) panoptest metrics::tests::entry_for_names_gaps_and_keeps_only_caught_gaps_ever_missed
+       START [         ] ( 43/288) panoptest metrics::tests::gap_id_drops_position_and_prefixes_the_workspace
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::gap_id_drops_position_and_prefixes_the_workspace --nocapture
+        PASS [   0.015s] ( 43/288) panoptest metrics::tests::compact_text_survives_a_head_that_is_not_ascii
+       START [         ] ( 44/288) panoptest metrics::tests::locate_args_reads_dir_and_manifest_up_to_the_separator
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::locate_args_reads_dir_and_manifest_up_to_the_separator --nocapture
+        PASS [   0.016s] ( 44/288) panoptest metrics::tests::day_files_are_exactly_dated_gzip_jsonl
+       START [         ] ( 45/288) panoptest metrics::tests::median_to_close_is_the_lower_median_of_closed_events
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::median_to_close_is_the_lower_median_of_closed_events --nocapture
+        PASS [   0.022s] ( 45/288) panoptest metrics::tests::an_unreadable_metrics_dir_is_an_error
+        PASS [   0.022s] ( 46/288) panoptest metrics::tests::baseline_skip_is_read_before_the_separator
+       START [         ] ( 47/288) panoptest metrics::tests::observations_count_only_for_complete_sweeps
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::observations_count_only_for_complete_sweeps --nocapture
+       START [         ] ( 47/288) panoptest metrics::tests::no_repository_means_no_fingerprint
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::no_repository_means_no_fingerprint --nocapture
+        PASS [   0.015s] ( 47/288) panoptest metrics::tests::env_text_refuses_what_it_cannot_read
+       START [         ] ( 48/288) panoptest metrics::tests::only_abandoned_temp_files_are_cleared
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::only_abandoned_temp_files_are_cleared --nocapture
+        PASS [   0.019s] ( 48/288) panoptest metrics::tests::entry_for_records_no_observations_it_cannot_trust
+       START [         ] ( 49/288) panoptest metrics::tests::re_sweeping_the_same_diff_closes_at_the_same_place
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::re_sweeping_the_same_diff_closes_at_the_same_place --nocapture
+        PASS [   0.022s] ( 49/288) panoptest metrics::tests::entries_round_trip_and_omit_their_defaults
+        PASS [   0.028s] ( 50/288) panoptest metrics::tests::appended_entries_read_back_in_started_order
+       START [         ] ( 51/288) panoptest metrics::tests::replay_order_is_by_time_not_by_text
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::replay_order_is_by_time_not_by_text --nocapture
+       START [         ] ( 51/288) panoptest metrics::tests::relative_prefix_is_forward_slashed_and_refuses_the_outside
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::relative_prefix_is_forward_slashed_and_refuses_the_outside --nocapture
+        PASS [   0.016s] ( 51/288) panoptest metrics::tests::fit_cuts_oldest_closures_then_smallest_suites_to_the_byte
+       START [         ] ( 52/288) panoptest metrics::tests::resolve_dir_precedence_is_environment_then_registry_then_default
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::resolve_dir_precedence_is_environment_then_registry_then_default --nocapture
+        PASS [   0.017s] ( 52/288) panoptest metrics::tests::every_other_catch_has_its_own_kind
+       START [         ] ( 53/288) panoptest metrics::tests::runs_suites_and_reasons_are_tallied_for_this_repo_only
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::runs_suites_and_reasons_are_tallied_for_this_repo_only --nocapture
+        PASS [   0.012s] ( 53/288) panoptest metrics::tests::median_to_close_is_the_lower_median_of_closed_events
+       START [         ] ( 54/288) panoptest metrics::tests::since_accepts_rfc3339_or_a_utc_date
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::since_accepts_rfc3339_or_a_utc_date --nocapture
+        PASS [   0.014s] ( 54/288) panoptest metrics::tests::locate_args_reads_dir_and_manifest_up_to_the_separator
+       START [         ] ( 55/288) panoptest metrics::tests::split_mutant_refuses_every_other_shape
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::split_mutant_refuses_every_other_shape --nocapture
+        PASS [   0.015s] ( 55/288) panoptest metrics::tests::gap_id_drops_position_and_prefixes_the_workspace
+       START [         ] ( 56/288) panoptest metrics::tests::split_mutant_takes_the_leftmost_line_and_column
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::split_mutant_takes_the_leftmost_line_and_column --nocapture
+        PASS [   0.015s] ( 56/288) panoptest metrics::tests::observations_count_only_for_complete_sweeps
+       START [         ] ( 57/288) panoptest metrics::tests::tail_keeps_the_end_and_marks_a_cut
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::tail_keeps_the_end_and_marks_a_cut --nocapture
+        PASS [   0.022s] ( 57/288) panoptest metrics::tests::fit_honours_the_cap_on_pathological_contents
+       START [         ] ( 58/288) panoptest metrics::tests::the_any_scope_count_adds_only_other_scope_catches_after_a_change
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::the_any_scope_count_adds_only_other_scope_catches_after_a_change --nocapture
+        PASS [   0.012s] ( 58/288) panoptest metrics::tests::re_sweeping_the_same_diff_closes_at_the_same_place
+       START [         ] ( 59/288) panoptest metrics::tests::the_fingerprint_follows_content_not_commits
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::the_fingerprint_follows_content_not_commits --nocapture
+        PASS [   0.011s] ( 59/288) panoptest metrics::tests::relative_prefix_is_forward_slashed_and_refuses_the_outside
+       START [         ] ( 60/288) panoptest metrics::tests::the_fingerprint_never_writes_the_index
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::the_fingerprint_never_writes_the_index --nocapture
+        PASS [   0.013s] ( 60/288) panoptest metrics::tests::replay_order_is_by_time_not_by_text
+       START [         ] ( 61/288) panoptest metrics::tests::the_fingerprint_sees_new_and_deleted_files_but_not_ignored_ones
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::the_fingerprint_sees_new_and_deleted_files_but_not_ignored_ones --nocapture
+        PASS [   0.014s] ( 61/288) panoptest metrics::tests::only_abandoned_temp_files_are_cleared
+       START [         ] ( 62/288) panoptest metrics::tests::the_last_miss_sets_the_scope_and_tree_a_catch_is_judged_by
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::the_last_miss_sets_the_scope_and_tree_a_catch_is_judged_by --nocapture
+        PASS [   0.068s] ( 62/288) panoptest metrics::tests::a_bounded_query_returns_stdout_only_on_success
+       START [         ] ( 63/288) panoptest metrics::tests::the_same_scope_catching_on_changed_content_is_a_closure
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::the_same_scope_catching_on_changed_content_is_a_closure --nocapture
+        PASS [   0.014s] ( 63/288) panoptest metrics::tests::runs_suites_and_reasons_are_tallied_for_this_repo_only
+       START [         ] ( 64/288) panoptest metrics::tests::the_window_counts_from_since_but_replays_all_history
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::the_window_counts_from_since_but_replays_all_history --nocapture
+        PASS [   0.014s] ( 64/288) panoptest metrics::tests::resolve_dir_precedence_is_environment_then_registry_then_default
+       START [         ] ( 65/288) panoptest metrics::tests::time_to_close_runs_from_the_finding_sweep_start
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::time_to_close_runs_from_the_finding_sweep_start --nocapture
+        PASS [   0.011s] ( 65/288) panoptest metrics::tests::split_mutant_refuses_every_other_shape
+       START [         ] ( 66/288) panoptest metrics::tests::unchanged_and_unverified_catches_are_counted_apart
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::unchanged_and_unverified_catches_are_counted_apart --nocapture
+        PASS [   0.011s] ( 66/288) panoptest metrics::tests::since_accepts_rfc3339_or_a_utc_date
+       START [         ] ( 67/288) panoptest metrics::tests::unreadable_lines_are_counted_and_blank_ones_ignored
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::unreadable_lines_are_counted_and_blank_ones_ignored --nocapture
+        PASS [   0.011s] ( 67/288) panoptest metrics::tests::split_mutant_takes_the_leftmost_line_and_column
+       START [         ] ( 68/288) panoptest metrics::tests::workspace_prefix_is_the_cargo_workspace_relative_to_the_tree
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact metrics::tests::workspace_prefix_is_the_cargo_workspace_relative_to_the_tree --nocapture
+        PASS [   0.013s] ( 68/288) panoptest metrics::tests::tail_keeps_the_end_and_marks_a_cut
+       START [         ] ( 69/288) panoptest output::tests::artifact_rel_refuses_every_escape
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact output::tests::artifact_rel_refuses_every_escape --nocapture
+        PASS [   0.012s] ( 69/288) panoptest metrics::tests::the_any_scope_count_adds_only_other_scope_catches_after_a_change
+       START [         ] ( 70/288) panoptest output::tests::capped_pages_concatenate_to_the_whole_stream
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact output::tests::capped_pages_concatenate_to_the_whole_stream --nocapture
+        PASS [   0.011s] ( 70/288) panoptest metrics::tests::the_last_miss_sets_the_scope_and_tree_a_catch_is_judged_by
+       START [         ] ( 71/288) panoptest output::tests::empty_selection_is_empty_not_a_newline
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact output::tests::empty_selection_is_empty_not_a_newline --nocapture
+        PASS [   0.010s] ( 71/288) panoptest metrics::tests::the_same_scope_catching_on_changed_content_is_a_closure
+       START [         ] ( 72/288) panoptest output::tests::grep_page_stops_exactly_at_the_cap
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact output::tests::grep_page_stops_exactly_at_the_cap --nocapture
+        PASS [   0.009s] ( 72/288) panoptest metrics::tests::time_to_close_runs_from_the_finding_sweep_start
+       START [         ] ( 73/288) panoptest output::tests::grep_pages_cover_every_match_once
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact output::tests::grep_pages_cover_every_match_once --nocapture
+        PASS [   0.012s] ( 73/288) panoptest metrics::tests::the_window_counts_from_since_but_replays_all_history
+       START [         ] ( 74/288) panoptest output::tests::grep_then_tail_compose
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact output::tests::grep_then_tail_compose --nocapture
+        PASS [   0.033s] ( 74/288) panoptest metrics::tests::no_repository_means_no_fingerprint
+        PASS [   0.010s] ( 75/288) panoptest metrics::tests::unchanged_and_unverified_catches_are_counted_apart
+       START [         ] ( 76/288) panoptest output::tests::head_takes_the_first_lines
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact output::tests::head_takes_the_first_lines --nocapture
+       START [         ] ( 76/288) panoptest output::tests::head_reports_where_it_stopped
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact output::tests::head_reports_where_it_stopped --nocapture
+        PASS [   0.011s] ( 76/288) panoptest metrics::tests::unreadable_lines_are_counted_and_blank_ones_ignored
+       START [         ] ( 77/288) panoptest output::tests::offsets_count_source_bytes_through_invalid_utf8
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact output::tests::offsets_count_source_bytes_through_invalid_utf8 --nocapture
+        PASS [   0.009s] ( 77/288) panoptest output::tests::artifact_rel_refuses_every_escape
+       START [         ] ( 78/288) panoptest output::tests::tail_and_forward_cut_a_line_alike
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact output::tests::tail_and_forward_cut_a_line_alike --nocapture
+        PASS [   0.010s] ( 78/288) panoptest output::tests::capped_pages_concatenate_to_the_whole_stream
+       START [         ] ( 79/288) panoptest output::tests::tail_keeps_the_last_matching_lines_within_the_cap
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact output::tests::tail_keeps_the_last_matching_lines_within_the_cap --nocapture
+        PASS [   0.011s] ( 79/288) panoptest output::tests::grep_page_stops_exactly_at_the_cap
+       START [         ] ( 80/288) panoptest output::tests::truncation_never_exceeds_max_bytes
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact output::tests::truncation_never_exceeds_max_bytes --nocapture
+        PASS [   0.011s] ( 80/288) panoptest output::tests::empty_selection_is_empty_not_a_newline
+       START [         ] ( 81/288) panoptest parsers::mutants::tests::all_caught_capture_decides_met
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact parsers::mutants::tests::all_caught_capture_decides_met --nocapture
+        PASS [   0.010s] ( 81/288) panoptest output::tests::grep_then_tail_compose
+       START [         ] ( 82/288) panoptest parsers::mutants::tests::baseline_red_exit_wins_over_any_artifacts
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact parsers::mutants::tests::baseline_red_exit_wins_over_any_artifacts --nocapture
+        PASS [   0.012s] ( 82/288) panoptest output::tests::grep_pages_cover_every_match_once
+       START [         ] ( 83/288) panoptest parsers::mutants::tests::diff_and_tool_exits_map_to_their_reasons
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact parsers::mutants::tests::diff_and_tool_exits_map_to_their_reasons --nocapture
+        PASS [   0.010s] ( 83/288) panoptest output::tests::head_reports_where_it_stopped
+       START [         ] ( 84/288) panoptest parsers::mutants::tests::generated_sums_all_four_outcomes
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact parsers::mutants::tests::generated_sums_all_four_outcomes --nocapture
+        PASS [   0.010s] ( 84/288) panoptest output::tests::head_takes_the_first_lines
+       START [         ] ( 85/288) panoptest parsers::mutants::tests::missed_capture_decides_violated_with_the_mutant_lines
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact parsers::mutants::tests::missed_capture_decides_violated_with_the_mutant_lines --nocapture
+        PASS [   0.010s] ( 85/288) panoptest output::tests::offsets_count_source_bytes_through_invalid_utf8
+       START [         ] ( 86/288) panoptest parsers::mutants::tests::missing_artifacts_are_unparseable
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact parsers::mutants::tests::missing_artifacts_are_unparseable --nocapture
+        PASS [   0.010s] ( 86/288) panoptest output::tests::tail_and_forward_cut_a_line_alike
+       START [         ] ( 87/288) panoptest parsers::mutants::tests::missing_cargo_mutants_reads_tool_missing
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact parsers::mutants::tests::missing_cargo_mutants_reads_tool_missing --nocapture
+        PASS [   0.010s] ( 87/288) panoptest output::tests::tail_keeps_the_last_matching_lines_within_the_cap
+       START [         ] ( 88/288) panoptest parsers::mutants::tests::prepare_injects_the_artifact_redirect
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact parsers::mutants::tests::prepare_injects_the_artifact_redirect --nocapture
+        PASS [   0.019s] ( 88/288) panoptest output::tests::truncation_never_exceeds_max_bytes
+       START [         ] ( 89/288) panoptest parsers::mutants::tests::timeout_capture_keeps_its_names_in_the_paged_sidecar
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact parsers::mutants::tests::timeout_capture_keeps_its_names_in_the_paged_sidecar --nocapture
+        PASS [   0.017s] ( 89/288) panoptest parsers::mutants::tests::diff_and_tool_exits_map_to_their_reasons
+       START [         ] ( 90/288) panoptest parsers::mutants::tests::zero_mutants_capture_decides_instrument_error
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact parsers::mutants::tests::zero_mutants_capture_decides_instrument_error --nocapture
+        PASS [   0.021s] ( 90/288) panoptest parsers::mutants::tests::generated_sums_all_four_outcomes
+       START [         ] ( 91/288) panoptest parsers::nextest::tests::a_cancelled_failure_behind_a_toolchain_override_is_violated
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact parsers::nextest::tests::a_cancelled_failure_behind_a_toolchain_override_is_violated --nocapture
+        PASS [   0.021s] ( 91/288) panoptest parsers::mutants::tests::missed_capture_decides_violated_with_the_mutant_lines
+        PASS [   0.023s] ( 92/288) panoptest parsers::mutants::tests::all_caught_capture_decides_met
+        PASS [   0.022s] ( 93/288) panoptest parsers::mutants::tests::baseline_red_exit_wins_over_any_artifacts
+        PASS [   0.016s] ( 94/288) panoptest parsers::mutants::tests::prepare_injects_the_artifact_redirect
+       START [         ] ( 95/288) panoptest parsers::nextest::tests::an_unrecognized_wrapper_keeps_its_argv_and_finds_the_configured_junit
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact parsers::nextest::tests::an_unrecognized_wrapper_keeps_its_argv_and_finds_the_configured_junit --nocapture
+       START [         ] ( 95/288) panoptest parsers::nextest::tests::a_cancelled_summary_parses_and_counts_what_never_ran
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact parsers::nextest::tests::a_cancelled_summary_parses_and_counts_what_never_ran --nocapture
+       START [         ] ( 95/288) panoptest parsers::nextest::tests::a_recognized_nextest_run_parses_its_isolated_junit
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact parsers::nextest::tests::a_recognized_nextest_run_parses_its_isolated_junit --nocapture
+       START [         ] ( 95/288) panoptest parsers::nextest::tests::a_summary_ahead_of_a_long_failure_list_is_found
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact parsers::nextest::tests::a_summary_ahead_of_a_long_failure_list_is_found --nocapture
+        PASS [   0.021s] ( 95/288) panoptest parsers::mutants::tests::missing_artifacts_are_unparseable
+       START [         ] ( 96/288) panoptest parsers::nextest::tests::build_and_listing_failures_are_named_from_the_exit_code
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact parsers::nextest::tests::build_and_listing_failures_are_named_from_the_exit_code --nocapture
+        PASS [   0.020s] ( 96/288) panoptest parsers::mutants::tests::missing_cargo_mutants_reads_tool_missing
+       START [         ] ( 97/288) panoptest parsers::nextest::tests::isolated_options_land_before_the_test_argument_separator
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact parsers::nextest::tests::isolated_options_land_before_the_test_argument_separator --nocapture
+        PASS [   0.011s] ( 97/288) panoptest parsers::mutants::tests::zero_mutants_capture_decides_instrument_error
+       START [         ] ( 98/288) panoptest parsers::nextest::tests::junit_counts_every_bucket_and_names_classless_failures
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact parsers::nextest::tests::junit_counts_every_bucket_and_names_classless_failures --nocapture
+        PASS [   0.019s] ( 98/288) panoptest parsers::nextest::tests::a_cancelled_summary_parses_and_counts_what_never_ran
+       START [         ] ( 99/288) panoptest parsers::nextest::tests::junit_fixtures_parse
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact parsers::nextest::tests::junit_fixtures_parse --nocapture
+        PASS [   0.019s] ( 99/288) panoptest parsers::nextest::tests::an_unrecognized_wrapper_keeps_its_argv_and_finds_the_configured_junit
+       START [         ] (100/288) panoptest parsers::nextest::tests::missing_cargo_subcommand_reads_tool_missing_not_build_failed
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact parsers::nextest::tests::missing_cargo_subcommand_reads_tool_missing_not_build_failed --nocapture
+        PASS [   0.010s] (100/288) panoptest parsers::nextest::tests::junit_counts_every_bucket_and_names_classless_failures
+       START [         ] (101/288) panoptest parsers::nextest::tests::no_summary_anywhere_is_unparseable
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact parsers::nextest::tests::no_summary_anywhere_is_unparseable --nocapture
+        PASS [   0.021s] (101/288) panoptest parsers::nextest::tests::a_cancelled_failure_behind_a_toolchain_override_is_violated
+       START [         ] (102/288) panoptest parsers::nextest::tests::owned_profile_options_are_stripped_in_every_spelling
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact parsers::nextest::tests::owned_profile_options_are_stripped_in_every_spelling --nocapture
+        PASS [   0.020s] (102/288) panoptest parsers::nextest::tests::isolated_options_land_before_the_test_argument_separator
+       START [         ] (103/288) panoptest parsers::nextest::tests::profile_resolution_order
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact parsers::nextest::tests::profile_resolution_order --nocapture
+        PASS [   0.022s] (103/288) panoptest parsers::nextest::tests::a_summary_ahead_of_a_long_failure_list_is_found
+       START [         ] (104/288) panoptest parsers::nextest::tests::stale_junit_falls_back_to_summary
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact parsers::nextest::tests::stale_junit_falls_back_to_summary --nocapture
+        PASS [   0.025s] (104/288) panoptest parsers::nextest::tests::a_recognized_nextest_run_parses_its_isolated_junit
+       START [         ] (105/288) panoptest parsers::nextest::tests::summary_fail_names_are_extracted_and_deduped
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact parsers::nextest::tests::summary_fail_names_are_extracted_and_deduped --nocapture
+        PASS [   0.026s] (105/288) panoptest parsers::nextest::tests::build_and_listing_failures_are_named_from_the_exit_code
+       START [         ] (106/288) panoptest parsers::nextest::tests::summary_fixtures_parse
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact parsers::nextest::tests::summary_fixtures_parse --nocapture
+        PASS [   0.031s] (106/288) panoptest parsers::mutants::tests::timeout_capture_keeps_its_names_in_the_paged_sidecar
+       START [         ] (107/288) panoptest parsers::nextest::tests::the_junit_path_carries_the_reported_cancellation
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact parsers::nextest::tests::the_junit_path_carries_the_reported_cancellation --nocapture
+        PASS [   0.012s] (107/288) panoptest parsers::nextest::tests::junit_fixtures_parse
+       START [         ] (108/288) panoptest parsers::nextest::tests::the_not_run_warning_is_the_fallback
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact parsers::nextest::tests::the_not_run_warning_is_the_fallback --nocapture
+        PASS [   0.014s] (108/288) panoptest parsers::nextest::tests::no_summary_anywhere_is_unparseable
+       START [         ] (109/288) panoptest parsers::tests::stream_windows_keep_their_end_of_the_file
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact parsers::tests::stream_windows_keep_their_end_of_the_file --nocapture
+        PASS [   0.016s] (109/288) panoptest parsers::nextest::tests::missing_cargo_subcommand_reads_tool_missing_not_build_failed
+       START [         ] (110/288) panoptest provenance::tests::a_detached_head_has_no_branch
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact provenance::tests::a_detached_head_has_no_branch --nocapture
+        PASS [   0.013s] (110/288) panoptest parsers::nextest::tests::profile_resolution_order
+       START [         ] (111/288) panoptest provenance::tests::a_directory_outside_any_repository_records_no_git_block
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact provenance::tests::a_directory_outside_any_repository_records_no_git_block --nocapture
+        PASS [   0.013s] (111/288) panoptest parsers::nextest::tests::owned_profile_options_are_stripped_in_every_spelling
+       START [         ] (112/288) panoptest provenance::tests::a_fixture_repository_is_removed_even_when_its_test_panics
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact provenance::tests::a_fixture_repository_is_removed_even_when_its_test_panics --nocapture
+        PASS [   0.017s] (112/288) panoptest parsers::nextest::tests::summary_fail_names_are_extracted_and_deduped
+       START [         ] (113/288) panoptest provenance::tests::an_uncommitted_change_reads_as_dirty
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact provenance::tests::an_uncommitted_change_reads_as_dirty --nocapture
+        PASS [   0.019s] (113/288) panoptest parsers::nextest::tests::stale_junit_falls_back_to_summary
+       START [         ] (114/288) panoptest provenance::tests::fixture_git_ignores_the_machines_config
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact provenance::tests::fixture_git_ignores_the_machines_config --nocapture
+        PASS [   0.020s] (114/288) panoptest parsers::nextest::tests::summary_fixtures_parse
+       START [         ] (115/288) panoptest provenance::tests::git_context_names_head_branch_and_checkout
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact provenance::tests::git_context_names_head_branch_and_checkout --nocapture
+        PASS [   0.013s] (115/288) panoptest parsers::tests::stream_windows_keep_their_end_of_the_file
+       START [         ] (116/288) panoptest provenance::tests::root_source_has_one_spelling_everywhere
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact provenance::tests::root_source_has_one_spelling_everywhere --nocapture
+        PASS [   0.018s] (116/288) panoptest parsers::nextest::tests::the_not_run_warning_is_the_fallback
+       START [         ] (117/288) panoptest provenance::tests::the_config_root_and_worktree_root_agree_when_they_are_one_directory
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact provenance::tests::the_config_root_and_worktree_root_agree_when_they_are_one_directory --nocapture
+        PASS [   0.025s] (117/288) panoptest parsers::nextest::tests::the_junit_path_carries_the_reported_cancellation
+       START [         ] (118/288) panoptest provenance::tests::the_run_store_is_not_tree_dirt
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact provenance::tests::the_run_store_is_not_tree_dirt --nocapture
+        PASS [   0.013s] (118/288) panoptest provenance::tests::root_source_has_one_spelling_everywhere
+       START [         ] (119/288) panoptest provenance::tests::worktrees_of_one_repo_share_a_common_dir_and_differ_in_root
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact provenance::tests::worktrees_of_one_repo_share_a_common_dir_and_differ_in_root --nocapture
+        PASS [   0.046s] (119/288) panoptest provenance::tests::a_directory_outside_any_repository_records_no_git_block
+       START [         ] (120/288) panoptest report::tests::a_cancelled_run_names_what_never_ran
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact report::tests::a_cancelled_run_names_what_never_ran --nocapture
+        PASS [   0.011s] (120/288) panoptest report::tests::a_cancelled_run_names_what_never_ran
+       START [         ] (121/288) panoptest report::tests::green_run_is_four_lines
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact report::tests::green_run_is_four_lines --nocapture
+        PASS [   0.010s] (121/288) panoptest report::tests::green_run_is_four_lines
+       START [         ] (122/288) panoptest report::tests::instrument_error_names_the_reason_and_the_non_measurement
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact report::tests::instrument_error_names_the_reason_and_the_non_measurement --nocapture
+        PASS [   0.010s] (122/288) panoptest report::tests::instrument_error_names_the_reason_and_the_non_measurement
+       START [         ] (123/288) panoptest report::tests::interrupted_gate_marks_only_the_running_member
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact report::tests::interrupted_gate_marks_only_the_running_member --nocapture
+        PASS [   0.011s] (123/288) panoptest report::tests::interrupted_gate_marks_only_the_running_member
+       START [         ] (124/288) panoptest report::tests::json_carries_the_forward_slashed_run_dir
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact report::tests::json_carries_the_forward_slashed_run_dir --nocapture
+        PASS [   0.254s] (124/288) panoptest config::tests::discover_root_resolves_within_the_worktree
+       START [         ] (125/288) panoptest report::tests::json_represents_running_and_interrupted_states_explicitly
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact report::tests::json_represents_running_and_interrupted_states_explicitly --nocapture
+        PASS [   0.010s] (125/288) panoptest report::tests::json_represents_running_and_interrupted_states_explicitly
+       START [         ] (126/288) panoptest report::tests::mutant_timeout_lists_missed_and_timed_out_mutants
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact report::tests::mutant_timeout_lists_missed_and_timed_out_mutants --nocapture
+        PASS [   0.012s] (126/288) panoptest report::tests::json_carries_the_forward_slashed_run_dir
+       START [         ] (127/288) panoptest report::tests::tool_missing_says_the_subcommand_is_not_installed
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact report::tests::tool_missing_says_the_subcommand_is_not_installed --nocapture
+        PASS [   0.010s] (127/288) panoptest report::tests::tool_missing_says_the_subcommand_is_not_installed
+       START [         ] (128/288) panoptest report::tests::violations_are_bounded_with_a_pointer
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact report::tests::violations_are_bounded_with_a_pointer --nocapture
+        PASS [   0.011s] (128/288) panoptest report::tests::mutant_timeout_lists_missed_and_timed_out_mutants
+       START [         ] (129/288) panoptest report::tests::weak_evidence_is_always_marked
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact report::tests::weak_evidence_is_always_marked --nocapture
+        PASS [   0.011s] (129/288) panoptest report::tests::weak_evidence_is_always_marked
+       START [         ] (130/288) panoptest runner::tests::a_backslash_names_a_path_only_on_windows
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact runner::tests::a_backslash_names_a_path_only_on_windows --nocapture
+        PASS [   0.011s] (130/288) panoptest report::tests::violations_are_bounded_with_a_pointer
+       START [         ] (131/288) panoptest runner::tests::a_spawn_failure_names_the_path_it_searched
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact runner::tests::a_spawn_failure_names_the_path_it_searched --nocapture
+        PASS [   0.125s] (131/288) panoptest provenance::tests::a_fixture_repository_is_removed_even_when_its_test_panics
+       START [         ] (132/288) panoptest runner::tests::an_artifact_budget_kills_a_run_that_outgrows_it
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact runner::tests::an_artifact_budget_kills_a_run_that_outgrows_it --nocapture
+        PASS [   0.294s] (132/288) panoptest config::tests::discover_root_refuses_to_leave_the_worktree
+       START [         ] (133/288) panoptest runner::tests::dir_bytes_counts_nested_files
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact runner::tests::dir_bytes_counts_nested_files --nocapture
+        PASS [   0.010s] (133/288) panoptest runner::tests::a_backslash_names_a_path_only_on_windows
+       START [         ] (134/288) panoptest runner::tests::missing_program_is_a_spawn_error
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact runner::tests::missing_program_is_a_spawn_error --nocapture
+        PASS [   0.014s] (134/288) panoptest runner::tests::a_spawn_failure_names_the_path_it_searched
+       START [         ] (135/288) panoptest runner::tests::stdio_streams_to_log_files
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact runner::tests::stdio_streams_to_log_files --nocapture
+        PASS [   0.012s] (135/288) panoptest runner::tests::dir_bytes_counts_nested_files
+       START [         ] (136/288) panoptest runner::tests::the_budget_is_sampled_once_per_interval_and_equal_is_within_it
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact runner::tests::the_budget_is_sampled_once_per_interval_and_equal_is_within_it --nocapture
+        PASS [   0.015s] (136/288) panoptest runner::tests::missing_program_is_a_spawn_error
+       START [         ] (137/288) panoptest runner::tests::tool_pid_lands_in_run_dir
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact runner::tests::tool_pid_lands_in_run_dir --nocapture
+        PASS [   0.227s] (137/288) panoptest metrics::tests::workspace_prefix_is_the_cargo_workspace_relative_to_the_tree
+       START [         ] (138/288) panoptest runner::tests::wall_clock_cap_kills_and_reaps
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact runner::tests::wall_clock_cap_kills_and_reaps --nocapture
+        PASS [   0.010s] (138/288) panoptest runner::tests::the_budget_is_sampled_once_per_interval_and_equal_is_within_it
+       START [         ] (139/288) panoptest runner::tests::wall_clock_cap_kills_the_whole_group
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact runner::tests::wall_clock_cap_kills_the_whole_group --nocapture
+        PASS [   0.153s] (139/288) panoptest provenance::tests::the_config_root_and_worktree_root_agree_when_they_are_one_directory
+       START [         ] (140/288) panoptest store::tests::a_beating_run_survives_a_wrong_clock_and_clears_its_candidacy
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact store::tests::a_beating_run_survives_a_wrong_clock_and_clears_its_candidacy --nocapture
+        PASS [   0.162s] (140/288) panoptest provenance::tests::git_context_names_head_branch_and_checkout
+       START [         ] (141/288) panoptest store::tests::a_full_gate_read_hydrates_members_and_refuses_a_mismatched_child
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact store::tests::a_full_gate_read_hydrates_members_and_refuses_a_mismatched_child --nocapture
+        PASS [   0.173s] (141/288) panoptest provenance::tests::fixture_git_ignores_the_machines_config
+       START [         ] (142/288) panoptest store::tests::a_heartbeat_is_judged_by_the_filesystems_clock_not_the_readers
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact store::tests::a_heartbeat_is_judged_by_the_filesystems_clock_not_the_readers --nocapture
+        PASS [   0.010s] (142/288) panoptest store::tests::a_heartbeat_is_judged_by_the_filesystems_clock_not_the_readers
+       START [         ] (143/288) panoptest store::tests::a_heartbeatless_record_follows_the_age_rule
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact store::tests::a_heartbeatless_record_follows_the_age_rule --nocapture
+        PASS [   0.010s] (143/288) panoptest store::tests::a_heartbeatless_record_follows_the_age_rule
+       START [         ] (144/288) panoptest store::tests::allocation_retries_a_taken_id_and_reports_any_other_error
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact store::tests::allocation_retries_a_taken_id_and_reports_any_other_error --nocapture
+        PASS [   0.227s] (144/288) panoptest provenance::tests::a_detached_head_has_no_branch
+       START [         ] (145/288) panoptest store::tests::env_names_are_names_only_and_sorted
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact store::tests::env_names_are_names_only_and_sorted --nocapture
+        PASS [   0.035s] (145/288) panoptest store::tests::allocation_retries_a_taken_id_and_reports_any_other_error
+       START [         ] (146/288) panoptest store::tests::list_reports_an_unreadable_runs_dir_and_only_absence_reads_empty
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact store::tests::list_reports_an_unreadable_runs_dir_and_only_absence_reads_empty --nocapture
+        PASS [   0.012s] (146/288) panoptest store::tests::env_names_are_names_only_and_sorted
+       START [         ] (147/288) panoptest store::tests::now_rfc3339_is_utc_rfc3339_with_z
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact store::tests::now_rfc3339_is_utc_rfc3339_with_z --nocapture
+        PASS [   0.233s] (147/288) panoptest provenance::tests::the_run_store_is_not_tree_dirt
+       START [         ] (148/288) panoptest store::tests::prune_deletes_a_dead_run_only_on_a_second_observation
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact store::tests::prune_deletes_a_dead_run_only_on_a_second_observation --nocapture
+        PASS [   0.013s] (148/288) panoptest store::tests::list_reports_an_unreadable_runs_dir_and_only_absence_reads_empty
+       START [         ] (149/288) panoptest store::tests::prune_judges_a_metaless_dir_by_its_age
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact store::tests::prune_judges_a_metaless_dir_by_its_age --nocapture
+        PASS [   0.077s] (149/288) panoptest store::tests::a_full_gate_read_hydrates_members_and_refuses_a_mismatched_child
+       START [         ] (150/288) panoptest store::tests::prune_never_deletes_a_live_run_under_reader_skew
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact store::tests::prune_never_deletes_a_live_run_under_reader_skew --nocapture
+        PASS [   0.085s] (150/288) panoptest store::tests::a_beating_run_survives_a_wrong_clock_and_clears_its_candidacy
+       START [         ] (151/288) panoptest store::tests::prune_never_removes_a_run_whose_heartbeat_is_fresh
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact store::tests::prune_never_removes_a_run_whose_heartbeat_is_fresh --nocapture
+        PASS [   0.118s] (151/288) panoptest runner::tests::stdio_streams_to_log_files
+       START [         ] (152/288) panoptest store::tests::prune_without_a_filesystem_clock_never_deletes_on_a_heartbeat
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact store::tests::prune_without_a_filesystem_clock_never_deletes_on_a_heartbeat --nocapture
+        PASS [   0.013s] (152/288) panoptest store::tests::now_rfc3339_is_utc_rfc3339_with_z
+       START [         ] (153/288) panoptest store::tests::run_ids_are_confined_and_violation_storage_is_bounded
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact store::tests::run_ids_are_confined_and_violation_storage_is_bounded --nocapture
+        PASS [   0.129s] (153/288) panoptest runner::tests::tool_pid_lands_in_run_dir
+       START [         ] (154/288) panoptest store::tests::run_ids_are_sortable_and_shaped
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact store::tests::run_ids_are_sortable_and_shaped --nocapture
+        PASS [   0.434s] (154/288) panoptest metrics::tests::a_bounded_query_that_hangs_is_abandoned
+       START [         ] (155/288) panoptest store::tests::run_state_reads_the_heartbeat_file
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact store::tests::run_state_reads_the_heartbeat_file --nocapture
+        PASS [   0.009s] (155/288) panoptest store::tests::run_ids_are_sortable_and_shaped
+       START [         ] (156/288) panoptest store::tests::the_clock_probe_reads_the_store_filesystem_or_falls_back
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact store::tests::the_clock_probe_reads_the_store_filesystem_or_falls_back --nocapture
+        PASS [   0.079s] (156/288) panoptest store::tests::run_ids_are_confined_and_violation_storage_is_bounded
+       START [         ] (157/288) panoptest store::tests::the_heartbeat_beats_until_dropped
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact store::tests::the_heartbeat_beats_until_dropped --nocapture
+        PASS [   0.107s] (157/288) panoptest store::tests::prune_deletes_a_dead_run_only_on_a_second_observation
+       START [         ] (158/288) panoptest store::tests::the_heartbeat_decides_liveness_whatever_the_age
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact store::tests::the_heartbeat_decides_liveness_whatever_the_age --nocapture
+        PASS [   0.056s] (158/288) panoptest store::tests::the_clock_probe_reads_the_store_filesystem_or_falls_back
+       START [         ] (159/288) panoptest store::tests::the_status_preview_is_capped_at_exactly_2_kib
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact store::tests::the_status_preview_is_capped_at_exactly_2_kib --nocapture
+        PASS [   0.108s] (159/288) panoptest store::tests::prune_never_deletes_a_live_run_under_reader_skew
+       START [         ] (160/288) panoptest store::tests::violation_pages_honour_the_byte_cap_exactly
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact store::tests::violation_pages_honour_the_byte_cap_exactly --nocapture
+        PASS [   0.115s] (160/288) panoptest store::tests::prune_judges_a_metaless_dir_by_its_age
+       START [         ] (161/288) panoptest template::tests::double_braces_escape_literals
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact template::tests::double_braces_escape_literals --nocapture
+        PASS [   0.010s] (161/288) panoptest store::tests::the_status_preview_is_capped_at_exactly_2_kib
+       START [         ] (162/288) panoptest template::tests::missing_param_value_is_an_error
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact template::tests::missing_param_value_is_an_error --nocapture
+        PASS [   0.011s] (162/288) panoptest store::tests::the_heartbeat_decides_liveness_whatever_the_age
+       START [         ] (163/288) panoptest template::tests::placeholders_are_collected_in_order
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact template::tests::placeholders_are_collected_in_order --nocapture
+        PASS [   0.010s] (163/288) panoptest template::tests::double_braces_escape_literals
+       START [         ] (164/288) panoptest template::tests::substitutes_within_a_single_element
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact template::tests::substitutes_within_a_single_element --nocapture
+        PASS [   0.011s] (164/288) panoptest template::tests::missing_param_value_is_an_error
+       START [         ] (165/288) panoptest template::tests::undeclared_param_is_an_error
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact template::tests::undeclared_param_is_an_error --nocapture
+        PASS [   0.013s] (165/288) panoptest template::tests::placeholders_are_collected_in_order
+       START [         ] (166/288) panoptest template::tests::unmatched_braces_are_errors
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact template::tests::unmatched_braces_are_errors --nocapture
+        PASS [   0.013s] (166/288) panoptest template::tests::substitutes_within_a_single_element
+       START [         ] (167/288) panoptest template::tests::value_with_spaces_stays_one_argv_element
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact template::tests::value_with_spaces_stays_one_argv_element --nocapture
+        PASS [   0.015s] (167/288) panoptest template::tests::undeclared_param_is_an_error
+       START [         ] (168/288) panoptest verdict::tests::all_caught_count_exit_disagreement_is_instrument_error
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact verdict::tests::all_caught_count_exit_disagreement_is_instrument_error --nocapture
+        PASS [   0.017s] (168/288) panoptest template::tests::unmatched_braces_are_errors
+       START [         ] (169/288) panoptest verdict::tests::all_caught_table
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact verdict::tests::all_caught_table --nocapture
+        PASS [   0.116s] (169/288) panoptest store::tests::run_state_reads_the_heartbeat_file
+       START [         ] (170/288) panoptest verdict::tests::broken_outcome_carries_its_reason
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact verdict::tests::broken_outcome_carries_its_reason --nocapture
+        PASS [   0.163s] (170/288) panoptest store::tests::prune_without_a_filesystem_clock_never_deletes_on_a_heartbeat
+        PASS [   0.013s] (171/288) panoptest verdict::tests::all_caught_table
+       START [         ] (172/288) panoptest verdict::tests::expect_fail_on_passing_run_is_violated
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact verdict::tests::expect_fail_on_passing_run_is_violated --nocapture
+       START [         ] (172/288) panoptest verdict::tests::budget_kill_overrides_any_parse_outcome
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact verdict::tests::budget_kill_overrides_any_parse_outcome --nocapture
+        PASS [   0.014s] (172/288) panoptest verdict::tests::all_caught_count_exit_disagreement_is_instrument_error
+       START [         ] (173/288) panoptest verdict::tests::expect_fail_with_observed_failure_is_met
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact verdict::tests::expect_fail_with_observed_failure_is_met --nocapture
+        PASS [   0.015s] (173/288) panoptest template::tests::value_with_spaces_stays_one_argv_element
+       START [         ] (174/288) panoptest verdict::tests::expect_pass_table
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact verdict::tests::expect_pass_table --nocapture
+        PASS [   0.182s] (174/288) panoptest store::tests::prune_never_removes_a_run_whose_heartbeat_is_fresh
+       START [         ] (175/288) panoptest verdict::tests::kinds_serialize_to_the_contract_strings
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact verdict::tests::kinds_serialize_to_the_contract_strings --nocapture
+        PASS [   0.074s] (175/288) panoptest store::tests::violation_pages_honour_the_byte_cap_exactly
+       START [         ] (176/288) panoptest verdict::tests::load_refused_combinations_are_instrument_errors_defensively
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact verdict::tests::load_refused_combinations_are_instrument_errors_defensively --nocapture
+        PASS [   0.437s] (176/288) panoptest provenance::tests::an_uncommitted_change_reads_as_dirty
+       START [         ] (177/288) panoptest verdict::tests::mutant_timeout_keeps_the_missed_and_timed_out_names
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact verdict::tests::mutant_timeout_keeps_the_missed_and_timed_out_names --nocapture
+        PASS [   0.421s] (177/288) panoptest provenance::tests::worktrees_of_one_repo_share_a_common_dir_and_differ_in_root
+       START [         ] (178/288) panoptest verdict::tests::nextest_counts_must_match_its_exact_exit_vocabulary
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact verdict::tests::nextest_counts_must_match_its_exact_exit_vocabulary --nocapture
+        PASS [   0.029s] (178/288) panoptest verdict::tests::broken_outcome_carries_its_reason
+       START [         ] (179/288) panoptest verdict::tests::timeout_overrides_any_parse_outcome
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact verdict::tests::timeout_overrides_any_parse_outcome --nocapture
+        PASS [   0.023s] (179/288) panoptest verdict::tests::expect_fail_on_passing_run_is_violated
+       START [         ] (180/288) panoptest verdict::tests::verdict_kind_maps_to_frozen_exit_codes
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact verdict::tests::verdict_kind_maps_to_frozen_exit_codes --nocapture
+        PASS [   0.024s] (180/288) panoptest verdict::tests::expect_pass_table
+       START [         ] (181/288) panoptest verdict::tests::weak_outcomes_carry_weak_evidence
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact verdict::tests::weak_outcomes_carry_weak_evidence --nocapture
+        PASS [   0.031s] (181/288) panoptest verdict::tests::budget_kill_overrides_any_parse_outcome
+       START [         ] (182/288) panoptest verdict::tests::zero_executed_is_instrument_error_under_both_expects
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact verdict::tests::zero_executed_is_instrument_error_under_both_expects --nocapture
+        PASS [   0.033s] (182/288) panoptest verdict::tests::expect_fail_with_observed_failure_is_met
+       START [         ] (183/288) panoptest verdict::tests::zero_mutants_is_instrument_error_despite_tool_exit_0
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/panoptest-4b92d0372f6224d5 --exact verdict::tests::zero_mutants_is_instrument_error_despite_tool_exit_0 --nocapture
+        PASS [   0.026s] (183/288) panoptest verdict::tests::load_refused_combinations_are_instrument_errors_defensively
+       START [         ] (184/288) panoptest::core a_garbled_metrics_dir_is_refused_not_ignored
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact a_garbled_metrics_dir_is_refused_not_ignored --nocapture
+        PASS [   0.023s] (184/288) panoptest verdict::tests::mutant_timeout_keeps_the_missed_and_timed_out_names
+       START [         ] (185/288) panoptest::core a_metrics_failure_never_changes_a_verdict
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact a_metrics_failure_never_changes_a_verdict --nocapture
+        PASS [   0.042s] (185/288) panoptest verdict::tests::kinds_serialize_to_the_contract_strings
+       START [         ] (186/288) panoptest::core a_spawn_failure_names_the_searched_path_in_the_run_store
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact a_spawn_failure_names_the_searched_path_in_the_run_store --nocapture
+        PASS [   0.031s] (186/288) panoptest verdict::tests::verdict_kind_maps_to_frozen_exit_codes
+       START [         ] (187/288) panoptest::core a_worktree_without_a_registry_refuses_instead_of_climbing_out
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact a_worktree_without_a_registry_refuses_instead_of_climbing_out --nocapture
+        PASS [   0.032s] (187/288) panoptest verdict::tests::nextest_counts_must_match_its_exact_exit_vocabulary
+        PASS [   0.032s] (188/288) panoptest verdict::tests::timeout_overrides_any_parse_outcome
+       START [         ] (189/288) panoptest::core check_runs_members_in_order_and_stops_at_first_failure
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact check_runs_members_in_order_and_stops_at_first_failure --nocapture
+       START [         ] (189/288) panoptest::core an_artifact_budget_ends_a_runaway_run
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact an_artifact_budget_ends_a_runaway_run --nocapture
+        PASS [   0.332s] (189/288) panoptest runner::tests::wall_clock_cap_kills_and_reaps
+       START [         ] (190/288) panoptest::core cli_bad_flag_exits_1_never_2
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact cli_bad_flag_exits_1_never_2 --nocapture
+        PASS [   0.336s] (190/288) panoptest runner::tests::wall_clock_cap_kills_the_whole_group
+       START [         ] (191/288) panoptest::core cli_help_exits_0
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact cli_help_exits_0 --nocapture
+        PASS [   0.032s] (191/288) panoptest verdict::tests::zero_mutants_is_instrument_error_despite_tool_exit_0
+       START [         ] (192/288) panoptest::core cli_no_args_exits_1_and_prints_usage
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact cli_no_args_exits_1_and_prints_usage --nocapture
+        PASS [   0.034s] (192/288) panoptest verdict::tests::zero_executed_is_instrument_error_under_both_expects
+       START [         ] (193/288) panoptest::core cli_unknown_subcommand_exits_1
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact cli_unknown_subcommand_exits_1 --nocapture
+        PASS [   0.049s] (193/288) panoptest verdict::tests::weak_outcomes_carry_weak_evidence
+       START [         ] (194/288) panoptest::core cli_version_exits_0_and_names_the_crate
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact cli_version_exits_0_and_names_the_crate --nocapture
+        PASS [   0.595s] (194/288) panoptest metrics::tests::the_fingerprint_sees_new_and_deleted_files_but_not_ignored_ones
+       START [         ] (195/288) panoptest::core init_example_loads_once_uncommented
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact init_example_loads_once_uncommented --nocapture
+        PASS [   0.657s] (195/288) panoptest metrics::tests::a_nested_repository_does_not_break_the_fingerprint
+       START [         ] (196/288) panoptest::core init_mcp_in_an_initialised_repo_adds_only_the_registration
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact init_mcp_in_an_initialised_repo_adds_only_the_registration --nocapture
+        PASS [   0.184s] (196/288) panoptest store::tests::the_heartbeat_beats_until_dropped
+       START [         ] (197/288) panoptest::core init_mcp_writes_the_registration_but_never_overwrites
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact init_mcp_writes_the_registration_but_never_overwrites --nocapture
+        PASS [   0.794s] (197/288) panoptest metrics::tests::the_fingerprint_follows_content_not_commits
+       START [         ] (198/288) panoptest::core init_scaffolds_then_refuses_overwrite
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact init_scaffolds_then_refuses_overwrite --nocapture
+        PASS [   0.384s] (198/288) panoptest::core cli_unknown_subcommand_exits_1
+       START [         ] (199/288) panoptest::core list_prints_registered_suites
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact list_prints_registered_suites --nocapture
+        PASS [   0.386s] (199/288) panoptest::core cli_no_args_exits_1_and_prints_usage
+       START [         ] (200/288) panoptest::core list_without_a_registry_exits_1
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact list_without_a_registry_exits_1 --nocapture
+        PASS [   0.392s] (200/288) panoptest::core cli_bad_flag_exits_1_never_2
+       START [         ] (201/288) panoptest::core list_without_gates_still_lists_suites
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact list_without_gates_still_lists_suites --nocapture
+        PASS [   0.378s] (201/288) panoptest::core cli_version_exits_0_and_names_the_crate
+       START [         ] (202/288) panoptest::core metrics_switched_off_reads_no_other_setting
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact metrics_switched_off_reads_no_other_setting --nocapture
+        PASS [   0.358s] (202/288) panoptest::core init_mcp_in_an_initialised_repo_adds_only_the_registration
+       START [         ] (203/288) panoptest::core metrics_with_no_history_says_so
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact metrics_with_no_history_says_so --nocapture
+        PASS [   0.390s] (203/288) panoptest::core cli_help_exits_0
+       START [         ] (204/288) panoptest::core output_bounded_retrieval_and_traversal_guard
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact output_bounded_retrieval_and_traversal_guard --nocapture
+        PASS [   0.356s] (204/288) panoptest::core init_mcp_writes_the_registration_but_never_overwrites
+       START [         ] (205/288) panoptest::core print_run_id_first_stderr_line_is_the_record_id
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact print_run_id_first_stderr_line_is_the_record_id --nocapture
+        PASS [   0.174s] (205/288) panoptest::core init_scaffolds_then_refuses_overwrite
+       START [         ] (206/288) panoptest::core print_run_id_never_released_on_usage_error
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact print_run_id_never_released_on_usage_error --nocapture
+        PASS [   0.385s] (206/288) panoptest::core init_example_loads_once_uncommented
+       START [         ] (207/288) panoptest::core print_run_id_silent_without_the_flag
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact print_run_id_silent_without_the_flag --nocapture
+        PASS [   0.032s] (207/288) panoptest::core list_prints_registered_suites
+       START [         ] (208/288) panoptest::core read_excerpt_from_the_start_never_seeks
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact read_excerpt_from_the_start_never_seeks --nocapture
+        PASS [   0.036s] (208/288) panoptest::core list_without_a_registry_exits_1
+       START [         ] (209/288) panoptest::core read_excerpt_tail_ignores_offset
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact read_excerpt_tail_ignores_offset --nocapture
+        PASS [   0.053s] (209/288) panoptest::core print_run_id_never_released_on_usage_error
+       START [         ] (210/288) panoptest::core root_flag_binds_deliberately_and_is_recorded
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact root_flag_binds_deliberately_and_is_recorded --nocapture
+        PASS [   0.074s] (210/288) panoptest::core list_without_gates_still_lists_suites
+       START [         ] (211/288) panoptest::core run_generic_failing_cmd_is_violated
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact run_generic_failing_cmd_is_violated --nocapture
+        PASS [   0.086s] (211/288) panoptest::core read_excerpt_from_the_start_never_seeks
+       START [         ] (212/288) panoptest::core run_generic_suite_is_met_with_weak_evidence
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact run_generic_suite_is_met_with_weak_evidence --nocapture
+        PASS [   0.091s] (212/288) panoptest::core read_excerpt_tail_ignores_offset
+       START [         ] (213/288) panoptest::core run_json_and_show_json_are_byte_identical
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact run_json_and_show_json_are_byte_identical --nocapture
+        PASS [   0.536s] (213/288) panoptest::core a_spawn_failure_names_the_searched_path_in_the_run_store
+       START [         ] (214/288) panoptest::core run_record_names_the_config_root_and_the_commit
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact run_record_names_the_config_root_and_the_commit --nocapture
+        PASS [   0.329s] (214/288) panoptest::core print_run_id_first_stderr_line_is_the_record_id
+       START [         ] (215/288) panoptest::core run_spawn_failure_is_instrument_error
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact run_spawn_failure_is_instrument_error --nocapture
+        PASS [   0.318s] (215/288) panoptest::core print_run_id_silent_without_the_flag
+       START [         ] (216/288) panoptest::core run_timeout_is_instrument_error
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact run_timeout_is_instrument_error --nocapture
+        PASS [   0.264s] (216/288) panoptest::core run_generic_failing_cmd_is_violated
+       START [         ] (217/288) panoptest::core run_with_undeclared_param_exits_1
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact run_with_undeclared_param_exits_1 --nocapture
+        PASS [   0.227s] (217/288) panoptest::core run_generic_suite_is_met_with_weak_evidence
+       START [         ] (218/288) panoptest::core runs_lists_stored_runs_newest_first
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact runs_lists_stored_runs_newest_first --nocapture
+        PASS [   0.753s] (218/288) panoptest::core a_worktree_without_a_registry_refuses_instead_of_climbing_out
+       START [         ] (219/288) panoptest::core show_reads_liveness_from_the_heartbeat
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact show_reads_liveness_from_the_heartbeat --nocapture
+        PASS [   0.354s] (219/288) panoptest::core metrics_with_no_history_says_so
+       START [         ] (220/288) panoptest::core show_unknown_run_exits_1
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact show_unknown_run_exits_1 --nocapture
+        PASS [   0.766s] (220/288) panoptest::core a_metrics_failure_never_changes_a_verdict
+       START [         ] (221/288) panoptest::core sigint_kills_group_and_leaves_no_verdict
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact sigint_kills_group_and_leaves_no_verdict --nocapture
+        PASS [   0.774s] (221/288) panoptest::core a_garbled_metrics_dir_is_refused_not_ignored
+       START [         ] (222/288) panoptest::core store_prune_never_deletes_live_runs
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/core-8a21e663ff6cb5f5 --exact store_prune_never_deletes_live_runs --nocapture
+        PASS [   0.054s] (222/288) panoptest::core run_with_undeclared_param_exits_1
+       START [         ] (223/288) panoptest::e2e e2e_both_colours
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/e2e-29d85d0ce16e7c6a --exact e2e_both_colours --nocapture
+        PASS [   0.418s] (223/288) panoptest::core output_bounded_retrieval_and_traversal_guard
+       START [         ] (224/288) panoptest::e2e e2e_consumer_nextest_config_governs_the_run
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/e2e-29d85d0ce16e7c6a --exact e2e_consumer_nextest_config_governs_the_run --nocapture
+        PASS [   0.069s] (224/288) panoptest::core show_unknown_run_exits_1
+       START [         ] (225/288) panoptest::e2e e2e_expect_fail_both_colours
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/e2e-29d85d0ce16e7c6a --exact e2e_expect_fail_both_colours --nocapture
+        PASS [   0.299s] (225/288) panoptest::core run_json_and_show_json_are_byte_identical
+       START [         ] (226/288) panoptest::e2e e2e_metrics_count_a_gap_closed_by_a_test_change
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/e2e-29d85d0ce16e7c6a --exact e2e_metrics_count_a_gap_closed_by_a_test_change --nocapture
+        PASS [   0.128s] (226/288) panoptest::core runs_lists_stored_runs_newest_first
+       START [         ] (227/288) panoptest::e2e e2e_metrics_do_not_credit_a_catch_without_a_change
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/e2e-29d85d0ce16e7c6a --exact e2e_metrics_do_not_credit_a_catch_without_a_change --nocapture
+        PASS [   0.161s] (227/288) panoptest::core run_spawn_failure_is_instrument_error
+       START [         ] (228/288) panoptest::e2e e2e_missing_cargo_subcommand_reads_tool_missing
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/e2e-29d85d0ce16e7c6a --exact e2e_missing_cargo_subcommand_reads_tool_missing --nocapture
+        PASS [   0.508s] (228/288) panoptest::core metrics_switched_off_reads_no_other_setting
+       START [         ] (229/288) panoptest::e2e e2e_mutants_baseline_red
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/e2e-29d85d0ce16e7c6a --exact e2e_mutants_baseline_red --nocapture
+        PASS [   0.157s] (229/288) panoptest::core show_reads_liveness_from_the_heartbeat
+       START [         ] (230/288) panoptest::e2e e2e_mutants_zero_generated
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/e2e-29d85d0ce16e7c6a --exact e2e_mutants_zero_generated --nocapture
+        PASS [   1.539s] (230/288) panoptest metrics::tests::the_fingerprint_never_writes_the_index
+       START [         ] (231/288) panoptest::e2e e2e_zero_selected_never_met
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/e2e-29d85d0ce16e7c6a --exact e2e_zero_selected_never_met --nocapture
+        PASS [   0.283s] (231/288) panoptest::core sigint_kills_group_and_leaves_no_verdict
+       START [         ] (232/288) panoptest::mcp e2e_mcp_and_cli_verdicts_are_byte_identical
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact e2e_mcp_and_cli_verdicts_are_byte_identical --nocapture
+        PASS [   1.040s] (232/288) panoptest::core check_runs_members_in_order_and_stops_at_first_failure
+       START [         ] (233/288) panoptest::mcp e2e_mcp_cancel_kills_the_whole_group
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact e2e_mcp_cancel_kills_the_whole_group --nocapture
+        PASS [   0.288s] (233/288) panoptest::core store_prune_never_deletes_live_runs
+       START [         ] (234/288) panoptest::mcp mcp_a_call_bound_run_reads_without_an_error_note
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_a_call_bound_run_reads_without_an_error_note --nocapture
+        PASS [   0.586s] (234/288) panoptest::core root_flag_binds_deliberately_and_is_recorded
+       START [         ] (235/288) panoptest::mcp mcp_a_client_that_refuses_roots_is_asked_only_once
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_a_client_that_refuses_roots_is_asked_only_once --nocapture
+        PASS [   0.540s] (235/288) panoptest::core run_record_names_the_config_root_and_the_commit
+       START [         ] (236/288) panoptest::mcp mcp_a_foreign_run_still_needs_the_live_binding
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_a_foreign_run_still_needs_the_live_binding --nocapture
+        PASS [   0.135s] (236/288) panoptest::mcp mcp_a_client_that_refuses_roots_is_asked_only_once
+       START [         ] (237/288) panoptest::mcp mcp_bad_config_is_an_is_error_tool_result_naming_the_format
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_bad_config_is_an_is_error_tool_result_naming_the_format --nocapture
+        PASS [   0.170s] (237/288) panoptest::mcp e2e_mcp_cancel_kills_the_whole_group
+       START [         ] (238/288) panoptest::mcp mcp_binds_to_the_clients_root_not_its_own_cwd
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_binds_to_the_clients_root_not_its_own_cwd --nocapture
+        PASS [   0.264s] (238/288) panoptest::mcp mcp_a_call_bound_run_reads_without_an_error_note
+       START [         ] (239/288) panoptest::mcp mcp_call_root_against_a_different_launch_pin_names_both
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_call_root_against_a_different_launch_pin_names_both --nocapture
+        PASS [   0.118s] (239/288) panoptest::mcp mcp_bad_config_is_an_is_error_tool_result_naming_the_format
+       START [         ] (240/288) panoptest::mcp mcp_call_root_agreeing_with_the_launch_pin_is_accepted
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_call_root_agreeing_with_the_launch_pin_is_accepted --nocapture
+        PASS [   0.120s] (240/288) panoptest::mcp mcp_binds_to_the_clients_root_not_its_own_cwd
+       START [         ] (241/288) panoptest::mcp mcp_call_root_binds_the_named_worktree
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_call_root_binds_the_named_worktree --nocapture
+        PASS [   0.301s] (241/288) panoptest::mcp e2e_mcp_and_cli_verdicts_are_byte_identical
+       START [         ] (242/288) panoptest::mcp mcp_call_root_that_resolves_nothing_is_refused_and_records_nothing
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_call_root_that_resolves_nothing_is_refused_and_records_nothing --nocapture
+        PASS [   0.430s] (242/288) panoptest::e2e e2e_mutants_zero_generated
+       START [         ] (243/288) panoptest::mcp mcp_cancel_foreign_or_unknown_run_is_refused
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_cancel_foreign_or_unknown_run_is_refused --nocapture
+        PASS [   0.102s] (243/288) panoptest::mcp mcp_call_root_against_a_different_launch_pin_names_both
+       START [         ] (244/288) panoptest::mcp mcp_cancel_marks_interrupted
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_cancel_marks_interrupted --nocapture
+        PASS [   0.109s] (244/288) panoptest::mcp mcp_cancel_foreign_or_unknown_run_is_refused
+       START [         ] (245/288) panoptest::mcp mcp_cancel_survives_a_move_into_a_registryless_worktree
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_cancel_survives_a_move_into_a_registryless_worktree --nocapture
+        PASS [   0.509s] (245/288) panoptest::mcp mcp_a_foreign_run_still_needs_the_live_binding
+       START [         ] (246/288) panoptest::mcp mcp_every_tool_declares_an_object_output_schema
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_every_tool_declares_an_object_output_schema --nocapture
+        PASS [   0.181s] (246/288) panoptest::mcp mcp_cancel_marks_interrupted
+       START [         ] (247/288) panoptest::mcp mcp_expected_branch_cannot_pass_vacuously
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_expected_branch_cannot_pass_vacuously --nocapture
+        PASS [   0.077s] (247/288) panoptest::mcp mcp_every_tool_declares_an_object_output_schema
+       START [         ] (248/288) panoptest::mcp mcp_expected_branch_gates_the_start
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_expected_branch_gates_the_start --nocapture
+        PASS [   0.084s] (248/288) panoptest::mcp mcp_expected_branch_cannot_pass_vacuously
+       START [         ] (249/288) panoptest::mcp mcp_get_metrics_fits_the_cap
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_get_metrics_fits_the_cap --nocapture
+        PASS [   2.061s] (249/288) panoptest runner::tests::an_artifact_budget_kills_a_run_that_outgrows_it
+       START [         ] (250/288) panoptest::mcp mcp_get_metrics_summarizes_the_ledger
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_get_metrics_summarizes_the_ledger --nocapture
+        PASS [   0.376s] (250/288) panoptest::mcp mcp_cancel_survives_a_move_into_a_registryless_worktree
+       START [         ] (251/288) panoptest::mcp mcp_get_output_clamps_both_caps
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_get_output_clamps_both_caps --nocapture
+        PASS [   0.930s] (251/288) panoptest::e2e e2e_missing_cargo_subcommand_reads_tool_missing
+       START [         ] (252/288) panoptest::mcp mcp_get_output_pages_through_a_stream_larger_than_the_cap
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_get_output_pages_through_a_stream_larger_than_the_cap --nocapture
+        PASS [   0.511s] (252/288) panoptest::mcp mcp_call_root_that_resolves_nothing_is_refused_and_records_nothing
+       START [         ] (253/288) panoptest::mcp mcp_get_output_traversal_refused_over_the_wire
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_get_output_traversal_refused_over_the_wire --nocapture
+        PASS [   1.178s] (253/288) panoptest::core run_timeout_is_instrument_error
+       START [         ] (254/288) panoptest::mcp mcp_get_output_validation_matches_the_cli
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_get_output_validation_matches_the_cli --nocapture
+        PASS [   0.103s] (254/288) panoptest::mcp mcp_get_output_clamps_both_caps
+       START [         ] (255/288) panoptest::mcp mcp_initialize_names_the_server_and_lists_tools
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_initialize_names_the_server_and_lists_tools --nocapture
+        PASS [   0.128s] (255/288) panoptest::mcp mcp_get_output_traversal_refused_over_the_wire
+       START [         ] (256/288) panoptest::mcp mcp_list_suites_returns_the_frozen_shape
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_list_suites_returns_the_frozen_shape --nocapture
+        PASS [   0.672s] (256/288) panoptest::mcp mcp_call_root_agreeing_with_the_launch_pin_is_accepted
+       START [         ] (257/288) panoptest::mcp mcp_lists_and_starts_named_gates
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_lists_and_starts_named_gates --nocapture
+        PASS [   0.650s] (257/288) panoptest::mcp mcp_call_root_binds_the_named_worktree
+       START [         ] (258/288) panoptest::mcp mcp_no_registry_is_a_per_call_error_and_the_server_survives
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_no_registry_is_a_per_call_error_and_the_server_survives --nocapture
+        PASS [   0.045s] (258/288) panoptest::mcp mcp_list_suites_returns_the_frozen_shape
+       START [         ] (259/288) panoptest::mcp mcp_reads_survive_a_move_into_a_registryless_worktree
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_reads_survive_a_move_into_a_registryless_worktree --nocapture
+        PASS [   0.100s] (259/288) panoptest::mcp mcp_initialize_names_the_server_and_lists_tools
+       START [         ] (260/288) panoptest::mcp mcp_refuses_an_unresolvable_client_root_instead_of_falling_back
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_refuses_an_unresolvable_client_root_instead_of_falling_back --nocapture
+        PASS [   0.119s] (260/288) panoptest::mcp mcp_no_registry_is_a_per_call_error_and_the_server_survives
+       START [         ] (261/288) panoptest::mcp mcp_run_status_foreign_run_reads_the_store
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_run_status_foreign_run_reads_the_store --nocapture
+        PASS [   0.281s] (261/288) panoptest::mcp mcp_get_output_validation_matches_the_cli
+       START [         ] (262/288) panoptest::mcp mcp_run_status_names_get_violations_beside_a_short_preview
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_run_status_names_get_violations_beside_a_short_preview --nocapture
+        PASS [   0.410s] (262/288) panoptest::mcp mcp_get_output_pages_through_a_stream_larger_than_the_cap
+       START [         ] (263/288) panoptest::mcp mcp_run_status_reads_the_tree_the_run_came_from
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_run_status_reads_the_tree_the_run_came_from --nocapture
+        PASS [   1.384s] (263/288) panoptest::e2e e2e_mutants_baseline_red
+       START [         ] (264/288) panoptest::mcp mcp_run_status_running_then_finished
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_run_status_running_then_finished --nocapture
+        PASS [   0.217s] (264/288) panoptest::mcp mcp_run_status_names_get_violations_beside_a_short_preview
+       START [         ] (265/288) panoptest::mcp mcp_start_run_releases_a_readable_id
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_start_run_releases_a_readable_id --nocapture
+        PASS [   0.313s] (265/288) panoptest::mcp mcp_run_status_foreign_run_reads_the_store
+       START [         ] (266/288) panoptest::mcp mcp_start_run_survives_a_bad_metrics_setting
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_start_run_survives_a_bad_metrics_setting --nocapture
+        PASS [   0.745s] (266/288) panoptest::mcp mcp_get_metrics_fits_the_cap
+       START [         ] (267/288) panoptest::mcp mcp_start_run_unknown_suite_relays_the_cli_error
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_start_run_unknown_suite_relays_the_cli_error --nocapture
+        PASS [   1.595s] (267/288) panoptest::e2e e2e_consumer_nextest_config_governs_the_run
+       START [         ] (268/288) panoptest::mcp mcp_start_tools_advertise_the_binding_parameters
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_start_tools_advertise_the_binding_parameters --nocapture
+        PASS [   0.029s] (268/288) panoptest::mcp mcp_start_tools_advertise_the_binding_parameters
+       START [         ] (269/288) panoptest::mcp mcp_unknown_arguments_are_refused
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_unknown_arguments_are_refused --nocapture
+        PASS [   0.220s] (269/288) panoptest::mcp mcp_run_status_reads_the_tree_the_run_came_from
+       START [         ] (270/288) panoptest::mcp mcp_violation_pages_are_item_and_byte_bounded
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_violation_pages_are_item_and_byte_bounded --nocapture
+        PASS [   0.050s] (270/288) panoptest::mcp mcp_start_run_unknown_suite_relays_the_cli_error
+       START [         ] (271/288) panoptest::mcp mcp_without_client_roots_falls_back_to_the_working_directory
+             command: /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-panoptest-1wlAJf.tmp/target/debug/deps/mcp-c1fa90aefa7294d0 --exact mcp_without_client_roots_falls_back_to_the_working_directory --nocapture
+        PASS [   0.520s] (271/288) panoptest::mcp mcp_lists_and_starts_named_gates
+        PASS [   0.872s] (272/288) panoptest::mcp mcp_expected_branch_gates_the_start
+        PASS [   0.829s] (273/288) panoptest::mcp mcp_get_metrics_summarizes_the_ledger
+        PASS [   0.095s] (274/288) panoptest::mcp mcp_unknown_arguments_are_refused
+        PASS [   0.127s] (275/288) panoptest::mcp mcp_violation_pages_are_item_and_byte_bounded
+        PASS [   0.135s] (276/288) panoptest::mcp mcp_without_client_roots_falls_back_to_the_working_directory
+        PASS [   2.609s] (277/288) panoptest::core an_artifact_budget_ends_a_runaway_run
+        PASS [   0.567s] (278/288) panoptest::mcp mcp_refuses_an_unresolvable_client_root_instead_of_falling_back
+        PASS [   0.273s] (279/288) panoptest::mcp mcp_start_run_releases_a_readable_id
+        PASS [   1.988s] (280/288) panoptest::e2e e2e_expect_fail_both_colours
+        PASS [   0.870s] (281/288) panoptest::mcp mcp_reads_survive_a_move_into_a_registryless_worktree
+        PASS [   1.953s] (282/288) panoptest::e2e e2e_zero_selected_never_met
+        PASS [   0.570s] (283/288) panoptest::mcp mcp_start_run_survives_a_bad_metrics_setting
+        SLOW [>  5.000s] (───────) panoptest metrics::tests::a_torn_write_costs_only_itself
+        PASS [   2.288s] (284/288) panoptest::mcp mcp_run_status_running_then_finished
+        PASS [   7.148s] (285/288) panoptest::e2e e2e_both_colours
+ TERMINATING [> 10.000s] (───────) panoptest metrics::tests::a_torn_write_costs_only_itself
+     TIMEOUT [  10.014s] (286/288) panoptest metrics::tests::a_torn_write_costs_only_itself
+  stdout ───
+
+    running 1 test
+
+    (test timed out)
+
+  Cancelling due to test failure: 2 tests still running
+        PASS [   9.281s] (287/288) panoptest::e2e e2e_metrics_count_a_gap_closed_by_a_test_change
+        PASS [   9.291s] (288/288) panoptest::e2e e2e_metrics_do_not_credit_a_catch_without_a_change
+────────────
+     Summary [  10.810s] 288 tests run: 287 passed, 1 timed out, 0 skipped
+     TIMEOUT [  10.014s] (286/288) panoptest metrics::tests::a_torn_write_costs_only_itself
+error: test run failed
+
+*** result: Failure(100)
