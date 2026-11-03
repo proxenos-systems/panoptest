@@ -1287,3 +1287,27 @@ fn metrics_are_off_unless_switched_on() {
     assert!(!scratch.path().join(".panoptest/metrics").exists());
     assert!(!String::from_utf8_lossy(&out.stderr).contains("metrics"));
 }
+
+/// Metrics written in format version 1 are history a consumer started
+/// collecting before the first release (tests/fixtures/metrics/v1): every
+/// later build must read all of it — a new entry version keeps reading
+/// version 1, or migrates it — never quietly count it as skipped lines.
+#[test]
+fn version_1_metrics_files_stay_readable() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/metrics/v1");
+    let ledger = panoptest::metrics::read_dir(&dir).unwrap();
+    assert_eq!(ledger.entries.len(), 19);
+    assert_eq!((ledger.skipped_lines, ledger.damaged_segments), (0, 0));
+    assert!(ledger.entries.iter().all(|entry| entry.v == 1));
+    let sweeps: Vec<_> = ledger
+        .entries
+        .iter()
+        .filter_map(|entry| entry.mutants.as_ref())
+        .collect();
+    assert_eq!(sweeps.len(), 6);
+    assert!(
+        sweeps
+            .iter()
+            .all(|sweep| sweep.argv.first().map(String::as_str) == Some("cargo"))
+    );
+}
