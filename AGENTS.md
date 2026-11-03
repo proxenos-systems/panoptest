@@ -70,6 +70,24 @@ failure panoptest exists to catch.
   comment- or test-only edit, or a renamed file; see the next rule). Only
   those three mean there is nothing to sweep; any other `instrument_error`
   is a failure.
+- **Parallel sweeps are allowed, with an attribution check.**
+  `CARGO_MUTANTS_JOBS=<n>` runs n mutants at once (unset, it runs one).
+  Size n to the machine: each job builds its own copy of the tree, so
+  memory and disk usually run out before cores do. Start near half the
+  cores and back off if the machine swaps or a sweep slows down. For
+  example, 8 jobs on an 18-core laptop took a 313-mutant sweep from about
+  30 minutes to about 5. A loaded machine can fail a timing-sensitive test
+  for reasons unrelated to the mutant, which scores the mutant caught. So
+  a parallel sweep's `met` counts only together with:
+
+  ```console
+  python3 -I scripts/mutants-attribution.py \
+      .panoptest/runs/<run-id>/artifacts/mutants.out --aimed '<tests for your change>'
+  ```
+
+  It must exit 0. A flagged mutant is re-run alone
+  (`cargo mutants --re '<name>'`, no jobs override) or given a test aimed
+  at it. Quote the script's summary line next to the sweep's.
 - **Moving code counts as changing it.** Moved lines are in the diff, so
   they are mutated again in their new place, and any gap they carried comes
   with them. A renamed file is the exception: its diff has no hunks, so
