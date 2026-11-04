@@ -14,6 +14,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -68,6 +69,46 @@ class Failures(unittest.TestCase):
         self.assertEqual(attribution.failures(text), [("FAIL", "a::b")])
 
 
+class Timing(unittest.TestCase):
+    def test_deterministic_names_are_not_timing_sensitive(self):
+        # Proxenos pins these deterministically; flagging them only costs re-runs.
+        timing = re.compile(attribution.DEFAULT_TIMING, re.I)
+        for test in (
+            "reconcile::tests::an_orphan_is_adopted",
+            "descriptor::tests::the_budget_table_holds",
+            "jobs::tests::cancel_releases_the_slot",
+            "node::liveness::tests::a_report_is_parsed",
+            "cache::tests::a_stale_entry_is_refetched",
+        ):
+            self.assertIsNone(timing.search(test), test)
+
+    def test_every_timing_fragment_is_needed(self):
+        # Each name is matched by its fragment and by no other, so dropping
+        # (or garbling) any one fragment fails here.
+        samples = {
+            "heartbeat": "a::heartbeat_is_sent",
+            "timeout": "a::the_timeout_fires",
+            "timed_out": "a::the_read_timed_out",
+            "prune": "a::old_runs_are_pruned",
+            "poll": "a::poll_until_ready",
+            "deadline": "a::a_deadline_passes",
+            "clock": "a::wall_clock_moves",
+            "skew": "a::skew_is_tolerated",
+            "sigint": "a::sigint_is_forwarded",
+            "sigterm": "a::sigterm_is_forwarded",
+            "signal": "a::a_signal_is_forwarded",
+            "_hangs?_": "a::a_query_that_hangs_is_abandoned",
+            "sleep": "a::sleep_then_wake",
+            "interval": "a::the_interval_elapses",
+        }
+        fragments = attribution.DEFAULT_TIMING.split("|")
+        self.assertEqual(sorted(fragments), sorted(samples))
+        for fragment, test in samples.items():
+            self.assertIsNotNone(re.search(fragment, test, re.I), test)
+            others = "|".join(f for f in fragments if f != fragment)
+            self.assertIsNone(re.search(others, test, re.I), test)
+
+
 class Rerun(unittest.TestCase):
     def test_the_name_is_escaped_for_rust_regex_and_anchored(self):
         self.assertEqual(
@@ -81,14 +122,95 @@ class Rerun(unittest.TestCase):
             "cargo mutants --re '^src/a\\.rs:1:2: replace f \\-> \\&'\"'\"'a str with \"\"$'",
         )
 
+    def test_the_sweeps_own_options_are_kept(self):
+        # Proxenos's mutants-binary-parallel shape: scope options stay, the
+        # tool's arguments stay after `--`, and the jobs go.
+        argv = ["cargo", "mutants", "-p", "pkg", "--test-tool=nextest", "--jobs", "4", "--", "-E", "binary(x)"]
+        self.assertEqual(
+            attribution.rerun_command("src/a.rs:1:2: m", argv),
+            r"cargo mutants -p pkg --test-tool=nextest --re '^src/a\.rs:1:2: m$' -- -E 'binary(x)'",
+        )
+
+    def test_jobs_diff_and_name_filters_are_dropped_in_every_spelling(self):
+        # A sweep's own --re would widen the re-run: cargo-mutants ORs them.
+        # A shard other than 0 would hold no mutant; --iterate would skip one
+        # an earlier re-run caught. cargo-mutants 27.1.0 accepts each spelling
+        # (`--regex` and `--examine-re` are hidden aliases of --re).
+        for dropped in (
+            ["--jobs", "8"], ["--jobs=8"], ["-j", "8"], ["-j8"],
+            ["--in-diff", "d.diff"], ["--in-diff=d.diff"], ["-D", "d.diff"], ["-Dd.diff"],
+            ["--re", "x"], ["--re=x"], ["-F", "x"], ["-Fx"],
+            ["--regex", "x"], ["--regex=x"], ["--examine-re", "x"], ["--examine-re=x"],
+            ["--examine-regex", "x"], ["--examine-regex=x"],
+            ["--shard", "1/4"], ["--shard=1/4"], ["--iterate"],
+            ["--shard", "1/4", "--sharding", "round-robin"],  # --sharding alone is refused
+            ["-vF", "x"],  # a short-flag cluster: -v stays, below
+        ):
+            if dropped[0] == "-vF":
+                argv = ["cargo", "mutants", "--file", "f.rs", *dropped, "--test-workspace=true"]
+                self.assertEqual(
+                    attribution.rerun_command("m", argv),
+                    "cargo mutants --file f.rs -v --test-workspace=true --re '^m$'",
+                )
+                continue
+            argv = ["cargo", "mutants", "--file", "f.rs", *dropped, "--test-workspace=true"]
+            self.assertEqual(
+                attribution.rerun_command("m", argv),
+                "cargo mutants --file f.rs --test-workspace=true --re '^m$'",
+                dropped,
+            )
+
+    def test_a_tool_argument_after_the_separator_is_never_dropped(self):
+        argv = ["cargo", "mutants", "--", "-j", "2", "--re", "y"]
+        self.assertEqual(attribution.rerun_command("m", argv), "cargo mutants --re '^m$' -- -j 2 --re y")
+
+    def test_an_options_value_is_never_read_as_an_option(self):
+        # -C and --cargo-test-arg pass their value on to cargo, dashes and all.
+        cases = [
+            (["-C", "-j2", "--test-tool=nextest"], "-C -j2 --test-tool=nextest --re '^m$'"),
+            (["--cargo-test-arg", "--re", "--file", "f.rs"], "--cargo-test-arg --re --file f.rs --re '^m$'"),
+            (["--cargo-arg", "--", "-p", "x"], "--cargo-arg -- -p x --re '^m$'"),
+            (["--iterate", "--file", "f.rs"], "--file f.rs --re '^m$'"),  # a flag takes no value
+            (["-vj8", "-p", "x"], "-v -p x --re '^m$'"),  # a cluster loses only its dropped part
+            (["-vV", "-p", "x"], "-vV -p x --re '^m$'"),  # and is left whole when nothing is
+            (["-C", "-vF", "-p", "x"], "-C -vF -p x --re '^m$'"),  # a value is never split as a cluster
+        ]
+        for options, rerun in cases:
+            argv = ["cargo", "mutants", *options]
+            self.assertEqual(attribution.rerun_command("m", argv), "cargo mutants " + rerun, options)
+
+    def test_every_valued_short_option_takes_the_rest_of_its_cluster(self):
+        # cargo-mutants 27.1.0's valued short options (every letter tried by
+        # hand); -h, -v and -V are its only short flags. Unless the letter is
+        # known to take a value, `-vfjF` splits into -v -f -j F and loses -j.
+        for letter in "defoptCEL":
+            argv = ["cargo", "mutants", f"-v{letter}jF"]
+            self.assertEqual(attribution.rerun_command("m", argv), f"cargo mutants -v{letter}jF --re '^m$'", letter)
+        for letter in "jFD":  # dropped, value and all
+            argv = ["cargo", "mutants", f"-v{letter}x"]
+            self.assertEqual(attribution.rerun_command("m", argv), "cargo mutants -v --re '^m$'", letter)
+
 
 class Main(unittest.TestCase):
     def setUp(self):
-        self.dir = tempfile.mkdtemp(prefix="attribution-table-")
-        os.mkdir(os.path.join(self.dir, "log"))
+        # Laid out as panoptest lays out a run: <run>/artifacts/mutants.out.
+        self.root = os.path.realpath(tempfile.mkdtemp(prefix="attribution-table-"))
+        self.run = os.path.join(self.root, "runs", "R")
+        self.dir = os.path.join(self.run, "artifacts", "mutants.out")
+        os.makedirs(os.path.join(self.dir, "log"))
 
     def tearDown(self):
-        shutil.rmtree(self.dir)
+        shutil.rmtree(self.root)
+
+    def meta(self, argv, cwd=".", env_names=("CARGO_MUTANTS_OUTPUT",), config_root=None):
+        """The run's meta.json, with the fields a real schema-1 run records."""
+        meta = {
+            "schema": 1,
+            "target": {"kind": "suite", "name": "s", "argv": argv, "cwd": cwd, "env_names": list(env_names)},
+            "context": {"config_root": config_root or self.root},
+        }
+        with open(os.path.join(self.run, "meta.json"), "w") as f:
+            json.dump(meta, f)
 
     def sweep(self, caught):
         """A mutants.out whose caught mutants are `caught`: (name, fixture)."""
@@ -103,15 +225,19 @@ class Main(unittest.TestCase):
         with open(os.path.join(self.dir, "outcomes.json"), "w") as f:
             json.dump({"outcomes": outcomes}, f)
 
-    def run_main(self, *args):
-        out = io.StringIO()
-        argv = sys.argv
+    def run_main(self, *args, cwd=None):
+        """(exit code, stdout); stderr lands in self.err."""
+        out, err = io.StringIO(), io.StringIO()
+        argv, here = sys.argv, os.getcwd()
         sys.argv = ["mutants-attribution.py", self.dir, *args]
         try:
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            os.chdir(cwd or self.root)
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 code = attribution.main()
         finally:
             sys.argv = argv
+            os.chdir(here)
+        self.err = err.getvalue()
         return code, out.getvalue()
 
     def all_three(self):
@@ -140,15 +266,97 @@ class Main(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn(f"killed by no aimed test: {AIMED}\n", out)
 
-    def test_nothing_caught_is_nothing_flagged(self):
-        self.sweep([])
-        self.assertEqual(self.run_main(), (0, "caught: 0 | flagged: 0\n"))
+    def test_nothing_caught_is_nothing_to_attribute(self):
+        # A wrong run dir must not read as a clean attribution.
+        self.sweep([])  # one missed mutant, none caught
+        self.assertEqual(self.run_main(), (2, ""))
+        self.assertIn("nothing to attribute: 1 mutant outcome, none caught", self.err)
+        with open(os.path.join(self.dir, "outcomes.json"), "w") as f:
+            json.dump({"outcomes": [{"scenario": "Baseline", "summary": "Success"}]}, f)
+        self.assertEqual(self.run_main(), (2, ""))
+        self.assertIn("nothing to attribute: 0 mutant outcomes, none caught", self.err)
+
+    def test_a_panoptest_run_reruns_its_own_command(self):
+        self.sweep([(TIMEOUT, "timeout-kill.log")])
+        self.meta(["cargo", "mutants", "--in-diff", "d.diff", "--test-tool=nextest", "--jobs", "8"])
+        rerun = r"cargo mutants --test-tool=nextest --re '^src/metrics\.rs:980:43: replace \+ with \- in decode_members$'"
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn(f"      re-run alone: {rerun}\n", out)
+        self.assertNotIn("scope options", out)
+        # Run from elsewhere, it says where to run it.
+        out = self.run_main(cwd=self.dir)[1]
+        self.assertIn(f"      re-run alone: cd {self.root} && {rerun}\n", out)
+
+    def test_a_suite_cwd_is_where_the_rerun_runs(self):
+        self.sweep([(TIMEOUT, "timeout-kill.log")])
+        os.mkdir(os.path.join(self.root, "sub"))
+        self.meta(["cargo", "mutants"], cwd="sub")
+        out = self.run_main()[1]
+        self.assertIn(f"      re-run alone: cd {os.path.join(self.root, 'sub')} && cargo mutants --re ", out)
+        self.assertNotIn("cd ", self.run_main(cwd=os.path.join(self.root, "sub"))[1])
+
+    def test_a_suites_own_environment_is_named(self):
+        self.sweep([(TIMEOUT, "timeout-kill.log")])
+        self.meta(["cargo", "mutants"], env_names=["CARGO_MUTANTS_OUTPUT", "RUSTFLAGS", "TZ"])
+        out = self.run_main()[1]
+        self.assertIn("  note: the suite also sets RUSTFLAGS, TZ; give each re-run the same values\n", out)
+        self.meta(["cargo", "mutants"])  # only panoptest's own output redirection
+        self.assertNotIn("note:", self.run_main()[1])
+
+    def test_no_note_when_nothing_is_flagged(self):
+        self.sweep([(AIMED, "aimed-kill.log")])
+        self.meta(["cargo", "mutants"], env_names=["CARGO_MUTANTS_OUTPUT", "RUSTFLAGS"])
+        self.assertEqual(self.run_main(), (0, "caught: 1 | flagged: 0\n"))
+
+    def test_a_symlink_to_the_run_still_reruns_its_own_command(self):
+        self.sweep([(TIMEOUT, "timeout-kill.log")])
+        self.meta(["cargo", "mutants", "-p", "x"])
+        link = os.path.join(self.root, "latest")
+        os.symlink(self.dir, link)
+        self.dir = link
+        self.assertIn("      re-run alone: cargo mutants -p x --re ", self.run_main()[1])
+
+    def test_a_hand_run_sweep_gets_the_placeholder(self):
+        placeholder = f"      re-run alone, with the sweep's scope options: {attribution.rerun_command(TIMEOUT)}\n"
+        self.sweep([(TIMEOUT, "timeout-kill.log")])
+        self.assertIn(placeholder, self.run_main()[1])  # no meta.json
+        self.meta(["sh", "-c", "cargo mutants"])  # not a cargo-mutants argv
+        self.assertIn(placeholder, self.run_main()[1])
+        self.meta(["cargo", "nextest", "run"])  # cargo, but not cargo-mutants
+        self.assertIn(placeholder, self.run_main()[1])
+        for argv in (["cargo"], {"0": "cargo", "1": "mutants"}):  # too short; not a list
+            self.meta(argv)
+            self.assertIn(placeholder, self.run_main()[1])
+        with open(os.path.join(self.run, "meta.json"), "w") as f:
+            f.write("{")  # unreadable
+        self.assertIn(placeholder, self.run_main()[1])
+        # A mutants.out outside a run's artifacts/ never borrows a meta.json,
+        # even with one where artifacts/ would have been.
+        self.meta(["cargo", "mutants", "-p", "x"])
+        shutil.copy(os.path.join(self.run, "meta.json"), os.path.join(self.root, "runs", "meta.json"))
+        moved = os.path.join(self.run, "mutants.out")
+        os.rename(self.dir, moved)
+        self.dir = moved
+        self.assertIn(placeholder, self.run_main()[1])
+
+    def test_a_windows_cargo_is_recognised(self):
+        self.sweep([(TIMEOUT, "timeout-kill.log")])
+        self.meta(["CARGO.EXE", "mutants", "-p", "x"])  # case-insensitive filesystems
+        self.assertIn("      re-run alone: CARGO.EXE mutants -p x --re ", self.run_main()[1])
 
     def test_unreadable_input_exits_2(self):
         self.assertEqual(self.run_main()[0], 2)  # no outcomes.json
         self.sweep([(AIMED, "aimed-kill.log")])
         os.remove(os.path.join(self.dir, "log", "0.log"))
         self.assertEqual(self.run_main()[0], 2)  # a log it names is gone
+        # Malformed outcomes are bad input, never a traceback's exit 1 ("flagged").
+        name_5 = {"scenario": {"Mutant": {"name": 5}}, "summary": "CaughtMutant", "log_path": "log/0.log"}
+        shutil.copy(os.path.join(FIXTURES, "aimed-kill.log"), os.path.join(self.dir, "log", "0.log"))
+        for outcomes in ({"a": 1}, ["not an outcome"], [name_5]):
+            with open(os.path.join(self.dir, "outcomes.json"), "w") as f:
+                json.dump({"outcomes": outcomes}, f)
+            self.assertEqual(self.run_main()[0], 2, outcomes)
 
 
 if __name__ == "__main__":

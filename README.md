@@ -329,10 +329,10 @@ What `closed` cannot rule out: the fingerprint covers the whole tree, so a
 flaky test that passes after an unrelated edit also lands there, and so
 can a catch whose intervening evidence was lost — a sweep that timed out
 or recorded no observations, or a damaged or deleted day. A catch is a
-test *failing*, so a test that fails for no good reason counts too: under
-a parallel sweep (`CARGO_MUTANTS_JOBS`, which is not part of the suite's
-arguments) load can kill a test, so check such sweeps with
-`scripts/mutants-attribution.py`.
+test *failing*, so a test that fails for no good reason counts too: any
+sweep that runs more than one mutant at once (`CARGO_MUTANTS_JOBS`, or
+`--jobs` in the suite's arguments) can load the machine enough to kill a
+test, so check such sweeps with `scripts/mutants-attribution.py`.
 
 The counts show tests getting stronger, not bugs prevented: a gap is a
 place a bug could hide, not one that did.

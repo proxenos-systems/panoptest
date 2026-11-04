@@ -288,6 +288,38 @@ with its script. Here is how each finding was resolved:
   - each new rule's test was shown failing with that rule disabled.
 - **The stdin feed is bounded** by the same deadline as stdout.
 
+## The Proxenos review (#797), folded in upstream
+
+Proxenos vendors the attribution script, and its review of that PR raised
+four points that belong here:
+
+- **Zero caught mutants read as a clean check.** A wrong or empty
+  `mutants.out` printed `caught: 0 | flagged: 0` and exited 0. It now
+  exits 2: "nothing to attribute".
+- **The re-run command dropped the sweep's scope** (`-p`, `--file`,
+  `--test-workspace`, `--features`, the tool's arguments after `--`). So
+  a mutant that another crate's tests catch could read missed when re-run.
+  (Maintainer decision: exact re-runs.) Given a panoptest run, the script
+  now prints that run's own command from its `meta.json`, without
+  `--jobs`, `--in-diff`, `--shard`, `--sharding`, `--iterate` or the
+  sweep's own `--re` (cargo-mutants ORs every `--re`), in every spelling
+  cargo-mutants 27.1.0 accepts, short-option clusters included. It knows
+  which options take a value, so `-C -j2` keeps its `-j2`. A sweep run by
+  hand still gets a bare command, labelled as needing the sweep's scope
+  options.
+- **The timing list matched deterministic tests,** and its comment
+  claimed it did not: each fragment matches anywhere in the test's path.
+  (Maintainer decision: narrow it.) orphan, budget, cancel, liveness and
+  stale are gone. Across Proxenos's roughly 4,800 test functions, the
+  names it matches fall from 285 to 150. A TIMEOUT or signal still always
+  flags.
+- **The overcount caveat named only `CARGO_MUTANTS_JOBS`.** `--jobs` in a
+  suite's arguments loads the machine the same way, and the README now
+  says so.
+- **Not changed:** the script doesn't examine cargo-mutants' own Timeout
+  outcomes. panoptest never reads such a sweep as all-caught: it is
+  `instrument_error` (`mutant_timeout`).
+
 ## Measurements (gate before release)
 
 **Setup:** a release build on an Apple-silicon Mac, measured against

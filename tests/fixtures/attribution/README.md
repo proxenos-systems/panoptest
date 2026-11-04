@@ -28,5 +28,9 @@ The logs carry this machine's absolute paths, as the other captures here do.
   logs in any combination. Its field names (`outcomes`, `summary`,
   `log_path`, `scenario.Mutant.name`) match the 27.1.0 capture in
   `tests/fixtures/mutants/missed/outcomes.json`.
+- For the re-run tests it also lays the logs out as a run directory
+  (`<run>/artifacts/mutants.out`) and writes the run's `meta.json`. Its
+  fields (`schema`, `target.argv`, `target.cwd`, `target.env_names`,
+  `context.config_root`) match a real schema-1 run's `meta.json`.
 - The one cargo-test-format failure line is an inline string, because no
   sweep here runs cargo-mutants without nextest.
