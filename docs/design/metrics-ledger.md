@@ -309,9 +309,15 @@ four points that belong here:
   options.
 - **The timing list matched deterministic tests,** and its comment
   claimed it did not: each fragment matches anywhere in the test's path.
-  (Maintainer decision: narrow it.) orphan, budget, cancel, liveness and
-  stale are gone. Across Proxenos's roughly 4,800 test functions, the
-  names it matches fall from 285 to 150. A TIMEOUT or signal still always
+  The comment is fixed. Narrowing the list was decided (maintainer
+  decision: drop orphan, budget, cancel, liveness and stale), then
+  reversed on measurement (maintainer decision). Of the 147 Proxenos
+  tests those five words alone name, 46 wait on sleeps, deadlines or
+  timeouts, e.g. `client_cancel_balances_the_counter` polls 300 × 10 ms.
+  Dropping them would have let a load kill of such a test count (a few
+  run on tokio's paused clock and cannot be), where keeping them costs a
+  re-run per false flag. Only `wall_clock` is gone,
+  because `clock` already matches it. A TIMEOUT or signal still always
   flags.
 - **The overcount caveat named only `CARGO_MUTANTS_JOBS`.** `--jobs` in a
   suite's arguments loads the machine the same way, and the README now
