@@ -124,13 +124,16 @@ mod tests {
     fn counts_file_table() {
         let scratch = Scratch::outside_repo("declared-counts-table");
         let path = scratch.path().join(COUNTS_FILE_NAME);
-        // Valid JSON padded with whitespace to exactly the cap, and one byte
-        // over it: the cap is on the file, not on its meaning.
+        // Valid JSON padded with whitespace to exactly the documented cap
+        // (4 KiB, README), and one byte over it: the cap is on the file, not
+        // on its meaning. The literal, not `MAX_BYTES`, so a changed constant
+        // shows here.
+        const DOCUMENTED_CAP: usize = 4096;
         let base = r#"{"run": 1, "failed": 0}"#;
-        let at_limit = format!("{base}{}", " ".repeat(MAX_BYTES as usize - base.len()));
+        let at_limit = format!("{base}{}", " ".repeat(DOCUMENTED_CAP - base.len()));
         let oversized = format!("{at_limit} ");
-        assert_eq!(at_limit.len() as u64, MAX_BYTES);
-        assert_eq!(oversized.len() as u64, MAX_BYTES + 1);
+        assert_eq!(at_limit.len(), DOCUMENTED_CAP);
+        assert_eq!(oversized.len(), DOCUMENTED_CAP + 1);
         let rows: Vec<(&str, &str, Option<TestCounts>)> = vec![
             ("one passed", r#"{"run": 1, "failed": 0}"#, counts(1, 0)),
             ("some failed", r#"{"run": 7, "failed": 3}"#, counts(7, 3)),
