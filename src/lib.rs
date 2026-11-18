@@ -14,10 +14,8 @@
 //! The crate is published for its `panoptest` binary. This Rust API is
 //! internal and unstable: any of it may change or go away in any 0.x
 //! release, without a deprecation period. Do not depend on it. The frozen
-//! surfaces are the binary's: its exit codes, the registry format, the
-//! verdict and `reason` strings, and the MCP tool names, parameters and
-//! response shapes, with the exceptions the README's "Stability" section
-//! lists.
+//! surfaces are the binary's, and the README's "Stability" section lists
+//! them.
 
 pub mod cli;
 pub mod config;
