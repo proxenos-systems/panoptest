@@ -9,8 +9,8 @@
 //! rules it applies to nextest's, and checks them against that exit.
 //!
 //! The file is the only channel, and it fails closed: absent, not a regular
-//! file, empty, larger than [`MAX_BYTES`], not exactly the two keys, or `failed > run` all read as
-//! `unparseable_output`, never as evidence. The path is new for every run, so
+//! file, empty, larger than [`MAX_BYTES`], not exactly the two keys, or
+//! `failed > run` all read as `unparseable_output`, never as evidence. The path is new for every run, so
 //! a file left over from an earlier run cannot be read as this one's.
 
 use std::collections::BTreeMap;
@@ -249,7 +249,8 @@ mod tests {
     }
 
     /// Only a regular file holds counts. A directory where the file should
-    /// be reads as nothing.
+    /// be reads as nothing (documentation more than proof: reading a
+    /// directory fails anyway; the named-pipe tests pin the check).
     #[test]
     fn a_directory_is_not_a_counts_file() {
         let scratch = Scratch::outside_repo("declared-directory");
@@ -284,6 +285,36 @@ mod tests {
                 panic!("reading a named pipe blocked waiting for a writer");
             });
         assert_eq!(got, None);
+    }
+
+    /// A named pipe that does hold valid counts is still refused: only a
+    /// regular file is evidence that stays put. The pipe is held open for
+    /// reading so the bytes a writer leaves survive its close; without the
+    /// regular-file check the read gets them and then EOF, and would read
+    /// them as counts.
+    #[cfg(unix)]
+    #[test]
+    fn a_named_pipe_holding_valid_counts_is_still_refused() {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let scratch = Scratch::outside_repo("declared-fifo-data");
+        let path = scratch.path().join(COUNTS_FILE_NAME);
+        let c_path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        // SAFETY: a valid NUL-terminated path; mkfifo only creates a node.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        let nonblocking = |write: bool| {
+            std::fs::OpenOptions::new()
+                .read(!write)
+                .write(write)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&path)
+                .unwrap()
+        };
+        let _held = nonblocking(false);
+        let mut writer = nonblocking(true);
+        writer.write_all(br#"{"run": 1, "failed": 0}"#).unwrap();
+        drop(writer);
+        assert_eq!(read_counts(&path), None);
     }
 
     /// The names a declared suite's script is written against are contract.
