@@ -8,8 +8,8 @@
 //! something did. The verdict engine then judges the counts with the same
 //! rules it applies to nextest's, and checks them against that exit.
 //!
-//! The file is the only channel, and it fails closed: absent, empty, larger
-//! than [`MAX_BYTES`], not exactly the two keys, or `failed > run` all read as
+//! The file is the only channel, and it fails closed: absent, not a regular
+//! file, empty, larger than [`MAX_BYTES`], not exactly the two keys, or `failed > run` all read as
 //! `unparseable_output`, never as evidence. The path is new for every run, so
 //! a file left over from an earlier run cannot be read as this one's.
 
@@ -74,10 +74,26 @@ pub fn parse(prep: &Prep) -> ParseOutcome {
     }
 }
 
+/// Open `path` only if it is a regular file. On Unix the open does not
+/// block, so a named pipe left in the file's place is refused at once
+/// instead of waiting for a writer that never comes (the run's timeout no
+/// longer applies by then). The check is on the open handle, so the path
+/// cannot be swapped between the check and the read.
+fn open_regular(path: &Path) -> Option<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path).ok()?;
+    file.metadata().ok()?.is_file().then_some(file)
+}
+
 fn read_counts(path: &Path) -> Option<TestCounts> {
     let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .ok()?
+    open_regular(path)?
         .take(MAX_BYTES + 1)
         .read_to_end(&mut bytes)
         .ok()?;
@@ -230,6 +246,44 @@ mod tests {
         );
         assert!(run_dir.join("artifacts").is_dir());
         assert!(!named.exists(), "the run starts with no counts file");
+    }
+
+    /// Only a regular file holds counts. A directory where the file should
+    /// be reads as nothing.
+    #[test]
+    fn a_directory_is_not_a_counts_file() {
+        let scratch = Scratch::outside_repo("declared-directory");
+        let path = scratch.path().join(COUNTS_FILE_NAME);
+        std::fs::create_dir(&path).unwrap();
+        assert_eq!(read_counts(&path), None);
+    }
+
+    /// A script can leave a named pipe where its counts file belongs. A
+    /// blocking open would wait for a writer that never comes, after the
+    /// run's own timeout stopped applying, and the run would never finish:
+    /// it must read as nothing, at once. The read runs on a thread so a
+    /// regression fails here within seconds instead of hanging the suite.
+    #[cfg(unix)]
+    #[test]
+    fn a_named_pipe_is_refused_without_waiting_for_a_writer() {
+        let scratch = Scratch::outside_repo("declared-fifo");
+        let path = scratch.path().join(COUNTS_FILE_NAME);
+        let c_path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        // SAFETY: a valid NUL-terminated path; mkfifo only creates a node.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader = path.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(read_counts(&reader));
+        });
+        let got = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap_or_else(|_| {
+                // Unblock the stuck reader so the process can exit, then fail.
+                let _ = std::fs::OpenOptions::new().write(true).open(&path);
+                panic!("reading a named pipe blocked waiting for a writer");
+            });
+        assert_eq!(got, None);
     }
 
     /// The names a declared suite's script is written against are contract.

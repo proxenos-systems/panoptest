@@ -205,7 +205,7 @@ as `instrument_error`, never as evidence:
 
 | What happened | Reason |
 |---|---|
-| no file, or one that is not exactly `{"run": <n>, "failed": <n>}` with `failed <= run` (extra keys, a missing key, negative or non-integer numbers, more than 4 KiB) | `unparseable_output` |
+| no file, something other than a regular file (a directory, a named pipe), or one that is not exactly `{"run": <n>, "failed": <n>}` with `failed <= run` (extra keys, a missing key, negative or non-integer numbers, more than 4 KiB) | `unparseable_output` |
 | the exit disagrees with the counts: 0 with a failure, non-zero without one, or killed by a signal | `tool_error` |
 
 So a script that hits a fault of its own — a missing simulator, a build that
