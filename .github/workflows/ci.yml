@@ -5,54 +5,113 @@ on:
     branches: [main]
   pull_request:
 
-# Set here, not left to the toolchain action: tests that read tool output
+# Every job reads the repository and nothing else; a job that needs more
+# says so on itself.
+permissions:
+  contents: read
+
+# Set here, not left to a toolchain action: tests that read tool output
 # must see cargo's coloured errors (AGENTS.md).
 env:
   CARGO_TERM_COLOR: always
 
+# Every action is pinned to a commit, with its release tag in the comment;
+# Dependabot (.github/dependabot.yml) bumps both. The toolchain comes from
+# the runner's own rustup, not an action.
 jobs:
+  # AGENTS.md's "Before every push" list, step for step, on every OS.
   test:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+          persist-credentials: false
+      - name: Install the stable toolchain
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update
+          rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # Prebuilt binaries on all three OSes. The cargo-mutants pin is the
       # documented tested version (tests/fixtures/mutants/README.md); bump
       # both together with a fixture-recapture pass.
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
         with:
           tool: cargo-nextest@0.9.137,cargo-mutants@27.1.0
       - run: cargo fmt --all -- --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       # The full suite, e2e honesty tests included — the tools are present,
       # so no skip path exists (PANOPTEST_ALLOW_MISSING_TOOLS is never set
-      # here).
+      # here). No retries: .config/nextest.toml says why.
       - run: cargo nextest run --locked
       # nextest does not run doctests.
       - run: cargo test --doc --locked
       - run: cargo doc --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
-      # Self-hosting: the built panoptest orchestrates its own suite and
-      # round-trips the run store. `cargo run --` sidesteps .exe pathing
-      # and pwsh-vs-bash differences.
-      - run: cargo run --locked -- run self-tests
+      # Self-hosting: the built panoptest runs the same suite again as its
+      # own `verify` gate (self-tests + self-e2e) and round-trips the run
+      # store. The plain nextest run above stays: its exit code is the one
+      # instrument here that does not depend on panoptest's own verdict
+      # code, so a verdict bug cannot turn this job green on its own.
+      # `cargo run --` sidesteps .exe pathing and pwsh-vs-bash differences.
+      - run: cargo run --locked -- check verify
       - run: cargo run --locked -- runs
+
+  # The oldest Rust the crate claims (`rust-version` in Cargo.toml) still
+  # builds every target. Read from Cargo.toml so the two cannot drift.
+  msrv:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the rust-version toolchain
+        run: |
+          set -euo pipefail
+          msrv=$(sed -n 's/^rust-version = "\([0-9.]*\)"$/\1/p' Cargo.toml)
+          if [ -z "$msrv" ]; then
+            echo "::error::No rust-version in Cargo.toml."
+            exit 1
+          fi
+          rustup toolchain install "$msrv" --profile minimal --no-self-update
+          rustup default "$msrv"
+          rustc --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo check --locked --all-targets
+
+  # Licenses, bans and sources block a PR (deny.toml). Advisories run
+  # nightly in advisories.yml and never block one.
+  deny:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@70f81531115945ba6eb6b941ec9d39d063438eb9 # v2.1.2
+        with:
+          command: check licenses bans sources
 
   mutation-gate:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the stable toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
         with:
           tool: cargo-nextest@0.9.137,cargo-mutants@27.1.0
       # Mutation testing is a named, first-class required workflow rather
@@ -82,3 +141,108 @@ jobs:
       # verify step; test targets are not built). A dry run uploads nothing
       # and needs no token.
       - run: cargo publish --dry-run --locked
+
+  # The Claude review's tool posture (claude-review.yml) is half its own
+  # flags and half the Claude Code CLI's own command vetting, which moves
+  # with the action pin. scripts/review-probe.py asserts both against the
+  # exact CLI the pin bundles; this job runs it when either side changes,
+  # or the config the action restores from main into a review. About a cent
+  # of the subscription per run, on Haiku.
+  #
+  # It gates merges on purpose (ci-gate needs it): a posture change must not
+  # land unprobed. A fork PR, and a Dependabot PR, gets no Actions secrets,
+  # so a run there that needs the probe fails closed: take the change onto
+  # a branch of this repository. A model that skips a probe gets one retry
+  # inside the script; an outage or an expired token is a real red, since
+  # reviews would fail too.
+  review-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: filter
+        name: Did the review's posture change?
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          paths=(.github/workflows/claude-review.yml scripts/review-probe.py .claude .mcp.json)
+          # The PR's own changes: its merge commit against the base it was
+          # merged onto. A push: against the previous tip. When that commit
+          # is missing (a new branch, a force push), probe anyway.
+          case "$EVENT" in
+            pull_request) base=$PR_BASE ;;
+            *) base=$BEFORE ;;
+          esac
+          if [ -n "$base" ] && git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            changed=$(git diff --name-only "$base" HEAD -- "${paths[@]}")
+          else
+            changed="(no base to diff against)"
+          fi
+          if [ -n "$changed" ]; then
+            printf 'Probing; changed:\n%s\n' "$changed"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "The review's posture is unchanged; nothing to probe."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Probe the review's permissions (scripts/review-probe.py)
+        if: steps.filter.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          if [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
+            echo "::error::No CLAUDE_CODE_OAUTH_TOKEN in this run (a fork or Dependabot PR?). The review's posture changed and cannot be probed here: move the change onto a branch of this repository."
+            exit 1
+          fi
+          python3 -I scripts/review-probe.py
+
+  # The one required check. A skipped job reads as passing to branch
+  # protection, so requiring each job by name lets a skip through; this job
+  # runs whatever happened (`if: always()`) and passes only when every job
+  # it needs succeeded. It also fails when ci.yml has a job missing from
+  # `needs`, so a new job cannot be added outside the gate by accident.
+  # To add a job: append its id to `needs`, one per line.
+  ci-gate:
+    if: always()
+    needs:
+      - test
+      - msrv
+      - deny
+      - mutation-gate
+      - review-probe
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/workflows/ci.yml
+          sparse-checkout-cone-mode: false
+      - name: Every job ran and succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          # Top-level job ids: two-space keys under `jobs:`.
+          jobs=$(awk '/^jobs:/ { in_jobs = 1; next }
+                      in_jobs && /^[^ #]/ { in_jobs = 0 }
+                      in_jobs && match($0, /^  [A-Za-z0-9_-]+:[ ]*$/) { sub(/^  /, ""); sub(/:[ ]*$/, ""); print }' \
+                 .github/workflows/ci.yml | grep -vx ci-gate | sort)
+          needed=$(printf '%s' "$NEEDS" | jq -r 'keys[]' | sort)
+          missing=$(comm -23 <(printf '%s\n' "$jobs") <(printf '%s\n' "$needed"))
+          if [ -z "$jobs" ] || [ -n "$missing" ]; then
+            echo "::error::ci-gate does not need every job in ci.yml; add to its needs: ${missing:-<no jobs found>}"
+            exit 1
+          fi
+          printf '%s' "$NEEDS" | jq -e 'length > 0 and all(.[]; .result == "success")' > /dev/null || {
+            echo "::error::A job ci-gate needs did not succeed (a skip or a cancel counts)."
+            exit 1
+          }

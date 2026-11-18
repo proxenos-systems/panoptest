@@ -219,28 +219,56 @@ jobs:
       # loads CLAUDE.md files below the root, and main's CLAUDE.md imports
       # AGENTS.md; an instruction file's `@path` imports are read at startup,
       # outside the Read scope, so a PR's copy could pull in .git/config or
-      # /proc/self/environ. Delete every instruction file the PR supplies and
-      # put back main's AGENTS.md, if main has one. The review reads the PR's
-      # versions from the commit diff, not the working tree.
+      # /proc/self/environ. Delete every instruction file the PR supplies
+      # (outside .git/; a symlink named like one is unlinked, never followed)
+      # and put back main's AGENTS.md, if main has one. The review reads the
+      # PR's versions from the commit diff, not the working tree.
+      #
+      # The root copies go too: the action snapshots root config paths into
+      # .claude-pr/ "for review agents", which would make a PR's root
+      # CLAUDE.md a nested one again. Its restore-config.ts (at the pin)
+      # deletes every root config path and then checks each out from main
+      # unconditionally, so main's root copies come back.
+      #
+      # AGENTS.md's source is a depth-1 fetch of main's tip into a throwaway
+      # repository under $RUNNER_TEMP, so nothing is written under the
+      # checkout's .git/; the job token rides in a header passed through the
+      # environment, never argv or a config file. Only a regular file is
+      # written, as the blob itself; a symlink, tree or gitlink there fails
+      # the step, as a failed fetch does: a review does not run on
+      # instructions it could not pin. scripts/review-probe.py runs this step
+      # on a planted fixture.
       - name: Pin the agent instructions to main's
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          SERVER_URL: ${{ github.server_url }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          # The root copies go too: the action snapshots root config paths
-          # into .claude-pr/ "for review agents", which would make a PR's
-          # root CLAUDE.md a nested one again. Its restore-config.ts (at the
-          # pin) deletes every root config path and then checks each out from
-          # main unconditionally, so main's root copies come back.
           find . -path ./.git -prune -o \
             \( -name CLAUDE.md -o -name CLAUDE.local.md -o -name AGENTS.md -o -name .claude \) \
-            -print0 | xargs -0 rm -rf
-          if gh api -H "Accept: application/vnd.github.raw" \
-              "repos/${REPO}/contents/AGENTS.md?ref=${DEFAULT_BRANCH}" > "$RUNNER_TEMP/AGENTS.md" 2>/dev/null; then
-            cp "$RUNNER_TEMP/AGENTS.md" AGENTS.md
-          fi
+            -prune -print0 | xargs -0 rm -rf
+          src="$RUNNER_TEMP/pin-source.git"
+          rm -rf "$src"
+          git init -q --bare "$src"
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.${SERVER_URL}/.extraheader" \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}" \
+            git -C "$src" fetch -q --depth=1 --no-tags --no-recurse-submodules \
+              "${SERVER_URL}/${REPO}.git" "refs/heads/${DEFAULT_BRANCH}"
+          entry=$(git -C "$src" ls-tree --format='%(objectmode) %(objectname)' FETCH_HEAD -- AGENTS.md)
+          read -r mode obj <<< "$entry"
+          case "${mode:-}" in
+            "")
+              echo "${DEFAULT_BRANCH} has no AGENTS.md; none is left." ;;
+            100644|100755)
+              git -C "$src" cat-file blob "$obj" > AGENTS.md
+              echo "AGENTS.md pinned to ${DEFAULT_BRANCH}'s." ;;
+            *)
+              echo "::error::${DEFAULT_BRANCH}'s AGENTS.md is not a regular file (mode ${mode}); nothing was written."
+              exit 1 ;;
+          esac
 
       # CLAUDE_CODE_SUBPROCESS_ENV_SCRUB (below) needs bubblewrap, and the CLI
       # refuses to start without it. Not continue-on-error: a review without
@@ -277,13 +305,16 @@ jobs:
       # token, out of casual output.
       #
       # Half of this posture is the bundled CLI's own read-only vetting,
-      # which moves with the pin: on a pin bump, re-check by hand that the
-      # git `--output`/`--contents` refusals and the scoped reads still hold.
+      # which moves with the pin. scripts/review-probe.py asserts every line
+      # of it against the CLI the pin bundles, and ci.yml's review-probe job
+      # runs it on every PR that touches this file or the script: a pin bump
+      # or an edit to the flags below does not merge unprobed. The probe
+      # reads the flags and the pin from this file, so keep each on one line.
       #
       # CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: a background agent outliving
       # the session's last turn would end the review with nothing to post.
       - id: claude
-        uses: anthropics/claude-code-action@6fed3ca145920b639991cb756090506e1bcaf515 # v1.0.245
+        uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
         env:
           CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
           CLAUDE_CODE_SUBAGENT_MODEL: ${{ needs.parse.outputs.model }}

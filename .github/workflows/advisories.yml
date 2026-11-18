@@ -1,0 +1,29 @@
+# RustSec advisories against Cargo.lock, nightly. Kept out of ci.yml on
+# purpose: an advisory published overnight is news about the world, not
+# about the PR in front of you, and must not turn every open PR red at once.
+# A red run here is fixed in its own PR (a `cargo update`, or an `ignore` in
+# deny.toml with a reason and a revisit trigger).
+#
+# Runs on the default branch only (schedules always do); workflow_dispatch
+# runs it by hand.
+name: advisories
+
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@70f81531115945ba6eb6b941ec9d39d063438eb9 # v2.1.2
+        with:
+          command: check advisories

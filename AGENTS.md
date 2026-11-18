@@ -14,6 +14,8 @@ the code compiles.
   pins (`.github/workflows/ci.yml`). Install them; the e2e tests panic
   without them. `PANOPTEST_ALLOW_MISSING_TOOLS=1` skips them *loudly* on a
   machine that cannot have them; never set it in CI or to make a run pass.
+- **cargo-deny 0.21.0**, the version CI's pinned `cargo-deny-action`
+  bundles, for a dependency change (below).
 
 ## Before every push
 
@@ -28,9 +30,20 @@ cargo package --locked --list | diff -u .github/package-list.txt -   # the files
 ```
 
 …plus mutation testing of the lines you changed under `src/` (next
-section). CI runs the same on Linux, macOS and Windows with
-`CARGO_TERM_COLOR=always`; if a change reads tool output, run its tests
-with that set too.
+section). A change to `Cargo.toml` or `Cargo.lock` also runs
+`cargo deny check licenses bans sources` (`deny.toml`); a change to
+`.github/workflows/claude-review.yml` or `scripts/review-probe.py` also
+runs `python3 -I scripts/review-probe.py` (needs `gh` and a Claude login).
+
+CI (`.github/workflows/ci.yml`) runs every command in the block above on
+Linux, macOS and Windows with `CARGO_TERM_COLOR=always`, then
+`cargo run --locked -- runs`; if a change reads tool output, run its tests
+with that set too. On Linux it also runs `cargo check --locked
+--all-targets` on the `rust-version` toolchain, the cargo-deny check
+above, `check integrity` on `src/verdict.rs`, and the review probe when
+the review's posture changed. The required check is `ci-gate`, which
+passes only when every other job succeeded. RustSec advisories run
+nightly (`advisories.yml`) and never block a PR.
 
 The `cargo package` line is CI's `package` check, which runs on Linux.
 Commit first: cargo refuses to list while a file it would package is

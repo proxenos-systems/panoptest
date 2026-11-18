@@ -42,11 +42,12 @@ cargo run --locked -- check verify     # panoptest runs its own suites
 cargo package --locked --list | diff -u .github/package-list.txt -   # the files the .crate ships
 ```
 
-CI runs these on Linux, macOS and Windows with `CARGO_TERM_COLOR=always`,
-except that it runs the `self-tests` suite (`cargo run -- run self-tests`)
-where this list has `check verify`; the e2e tests still run there, through
-`cargo nextest run`. If your change reads tool output, run its tests with
-`CARGO_TERM_COLOR=always` set too.
+CI runs every one of these on Linux, macOS and Windows with
+`CARGO_TERM_COLOR=always`. If your change reads tool output, run its tests
+with `CARGO_TERM_COLOR=always` set too. On Linux, CI also builds every
+target on Rust 1.88 and runs `cargo deny check licenses bans sources`
+([deny.toml](deny.toml)); run that too if you change a dependency. The one
+required check, `ci-gate`, passes only when every CI job succeeded.
 
 The `cargo package` line is CI's `package` check, which runs on Linux.
 Commit first: cargo refuses to list while a file it would package is

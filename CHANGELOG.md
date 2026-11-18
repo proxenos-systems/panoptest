@@ -126,6 +126,14 @@ First-run fixes ahead of the first public release. Records stay
   0.2.17. `Cargo.toml` now requires time 0.3.18 or later and serde_json
   1.0.157 or later, so a build without the lockfile cannot resolve older
   ones. A valid registry parses as before.
+- CI (contributors): every action is pinned to a commit; one `ci-gate` job
+  is the required check; new jobs build every target on Rust 1.88 (the
+  `rust-version`), run cargo-deny on licenses, bans and sources
+  (`deny.toml`; advisories run nightly and never block a PR), and probe the
+  Claude review's tool permissions (`scripts/review-probe.py`) when they
+  change; each OS runs `check verify`, as CONTRIBUTING.md lists; nextest
+  never retries a test. The review's instruction-pinning step now refuses
+  an AGENTS.md on main that is not a regular file.
 
 ## [0.5.0] — 2026-10-04
 
