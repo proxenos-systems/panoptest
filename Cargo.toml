@@ -19,6 +19,9 @@ publish = true
 # tests/ (its fixtures are real captures, with paths from the machine that
 # made them), docs/, scripts/ or .github/. CI compares `cargo package
 # --list` against .github/package-list.txt, so a change here is reviewed.
+# So the .crate's own tests do not build: the unit tests share
+# tests/common and read tests/fixtures. Run the tests from a checkout of
+# the repository.
 # The leading `/` anchors each pattern at the root: these are gitignore
 # patterns, and a bare `README.md` also matches every tests/fixtures/*/
 # README.md.

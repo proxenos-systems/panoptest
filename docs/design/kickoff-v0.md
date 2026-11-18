@@ -585,8 +585,10 @@ with the rmcp SDK. Pin rmcp to an exact version at M3 start (it is pre-1.0).
 - **After v0.1.0** (each its own go/no-go): first consumer adoption;
   public flip + crates.io publish (`publish = false` comes off only then —
   crates.io names are permanent; `panoptest` verified free on crates.io and
-  npm 2026-08-16); post-v0: LLM summarizer (OFF by default,
-  OpenAI-compatible endpoint via `PANOPTEST_SUMMARY_BASE_URL/_MODEL/_API_KEY`,
+  npm 2026-08-16. *Edited 2026-11-18:* `publish = true` landed ahead of
+  that go/no-go so CI can dry-run the package; the flag publishes nothing,
+  and the publish itself is still this go/no-go); post-v0: LLM summarizer
+  (OFF by default, OpenAI-compatible endpoint via `PANOPTEST_SUMMARY_BASE_URL/_MODEL/_API_KEY`,
   deterministic pre-trim before any request, API key read from env at call
   time and never stored or logged), fuzz parsers.
 

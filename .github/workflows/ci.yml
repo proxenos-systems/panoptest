@@ -74,6 +74,7 @@ jobs:
         run: |
           cargo package --locked --list > "$RUNNER_TEMP/package-list.txt"
           diff -u .github/package-list.txt "$RUNNER_TEMP/package-list.txt"
-      # Builds the packaged crate on its own, as crates.io would. A dry run
-      # uploads nothing and needs no token.
+      # Packages the crate and builds it from the unpacked .crate (cargo's
+      # verify step; test targets are not built). A dry run uploads nothing
+      # and needs no token.
       - run: cargo publish --dry-run --locked

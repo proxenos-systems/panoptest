@@ -106,7 +106,8 @@ First-run fixes ahead of the first public release. Records stay
 - The crate is ready for crates.io (`publish = true`); publishing it is a
   separate step. The package carries `src/`, the README, this changelog,
   the licences and `Cargo.lock`, and nothing from `tests/`, `docs/`,
-  `scripts/` or `.github/`. CI checks the file list against
+  `scripts/` or `.github/`, so `cargo test` needs a checkout of the
+  repository, not the unpacked crate. CI checks the file list against
   `.github/package-list.txt` and runs `cargo publish --dry-run`.
 - The Rust library API is documented as internal and unstable (crate docs,
   as the README's Stability section already said): the crate is published
