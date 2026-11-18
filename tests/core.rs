@@ -421,7 +421,7 @@ fn declared_suite(name: &str, expect: &str, counts: Option<&str>, exit: i32) -> 
             .map(|json| {
                 assert!(!json.contains(['Q', '\'']), "{json}");
                 format!(
-                    "Set-Content -Path $env:PANOPTEST_COUNTS_FILE -Value ('{}'.Replace('Q', [string][char]34)); ",
+                    "Set-Content -LiteralPath $env:PANOPTEST_COUNTS_FILE -Value ('{}'.Replace('Q', [string][char]34)); ",
                     json.replace('"', "Q")
                 )
             })

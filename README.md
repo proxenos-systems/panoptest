@@ -211,7 +211,15 @@ as `instrument_error`, never as evidence:
 So a script that hits a fault of its own — a missing simulator, a build that
 did not finish — should exit without writing the file. The file stays in
 the run's `artifacts/`, readable with `get_output` (`stream: "artifact"`,
-`path: "counts.json"`). A declared run's violations list no test names.
+`path: "counts.json"`). A declared run's violations list no test names, and
+its counts always read `skipped: 0`: the file has no way to report skips,
+so that zero is not a measurement.
+
+panoptest sets `PANOPTEST_COUNTS_FILE` itself, over any value in the
+suite's `env` table or the inherited environment. The file must be UTF-8
+(or plain ASCII) JSON. On Windows, PowerShell 5.1's `>` and `Out-File`
+write UTF-16, which reads `unparseable_output`; use
+`Set-Content -LiteralPath $env:PANOPTEST_COUNTS_FILE -Value ...` instead.
 
 ## Exit codes (frozen)
 
