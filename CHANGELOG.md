@@ -48,6 +48,20 @@ First-run fixes ahead of the first public release. Records stay
   30 s.
 - New dependency: `flate2` (pure-Rust backend), for the metrics files.
 
+- New parser `declared`, for a suite whose own script runs the tests: it
+  was limited to `generic`, which records no counts and grades `weak`.
+  panoptest names a fresh file in `PANOPTEST_COUNTS_FILE`
+  (`artifacts/counts.json` in the run directory); the script writes
+  `{"run": N, "failed": M}` there and exits 0 when no test failed, non-zero
+  when one did. The counts are judged like nextest's, with strong evidence
+  and `zero_selected` at zero tests. A missing or malformed file reads
+  `unparseable_output`, and an exit that disagrees with the counts reads
+  `tool_error`. The parser name, the variable and the two-key file are
+  frozen with `schema = 1`; a registry that uses `declared` does not load in
+  0.5 or earlier.
+- `expect = "fail"` is accepted with `parser = "declared"`, whose counts
+  prove selection. It is still refused with `generic`.
+
 - A suite whose cargo subcommand is not installed reads `instrument_error`
   with the new reason `tool_missing`. cargo exits 101 when it cannot find
   `cargo-nextest` or `cargo-mutants` — the code nextest uses for a failed

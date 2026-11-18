@@ -278,7 +278,7 @@ enabled = true
 #
 # [suite.tests]
 # cmd = [\"cargo\", \"nextest\", \"run\"]
-# parser = \"nextest\"        # mutants | nextest | generic  (required)
+# parser = \"nextest\"        # mutants | nextest | generic | declared  (required)
 # expect = \"pass\"           # pass | fail | all-caught     (default: pass)
 # timeout = \"15m\"           # optional wall-clock cap
 # description = \"the full test suite\"

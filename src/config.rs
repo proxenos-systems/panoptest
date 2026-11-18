@@ -46,6 +46,9 @@ pub enum ParserKind {
     Mutants,
     Nextest,
     Generic,
+    /// Counts the suite's own command writes to a file panoptest names
+    /// ([`crate::parsers::declared`]).
+    Declared,
 }
 
 impl ParserKind {
@@ -54,6 +57,7 @@ impl ParserKind {
             ParserKind::Mutants => "mutants",
             ParserKind::Nextest => "nextest",
             ParserKind::Generic => "generic",
+            ParserKind::Declared => "declared",
         }
     }
 }
@@ -380,10 +384,11 @@ fn validate_suite(name: &str, raw: RawSuite) -> Result<Suite, ConfigError> {
         "mutants" => ParserKind::Mutants,
         "nextest" => ParserKind::Nextest,
         "generic" => ParserKind::Generic,
+        "declared" => ParserKind::Declared,
         other => {
             return Err(suite_err(
                 name,
-                format!("unknown parser `{other}` (mutants | nextest | generic)"),
+                format!("unknown parser `{other}` (mutants | nextest | generic | declared)"),
             ));
         }
     };
@@ -405,7 +410,7 @@ fn validate_suite(name: &str, raw: RawSuite) -> Result<Suite, ConfigError> {
         return Err(suite_err(
             name,
             "expect = \"fail\" needs proof of test selection, which the generic \
-             parser cannot provide; use the nextest parser",
+             parser cannot provide; use the nextest or declared parser",
         ));
     }
     if expect == Expect::AllCaught && parser != ParserKind::Mutants {
@@ -594,6 +599,39 @@ mod tests {
         let err = one_suite("cmd = [\"x\"]\nparser = \"generic\"\nexpect = \"fail\"").unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("cannot provide"), "{msg}");
+    }
+
+    /// A declared suite hands over counts, which prove selection, so it
+    /// serves both test expectations; all-caught stays mutants-only.
+    #[test]
+    fn declared_serves_pass_and_fail_but_not_all_caught() {
+        for (expect, want) in [
+            ("", Expect::Pass),
+            ("expect = \"pass\"", Expect::Pass),
+            ("expect = \"fail\"", Expect::Fail),
+        ] {
+            let s = one_suite(&format!("cmd = [\"x\"]\nparser = \"declared\"\n{expect}")).unwrap();
+            assert_eq!(
+                (s.parser, s.expect),
+                (ParserKind::Declared, want),
+                "{expect}"
+            );
+        }
+        let err = one_suite("cmd = [\"x\"]\nparser = \"declared\"\nexpect = \"all-caught\"")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("only defined for parser = \"mutants\""),
+            "{err}"
+        );
+        // The unknown-parser error lists every parser this binary knows.
+        let err = one_suite("cmd = [\"x\"]\nparser = \"script\"")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("(mutants | nextest | generic | declared)"),
+            "{err}"
+        );
     }
 
     #[test]

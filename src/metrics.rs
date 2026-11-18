@@ -536,7 +536,7 @@ pub struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_run_id: Option<String>,
     pub suite: String,
-    /// `mutants` | `nextest` | `generic`.
+    /// `mutants` | `nextest` | `generic` | `declared`.
     pub parser: String,
     pub started: String,
     pub finished: String,

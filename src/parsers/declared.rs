@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! The declared parser: counts a suite's own command hands over.
+//!
+//! A script that runs tests its own way can tell panoptest what it ran. Before
+//! the spawn, panoptest names a fresh file inside the run's `artifacts/` in
+//! [`COUNTS_FILE_ENV`]; the command writes `{"run": N, "failed": M}` there and
+//! exits the way a test runner does — 0 when nothing failed, non-zero when
+//! something did. The verdict engine then judges the counts with the same
+//! rules it applies to nextest's, and checks them against that exit.
+//!
+//! The file is the only channel, and it fails closed: absent, empty, larger
+//! than [`MAX_BYTES`], not exactly the two keys, or `failed > run` all read as
+//! `unparseable_output`, never as evidence. The path is new for every run, so
+//! a file left over from an earlier run cannot be read as this one's.
+
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+use super::{ParseOutcome, TestEvidenceSource};
+use crate::verdict::{Reason, TestCounts};
+
+/// The variable naming the counts file in the child's environment.
+/// Contract (registry schema 1): renaming it breaks every declared suite.
+pub const COUNTS_FILE_ENV: &str = "PANOPTEST_COUNTS_FILE";
+
+/// The counts file's name inside the run's `artifacts/` directory.
+pub const COUNTS_FILE_NAME: &str = "counts.json";
+
+/// A counts file is two small integers; anything larger is not one.
+pub const MAX_BYTES: u64 = 4 * 1024;
+
+/// Pre-spawn state: where this run's counts file is.
+pub struct Prep {
+    path: PathBuf,
+}
+
+/// Name a fresh counts file for this run. The value overrides any the
+/// suite's `env` or the inherited environment carried: the only file this
+/// run's verdict may read is its own.
+pub fn prepare(run_dir: &Path, env: &mut BTreeMap<String, String>) -> Result<Prep, String> {
+    let artifacts = run_dir.join("artifacts");
+    std::fs::create_dir_all(&artifacts)
+        .map_err(|e| format!("failed to create `{}`: {e}", artifacts.display()))?;
+    let path = std::path::absolute(artifacts.join(COUNTS_FILE_NAME))
+        .map_err(|e| format!("failed to resolve the counts file path: {e}"))?;
+    env.insert(
+        COUNTS_FILE_ENV.to_string(),
+        path.to_string_lossy().into_owned(),
+    );
+    Ok(Prep { path })
+}
+
+/// The file's whole schema: exactly these two keys.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Declared {
+    run: u64,
+    failed: u64,
+}
+
+/// Read the counts the command declared. The exit code is judged by the
+/// verdict engine, against these counts, not here.
+pub fn parse(prep: &Prep) -> ParseOutcome {
+    match read_counts(&prep.path) {
+        Some(counts) => ParseOutcome::Tests {
+            counts,
+            failed: Vec::new(),
+            source: TestEvidenceSource::Declared,
+        },
+        None => ParseOutcome::Broken(Reason::UnparseableOutput),
+    }
+}
+
+fn read_counts(path: &Path) -> Option<TestCounts> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return None;
+    }
+    // A derived struct also accepts a JSON array as its fields in order, so
+    // `[1, 0]` would read as counts; the file must be an object.
+    if !serde_json::from_slice::<serde_json::Value>(&bytes)
+        .ok()?
+        .is_object()
+    {
+        return None;
+    }
+    let declared: Declared = serde_json::from_slice(&bytes).ok()?;
+    let passed = declared.run.checked_sub(declared.failed)?;
+    Some(TestCounts {
+        run: declared.run,
+        passed,
+        failed: declared.failed,
+        skipped: 0,
+        not_run: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::scratch::Scratch;
+
+    fn counts(run: u64, failed: u64) -> Option<TestCounts> {
+        Some(TestCounts {
+            run,
+            passed: run - failed,
+            failed,
+            skipped: 0,
+            not_run: None,
+        })
+    }
+
+    /// File contents to reading. Every row that is not exactly the two
+    /// non-negative integer keys, with `failed <= run`, reads as nothing.
+    #[test]
+    fn counts_file_table() {
+        let scratch = Scratch::outside_repo("declared-counts-table");
+        let path = scratch.path().join(COUNTS_FILE_NAME);
+        // Valid JSON padded with whitespace to exactly the cap, and one byte
+        // over it: the cap is on the file, not on its meaning.
+        let base = r#"{"run": 1, "failed": 0}"#;
+        let at_limit = format!("{base}{}", " ".repeat(MAX_BYTES as usize - base.len()));
+        let oversized = format!("{at_limit} ");
+        assert_eq!(at_limit.len() as u64, MAX_BYTES);
+        assert_eq!(oversized.len() as u64, MAX_BYTES + 1);
+        let rows: Vec<(&str, &str, Option<TestCounts>)> = vec![
+            ("one passed", r#"{"run": 1, "failed": 0}"#, counts(1, 0)),
+            ("some failed", r#"{"run": 7, "failed": 3}"#, counts(7, 3)),
+            ("all failed", r#"{"run": 2, "failed": 2}"#, counts(2, 2)),
+            ("zero run", r#"{"run": 0, "failed": 0}"#, counts(0, 0)),
+            ("key order", r#"{"failed": 1, "run": 4}"#, counts(4, 1)),
+            (
+                "whitespace and CRLF",
+                "\r\n { \"run\" : 3 ,\r\n \"failed\" : 0 } \r\n",
+                counts(3, 0),
+            ),
+            ("at the size limit", &at_limit, counts(1, 0)),
+            ("empty", "", None),
+            ("not json", "selected 3, failed 0", None),
+            ("trailing garbage", r#"{"run": 1, "failed": 0} x"#, None),
+            (
+                "two objects",
+                r#"{"run": 1, "failed": 0}{"run": 1, "failed": 0}"#,
+                None,
+            ),
+            (
+                "unknown key",
+                r#"{"run": 1, "failed": 0, "skipped": 0}"#,
+                None,
+            ),
+            ("missing failed", r#"{"run": 1}"#, None),
+            ("missing run", r#"{"failed": 0}"#, None),
+            ("negative", r#"{"run": -1, "failed": 0}"#, None),
+            ("float", r#"{"run": 1.0, "failed": 0}"#, None),
+            ("quoted number", r#"{"run": "1", "failed": 0}"#, None),
+            ("null", r#"{"run": null, "failed": 0}"#, None),
+            (
+                "duplicate key",
+                r#"{"run": 1, "run": 2, "failed": 0}"#,
+                None,
+            ),
+            ("failed over run", r#"{"run": 1, "failed": 2}"#, None),
+            ("array", "[1, 0]", None),
+            ("over the size limit", &oversized, None),
+        ];
+        for (name, contents, want) in rows {
+            std::fs::write(&path, contents).unwrap();
+            assert_eq!(read_counts(&path), want, "{name}");
+        }
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(read_counts(&path), None, "absent");
+    }
+
+    /// A file that does not read is an instrument error, never evidence; one
+    /// that does is test evidence marked as declared.
+    #[test]
+    fn parse_reads_declared_tests_or_unparseable_output() {
+        let scratch = Scratch::outside_repo("declared-parse");
+        let mut env = BTreeMap::new();
+        let prep = prepare(scratch.path(), &mut env).unwrap();
+        assert!(matches!(
+            parse(&prep),
+            ParseOutcome::Broken(Reason::UnparseableOutput)
+        ));
+        std::fs::write(&prep.path, r#"{"run": 5, "failed": 2}"#).unwrap();
+        match parse(&prep) {
+            ParseOutcome::Tests {
+                counts: got,
+                failed,
+                source,
+            } => {
+                assert_eq!(Some(got), counts(5, 2));
+                assert!(failed.is_empty());
+                assert_eq!(source, TestEvidenceSource::Declared);
+            }
+            other => panic!("expected declared tests, got {other:?}"),
+        }
+    }
+
+    /// The child is told an absolute path inside this run's `artifacts/`,
+    /// which exists before the spawn, and no value from the suite's `env`
+    /// survives.
+    #[test]
+    fn prepare_names_a_fresh_file_in_the_run_artifacts() {
+        let scratch = Scratch::outside_repo("declared-prepare");
+        let run_dir = scratch.path().join("run");
+        std::fs::create_dir(&run_dir).unwrap();
+        let mut env = BTreeMap::from([(
+            COUNTS_FILE_ENV.to_string(),
+            "/elsewhere/counts.json".to_string(),
+        )]);
+        let prep = prepare(&run_dir, &mut env).unwrap();
+        let named = PathBuf::from(&env[COUNTS_FILE_ENV]);
+        assert!(named.is_absolute(), "{}", named.display());
+        assert_eq!(named, prep.path);
+        assert_eq!(
+            named,
+            std::path::absolute(run_dir.join("artifacts").join("counts.json")).unwrap()
+        );
+        assert!(run_dir.join("artifacts").is_dir());
+        assert!(!named.exists(), "the run starts with no counts file");
+    }
+
+    /// The names a declared suite's script is written against are contract.
+    #[test]
+    fn declared_names_are_the_contract_strings() {
+        assert_eq!(COUNTS_FILE_ENV, "PANOPTEST_COUNTS_FILE");
+        assert_eq!(COUNTS_FILE_NAME, "counts.json");
+        assert_eq!(crate::config::ParserKind::Declared.as_str(), "declared");
+    }
+}

@@ -4,6 +4,7 @@
 //! only weak evidence (an exit code proves no selection), and anything
 //! unreadable is `Broken` — never a guess.
 
+pub mod declared;
 pub mod mutants;
 pub mod nextest;
 
@@ -22,12 +23,15 @@ use crate::verdict::{MutantCounts, Reason, TestCounts};
 pub enum TestEvidenceSource {
     Junit,
     SummaryLine,
+    /// The suite's own command wrote them to the counts file panoptest
+    /// named (the declared parser).
+    Declared,
 }
 
 /// What a parser could prove about a finished run.
 #[derive(Clone, Debug)]
 pub enum ParseOutcome {
-    /// A test run with structural counts (nextest parser). `failed` holds
+    /// A test run with structural counts (nextest or declared parser). `failed` holds
     /// failed-test names when the source provides them.
     Tests {
         counts: TestCounts,
@@ -54,9 +58,11 @@ pub enum ParseOutcome {
 
 /// Per-parser state captured before the child is spawned. Mutants redirects
 /// its artifact directory; recognized nextest invocations receive an
-/// isolated per-run JUnit configuration.
+/// isolated per-run JUnit configuration; a declared suite is told where to
+/// write its counts.
 pub enum Prepared {
     Generic,
+    Declared(declared::Prep),
     Nextest(nextest::Prep),
     Mutants(mutants::Prep),
 }
@@ -71,6 +77,7 @@ pub fn prepare(
 ) -> Result<Prepared, String> {
     match kind {
         ParserKind::Generic => Ok(Prepared::Generic),
+        ParserKind::Declared => Ok(Prepared::Declared(declared::prepare(run_dir, env)?)),
         ParserKind::Nextest => Ok(Prepared::Nextest(nextest::prepare(
             run_dir, cwd, argv, env,
         )?)),
@@ -83,6 +90,7 @@ pub fn prepare(
 pub fn parse(prepared: &Prepared, run_dir: &Path, tool_exit: Option<i32>) -> ParseOutcome {
     match prepared {
         Prepared::Generic => ParseOutcome::Weak,
+        Prepared::Declared(prep) => declared::parse(prep),
         Prepared::Nextest(prep) => nextest::parse(prep, run_dir, tool_exit),
         Prepared::Mutants(prep) => mutants::parse(prep, run_dir, tool_exit),
     }
