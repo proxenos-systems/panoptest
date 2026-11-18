@@ -8,6 +8,14 @@
 //! instrument did not actually measure anything" is a first-class outcome
 //! that can never masquerade as success — or as failure. The frozen design
 //! lives in `docs/design/kickoff-v0.md`.
+//!
+//! # This library is internal
+//!
+//! The crate is published for its `panoptest` binary. This Rust API is
+//! internal and unstable: any of it may change or go away in any 0.x
+//! release, without a deprecation period. Do not depend on it. The frozen
+//! surfaces are the binary's exit codes, the registry format, the verdict
+//! and `reason` strings and the MCP tools (README, "Stability").
 
 pub mod cli;
 pub mod config;

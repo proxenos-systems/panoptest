@@ -103,6 +103,17 @@ First-run fixes ahead of the first public release. Records stay
   `docs/design/findings/`. The repository gains CONTRIBUTING.md,
   SECURITY.md, a code of conduct, issue and pull-request templates, and a
   Related work section in the README.
+- The crate is ready for crates.io (`publish = true`); publishing it is a
+  separate step. The package carries `src/`, the README, this changelog,
+  the licences and `Cargo.lock`, and nothing from `tests/`, `docs/`,
+  `scripts/` or `.github/`. CI checks the file list against
+  `.github/package-list.txt` and runs `cargo publish --dry-run`.
+- The Rust library API is documented as internal and unstable (crate docs,
+  as the README's Stability section already said): the crate is published
+  for its binary, and the library may change in any 0.x release.
+- Dependency updates in `Cargo.lock`: time 0.3.55, tokio 1.54.1,
+  serde_json 1.0.154, toml 1.2.1 and chacha20 0.10.2. toml 1.2.1 changes
+  only performance; registries parse as before.
 
 ## [0.5.0] — 2026-10-04
 
