@@ -283,7 +283,7 @@ jobs:
       # CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: a background agent outliving
       # the session's last turn would end the review with nothing to post.
       - id: claude
-        uses: anthropics/claude-code-action@6fed3ca145920b639991cb756090506e1bcaf515 # v1.0.245
+        uses: anthropics/claude-code-action@b5e37652b7d48df841bfddfd6520610e19bf3136 # v1.0.287
         env:
           CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
           CLAUDE_CODE_SUBAGENT_MODEL: ${{ needs.parse.outputs.model }}
