@@ -1906,6 +1906,32 @@ fn mcp_get_metrics_summarizes_the_ledger() {
         refusal(&bad).is_some_and(|text| text.contains("soon")),
         "{bad}"
     );
+    assert_eq!(bad["error"]["code"], -32602, "invalid params: {bad}");
+}
+
+/// A ledger the server cannot read is the server's fault, not the call's:
+/// an internal error, so an agent reports it instead of retrying with
+/// other arguments.
+#[test]
+fn mcp_get_metrics_reports_an_unreadable_ledger_as_a_server_fault() {
+    let scratch = Scratch::new("mcp-metrics-unreadable");
+    let elsewhere = Scratch::new("mcp-metrics-a-file");
+    commit_repo(scratch.path(), &suite("ok"));
+    let file = elsewhere.path().join("ledger");
+    std::fs::write(&file, "not a directory").unwrap();
+    let mut client = McpClient::spawn_with_metrics(scratch.path(), &file);
+    let response = client.call_tool(
+        "get_metrics",
+        json!({"root": scratch.path().to_str().unwrap()}),
+    );
+    assert!(
+        refusal(&response).is_some_and(|text| text.contains("cannot read")),
+        "{response}"
+    );
+    assert_eq!(
+        response["error"]["code"], -32603,
+        "internal error: {response}"
+    );
 }
 
 /// Hundreds of closures still answer within the 8192-byte cap, and the
