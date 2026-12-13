@@ -44,9 +44,10 @@ import sys
 # test's full path, module names included (`poll` also matches `polling`).
 # The list errs toward flagging, as the check does: orphan, budget, cancel,
 # liveness and stale also name deterministic state, but a false flag costs
-# one re-run where a miss lets a load kill count (measured on Proxenos,
-# 2026-11-03: 46 of the 147 tests those five words alone name wait on
-# sleeps, deadlines or timeouts). `--timing` replaces the list.
+# one re-run where a miss lets a load kill count (measured on a large
+# consumer's suite, 2026-11-03: about a third of the tests those five words
+# alone name wait on sleeps, deadlines or timeouts). `--timing` replaces
+# the list.
 DEFAULT_TIMING = (
     r"heartbeat|timeout|timed_out|prune|liveness|budget|poll|deadline|stale|"
     r"clock|skew|sigint|sigterm|signal|orphan|cancel|_hangs?_|sleep|interval"

@@ -1959,7 +1959,7 @@ fn mcp_get_metrics_fits_the_cap() {
         }),
     };
     let gaps: Vec<String> = (0..300)
-        .map(|i| format!("crates/proxenos-mesh/src/frame.rs: replace == with != in decode_{i}"))
+        .map(|i| format!("crates/example-codec/src/frame.rs: replace == with != in decode_{i}"))
         .collect();
     let day = time::OffsetDateTime::now_utc();
     append(metrics.path(), &entry(0, "before", &gaps, &[]), day).unwrap();
