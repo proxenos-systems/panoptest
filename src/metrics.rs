@@ -37,6 +37,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Instant;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -294,6 +295,7 @@ pub fn workspace_prefix(
     argv: &[String],
     env: &BTreeMap<String, String>,
     tree: &Path,
+    deadline: Instant,
 ) -> Option<String> {
     let (dir, manifest) = locate_args(argv);
     let from = match dir {
@@ -306,7 +308,7 @@ pub fn workspace_prefix(
         cmd.arg("--manifest-path").arg(from.join(manifest));
     }
     cmd.current_dir(&from).envs(env);
-    let text = String::from_utf8(run_bounded(&mut cmd, None, QUERY_TIMEOUT)?).ok()?;
+    let text = String::from_utf8(run_bounded(&mut cmd, None, deadline)?).ok()?;
     let manifest_path = Path::new(text.trim_end());
     let root = provenance::resolve(manifest_path.parent()?);
     relative_prefix(&root, &provenance::resolve(tree))
@@ -317,28 +319,60 @@ pub fn workspace_prefix(
 /// Run `git --no-optional-locks -C <root> <args>` and return raw stdout;
 /// stderr is captured, never inherited (a stray `fatal:` must never reach
 /// the stderr an MCP supervisor reads a run id from).
-fn git_raw(root: &Path, args: &[&str], stdin: Option<Vec<u8>>) -> Option<Vec<u8>> {
+fn git_raw(
+    root: &Path,
+    args: &[&str],
+    stdin: Option<Vec<u8>>,
+    deadline: Instant,
+) -> Option<Vec<u8>> {
     let mut cmd = Command::new("git");
     cmd.arg("--no-optional-locks")
         .arg("-C")
         .arg(root)
         .args(args);
-    run_bounded(&mut cmd, stdin, QUERY_TIMEOUT)
+    run_bounded(&mut cmd, stdin, deadline)
 }
 
-/// How long one git or cargo query may take. These run before the tool,
-/// outside the suite's own timeout, so they must not be able to hang a run.
-const QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// How long the git and cargo queries before a mutation sweep may take, all
+/// of them together. They run outside the suite's own timeout, so they must
+/// not be able to hold a run back by more than this.
+pub const PREP_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// A mutation sweep's workspace prefix and tree fingerprint, asked of cargo
+/// and git at once, under one `budget`. `Err` when the budget ran out: the
+/// sweep is then not recorded at all, rather than recorded from a partial
+/// answer.
+pub fn prepare_sweep(
+    cwd: &Path,
+    argv: &[String],
+    env: &BTreeMap<String, String>,
+    tree: &Path,
+    root: &Path,
+    budget: std::time::Duration,
+) -> Result<SweepPrep, String> {
+    let deadline = Instant::now() + budget;
+    let (prefix, tree_id) = std::thread::scope(|scope| {
+        let prefix = scope.spawn(|| workspace_prefix(cwd, argv, env, tree, deadline));
+        let tree_id = fingerprint(root, deadline);
+        (prefix.join().unwrap_or(None), tree_id)
+    });
+    if deadline.saturating_duration_since(Instant::now()).is_zero() {
+        return Err(format!(
+            "the cargo and git queries before the sweep took {} s or more",
+            budget.as_secs()
+        ));
+    }
+    Ok(SweepPrep {
+        prefix,
+        tree: tree_id,
+    })
+}
 
 /// Run `cmd`, feeding it `stdin`, and return its stdout if it exits 0
-/// within `limit`; otherwise kill it and return `None`. stderr is captured
+/// by `deadline`; otherwise kill it and return `None`. stderr is captured
 /// and dropped. Pipes are fed and drained from threads, so a large input
 /// and a large output cannot deadlock.
-fn run_bounded(
-    cmd: &mut Command,
-    stdin: Option<Vec<u8>>,
-    limit: std::time::Duration,
-) -> Option<Vec<u8>> {
+fn run_bounded(cmd: &mut Command, stdin: Option<Vec<u8>>, deadline: Instant) -> Option<Vec<u8>> {
     let mut child = cmd
         .stdin(if stdin.is_some() {
             Stdio::piped()
@@ -370,7 +404,6 @@ fn run_bounded(
         let _ = sender.send(stdout.read_to_end(&mut out).map(|_| out));
     });
     std::thread::spawn(move || std::io::copy(&mut stderr, &mut std::io::sink()));
-    let deadline = std::time::Instant::now() + limit;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -421,15 +454,16 @@ const SCOPE: [&str; 3] = ["--", ".", ":(exclude).panoptest"];
 /// locked, and no git object is written. Clean filters run as they do for
 /// `git status` (which panoptest already runs for `dirty`), so a filter
 /// that caches content — git-lfs, for a changed LFS file — may write to
-/// its own store. Every query is bounded (`QUERY_TIMEOUT`, 30 s).
+/// its own store. Every query ends by `deadline`.
 /// `None` when any step fails — the closure it would have judged then
 /// reads `unverified`, never a guess.
-pub fn fingerprint(root: &Path) -> Option<String> {
+pub fn fingerprint(root: &Path, deadline: Instant) -> Option<String> {
     let mut ids: BTreeMap<String, String> = BTreeMap::new();
     let staged = git_raw(
         root,
         &[&["ls-files", "-s", "-z"][..], &SCOPE].concat(),
         None,
+        deadline,
     )?;
     for entry in nul_split(&staged)? {
         // `<mode> <id> <stage>\t<path>`
@@ -445,11 +479,13 @@ pub fn fingerprint(root: &Path) -> Option<String> {
         ]
         .concat(),
         None,
+        deadline,
     )?;
     let untracked = git_raw(
         root,
         &[&["ls-files", "-o", "-z", "--exclude-standard"][..], &SCOPE].concat(),
         None,
+        deadline,
     )?;
     let mut to_hash = Vec::new();
     for path in nul_split(&changed)?
@@ -475,7 +511,12 @@ pub fn fingerprint(root: &Path) -> Option<String> {
             .iter()
             .flat_map(|p| format!("{p}\n").into_bytes())
             .collect();
-        let out = git_raw(root, &["hash-object", "--stdin-paths"], Some(input))?;
+        let out = git_raw(
+            root,
+            &["hash-object", "--stdin-paths"],
+            Some(input),
+            deadline,
+        )?;
         let hashed = String::from_utf8(out).ok()?;
         let hashed: Vec<&str> = hashed.lines().collect();
         if hashed.len() != to_hash.len() {
@@ -489,7 +530,7 @@ pub fn fingerprint(root: &Path) -> Option<String> {
         .iter()
         .flat_map(|(path, id)| format!("{path}\0{id}\n").into_bytes())
         .collect();
-    let digest = git_raw(root, &["hash-object", "--stdin"], Some(listing))?;
+    let digest = git_raw(root, &["hash-object", "--stdin"], Some(listing), deadline)?;
     Some(String::from_utf8(digest).ok()?.trim_end().to_string())
 }
 
@@ -1820,6 +1861,11 @@ mod tests {
 
     /// cargo-mutants names files relative to the cargo *workspace* root, so
     /// the prefix is that root, whatever directory the suite runs in.
+    /// A deadline no test query comes near.
+    fn far() -> Instant {
+        Instant::now() + PREP_BUDGET
+    }
+
     #[test]
     fn workspace_prefix_is_the_cargo_workspace_relative_to_the_tree() {
         let scratch = Scratch::outside_repo("metrics-ws-prefix");
@@ -1837,16 +1883,22 @@ mod tests {
         let plain = argv(&["cargo", "mutants"]);
 
         assert_eq!(
-            workspace_prefix(&tree.join("solo"), &plain, &env, tree).as_deref(),
+            workspace_prefix(&tree.join("solo"), &plain, &env, tree, far()).as_deref(),
             Some("solo")
         );
         assert_eq!(
-            workspace_prefix(&tree.join("ws/m"), &plain, &env, tree).as_deref(),
+            workspace_prefix(&tree.join("ws/m"), &plain, &env, tree, far()).as_deref(),
             Some("ws")
         );
         assert_eq!(
-            workspace_prefix(tree, &argv(&["cargo", "mutants", "-d", "solo"]), &env, tree)
-                .as_deref(),
+            workspace_prefix(
+                tree,
+                &argv(&["cargo", "mutants", "-d", "solo"]),
+                &env,
+                tree,
+                far()
+            )
+            .as_deref(),
             Some("solo")
         );
         assert_eq!(
@@ -1854,14 +1906,15 @@ mod tests {
                 tree,
                 &argv(&["cargo", "mutants", "--manifest-path", "ws/m/Cargo.toml"]),
                 &env,
-                tree
+                tree,
+                far()
             )
             .as_deref(),
             Some("ws")
         );
         // A workspace outside the tree names nothing.
         assert_eq!(
-            workspace_prefix(&tree.join("solo"), &plain, &env, &tree.join("ws")),
+            workspace_prefix(&tree.join("solo"), &plain, &env, &tree.join("ws"), far()),
             None
         );
         // No manifest anywhere above: cargo cannot say, so neither can we.
@@ -1871,7 +1924,8 @@ mod tests {
                 tree,
                 &argv(&["cargo", "mutants", "-d", "bare/missing"]),
                 &env,
-                tree
+                tree,
+                far()
             ),
             None
         );
@@ -3310,11 +3364,15 @@ mod tests {
     fn the_fingerprint_follows_content_not_commits() {
         let scratch = repo_with(&[("a.txt", "a\n"), (".gitignore", "ignored/\n")]);
         let root = scratch.path();
-        let clean = fingerprint(root).unwrap();
-        assert_eq!(fingerprint(root).unwrap(), clean, "stable across calls");
+        let clean = fingerprint(root, far()).unwrap();
+        assert_eq!(
+            fingerprint(root, far()).unwrap(),
+            clean,
+            "stable across calls"
+        );
 
         std::fs::write(root.join("a.txt"), "changed\n").unwrap();
-        let edited = fingerprint(root).unwrap();
+        let edited = fingerprint(root, far()).unwrap();
         assert_ne!(edited, clean);
         fixture_git::run(root, &["add", "-A"]);
         fixture_git::run(
@@ -3331,12 +3389,16 @@ mod tests {
             ],
         );
         assert_eq!(
-            fingerprint(root).unwrap(),
+            fingerprint(root, far()).unwrap(),
             edited,
             "committing changes nothing"
         );
         std::fs::write(root.join("a.txt"), "a\n").unwrap();
-        assert_eq!(fingerprint(root).unwrap(), clean, "reverting restores it");
+        assert_eq!(
+            fingerprint(root, far()).unwrap(),
+            clean,
+            "reverting restores it"
+        );
     }
 
     #[test]
@@ -3347,22 +3409,22 @@ mod tests {
             (".gitignore", "ignored/\n"),
         ]);
         let root = scratch.path();
-        let clean = fingerprint(root).unwrap();
+        let clean = fingerprint(root, far()).unwrap();
         std::fs::create_dir_all(root.join("ignored")).unwrap();
         std::fs::write(root.join("ignored/x"), "x").unwrap();
         std::fs::create_dir_all(root.join(".panoptest/runs")).unwrap();
         std::fs::write(root.join(".panoptest/runs/meta.json"), "{}").unwrap();
         assert_eq!(
-            fingerprint(root).unwrap(),
+            fingerprint(root, far()).unwrap(),
             clean,
             "ignored files and the store don't count"
         );
         std::fs::write(root.join("new.txt"), "n\n").unwrap();
-        let added = fingerprint(root).unwrap();
+        let added = fingerprint(root, far()).unwrap();
         assert_ne!(added, clean);
         std::fs::remove_file(root.join("new.txt")).unwrap();
         std::fs::remove_file(root.join("b.txt")).unwrap();
-        let deleted = fingerprint(root).unwrap();
+        let deleted = fingerprint(root, far()).unwrap();
         assert_ne!(deleted, clean);
         assert_ne!(deleted, added);
     }
@@ -3377,12 +3439,12 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(1100));
         std::fs::write(root.join("a.txt"), "a\n").unwrap();
         let before = std::fs::metadata(&index).unwrap().modified().unwrap();
-        let first = fingerprint(root).unwrap();
+        let first = fingerprint(root, far()).unwrap();
         assert_eq!(
             std::fs::metadata(&index).unwrap().modified().unwrap(),
             before
         );
-        assert_eq!(fingerprint(root).unwrap(), first);
+        assert_eq!(fingerprint(root, far()).unwrap(), first);
     }
 
     /// An untracked nested repository is listed as a directory: its
@@ -3391,28 +3453,28 @@ mod tests {
     fn a_nested_repository_does_not_break_the_fingerprint() {
         let scratch = repo_with(&[("a.txt", "a\n")]);
         let root = scratch.path();
-        let clean = fingerprint(root).unwrap();
+        let clean = fingerprint(root, far()).unwrap();
         let nested = root.join("nested");
         std::fs::create_dir_all(&nested).unwrap();
         std::fs::write(nested.join("n.txt"), "n\n").unwrap();
         fixture_git::init_committed(&nested);
-        let with_nested = fingerprint(root).expect("a nested repository still fingerprints");
+        let with_nested = fingerprint(root, far()).expect("a nested repository still fingerprints");
         assert_ne!(with_nested, clean);
         std::fs::write(nested.join("n.txt"), "changed\n").unwrap();
-        assert_eq!(fingerprint(root).unwrap(), with_nested);
+        assert_eq!(fingerprint(root, far()).unwrap(), with_nested);
     }
 
     #[test]
     fn a_bounded_query_returns_stdout_only_on_success() {
         let mut ok = Command::new("git");
         ok.arg("--version");
-        let out = run_bounded(&mut ok, None, QUERY_TIMEOUT).unwrap();
+        let out = run_bounded(&mut ok, None, far()).unwrap();
         assert!(String::from_utf8(out).unwrap().starts_with("git version"));
         let mut bad = Command::new("git");
         bad.arg("--no-such-option");
-        assert_eq!(run_bounded(&mut bad, None, QUERY_TIMEOUT), None);
+        assert_eq!(run_bounded(&mut bad, None, far()), None);
         let mut missing = Command::new("panoptest-no-such-program");
-        assert_eq!(run_bounded(&mut missing, None, QUERY_TIMEOUT), None);
+        assert_eq!(run_bounded(&mut missing, None, far()), None);
     }
 
     /// A query that outlives its limit is killed and reads as no answer —
@@ -3424,23 +3486,50 @@ mod tests {
         slow.args(["-c", "sleep 5"]);
         let started = std::time::Instant::now();
         let limit = std::time::Duration::from_millis(200);
-        assert_eq!(run_bounded(&mut slow, None, limit), None);
+        assert_eq!(run_bounded(&mut slow, None, Instant::now() + limit), None);
         assert!(started.elapsed() < std::time::Duration::from_secs(3));
         // A grandchild that inherits the output pipe and outlives a child
         // that exited 0 must not hold the read past the limit either.
         let mut forks = Command::new("sh");
         forks.args(["-c", "sleep 5 &"]);
         let started = std::time::Instant::now();
-        assert_eq!(run_bounded(&mut forks, None, limit), None);
+        assert_eq!(run_bounded(&mut forks, None, Instant::now() + limit), None);
         assert!(started.elapsed() < std::time::Duration::from_secs(3));
         let mut echo = Command::new("cat");
-        let out = run_bounded(&mut echo, Some(b"fed".to_vec()), QUERY_TIMEOUT);
+        let out = run_bounded(&mut echo, Some(b"fed".to_vec()), far());
         assert_eq!(out.as_deref(), Some(&b"fed"[..]));
+    }
+
+    /// cargo and git are asked under one budget: within it a sweep is
+    /// prepared in full, and a spent budget is an error, so the sweep goes
+    /// unrecorded rather than recorded from half an answer.
+    #[test]
+    fn the_sweep_queries_share_one_budget() {
+        let scratch = repo_with(&[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            ("src/lib.rs", ""),
+        ]);
+        let root = scratch.path();
+        let argv = vec!["cargo".to_string(), "mutants".to_string()];
+        let env = BTreeMap::new();
+        let prep = prepare_sweep(root, &argv, &env, root, root, PREP_BUDGET).unwrap();
+        assert_eq!(prep.prefix.as_deref(), Some(""));
+        assert!(prep.tree.is_some());
+        assert_eq!(prep.tree, fingerprint(root, far()));
+        let spent = std::time::Duration::ZERO;
+        let why = prepare_sweep(root, &argv, &env, root, root, spent).unwrap_err();
+        assert_eq!(
+            why,
+            "the cargo and git queries before the sweep took 0 s or more"
+        );
     }
 
     #[test]
     fn no_repository_means_no_fingerprint() {
         let scratch = Scratch::outside_repo("metrics-fp-none");
-        assert_eq!(fingerprint(scratch.path()), None);
+        assert_eq!(fingerprint(scratch.path(), far()), None);
     }
 }

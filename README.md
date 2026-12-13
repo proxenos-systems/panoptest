@@ -373,9 +373,12 @@ can turn a flaky catch into `closed`.
 **Cost.** Before each mutation sweep panoptest takes a content
 fingerprint of the tree with git plumbing — no index refresh, no git
 objects written; clean filters run as for `git status`, so git-lfs may
-cache a changed LFS file — and asks cargo for the workspace root, about
-70 ms on a large repository, each query bounded at 30 s. In a year of 50 sweeps and 200 other runs a day,
-the ledger is about 4 MB and `panoptest metrics` answers in about 0.2 s.
+cache a changed LFS file — and asks cargo for the workspace root, both at
+once: about 70 ms on a large repository, and never more than 30 s
+together. A sweep whose queries run out of that time runs as usual, but
+unrecorded, with one line on stderr. In a year of 50 sweeps and 200 other
+runs a day, the ledger is about 4 MB and `panoptest metrics` answers in
+about 0.2 s.
 
 ## Stability
 

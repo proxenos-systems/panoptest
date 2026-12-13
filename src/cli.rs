@@ -526,9 +526,9 @@ fn execute_suite(
     // supervisor reads, and would read as a refusal. A mutation sweep's
     // workspace prefix and tree fingerprint are taken before the tool
     // starts, so they describe the tree it measures.
-    let metrics_dir = metrics_dir_for(registry, record.context.as_ref());
-    let sweep_prep = match (&metrics_dir, suite.parser) {
-        (Some(_), config::ParserKind::Mutants) => {
+    let mut metrics_dir = metrics_dir_for(registry, record.context.as_ref());
+    let sweep_prep = match (metrics_dir.is_some(), suite.parser) {
+        (true, config::ParserKind::Mutants) => {
             let tree = record
                 .context
                 .as_ref()
@@ -537,10 +537,23 @@ fn execute_suite(
                     || registry.root.clone(),
                     |git| PathBuf::from(&git.worktree_root),
                 );
-            Some(metrics::SweepPrep {
-                prefix: metrics::workspace_prefix(&cwd, &argv, &env, &tree),
-                tree: metrics::fingerprint(&registry.root),
-            })
+            let prep = metrics::prepare_sweep(
+                &cwd,
+                &argv,
+                &env,
+                &tree,
+                &registry.root,
+                metrics::PREP_BUDGET,
+            );
+            match prep {
+                Ok(prep) => Some(prep),
+                // The sweep runs as usual; only its metrics are dropped.
+                Err(why) => {
+                    eprintln!("panoptest: metrics not recorded: {why}");
+                    metrics_dir = None;
+                    None
+                }
+            }
         }
         _ => None,
     };
