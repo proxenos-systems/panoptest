@@ -600,32 +600,17 @@ fn metrics_dir_for(registry: &config::Registry, context: Option<&RunContext>) ->
     let read = |name| metrics::env_text(name, std::env::var_os(name));
     // The switch first: metrics off means no other setting is read, and so
     // nothing about it is ever reported.
-    let switch = read(metrics::ENV_SWITCH).and_then(|switch| {
-        metrics::switched_on(&registry.metrics, switch.as_deref()).map(|on| (switch, on))
-    });
-    let (switch, dir) = match switch {
-        Ok((_, false)) => return None,
-        Ok((switch, true)) => match read(metrics::ENV_DIR) {
-            Ok(dir) => (switch, dir),
-            Err(why) => {
-                eprintln!("panoptest: metrics not recorded: {why}");
-                return None;
-            }
-        },
-        Err(why) => {
-            eprintln!("panoptest: metrics not recorded: {why}");
-            return None;
-        }
+    let on = read(metrics::ENV_SWITCH)
+        .and_then(|switch| metrics::switched_on(&registry.metrics, switch.as_deref()));
+    let located = match on {
+        Ok(false) => return None,
+        Ok(true) => read(metrics::ENV_DIR)
+            .and_then(|dir| metrics::locate_dir(&registry.metrics, dir.as_deref(), context)),
+        Err(why) => Err(why),
     };
-    match metrics::resolve_dir(
-        &registry.metrics,
-        switch.as_deref(),
-        dir.as_deref(),
-        context,
-    ) {
-        metrics::Resolved::Dir(dir) => Some(dir),
-        metrics::Resolved::Off => None,
-        metrics::Resolved::Refused(why) => {
+    match located {
+        Ok(dir) => Some(dir),
+        Err(why) => {
             eprintln!("panoptest: metrics not recorded: {why}");
             None
         }

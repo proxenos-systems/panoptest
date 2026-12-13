@@ -73,37 +73,6 @@ pub struct MetricsConfig {
     pub dir: Option<PathBuf>,
 }
 
-/// Where a tree's metrics go.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Resolved {
-    /// Switched off, by the registry or the environment.
-    Off,
-    Dir(PathBuf),
-    /// A setting that cannot be honoured; nothing is recorded, and the
-    /// message says why.
-    Refused(String),
-}
-
-/// Resolve where a run's metrics are recorded. The environment values are
-/// arguments, so callers read the environment once and tests never touch
-/// it. Precedence, key by key: environment, then registry, then default.
-pub fn resolve_dir(
-    config: &MetricsConfig,
-    env_switch: Option<&str>,
-    env_dir: Option<&str>,
-    context: &RunContext,
-) -> Resolved {
-    match switched_on(config, env_switch) {
-        Ok(true) => {}
-        Ok(false) => return Resolved::Off,
-        Err(why) => return Resolved::Refused(why),
-    }
-    match locate_dir(config, env_dir, context) {
-        Ok(dir) => Resolved::Dir(dir),
-        Err(why) => Resolved::Refused(why),
-    }
-}
-
 /// Whether runs are recorded. Off unless switched on: the environment's
 /// `on`/`off` wins over the registry's `enabled`, and with neither set
 /// nothing is written (`panoptest init` writes `enabled = true`).
@@ -591,6 +560,10 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
 /// What a mutants run measured before its tool started.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SweepPrep {
@@ -691,7 +664,7 @@ pub fn entry_for(
         parser: parser.to_string(),
         started: record.started.clone(),
         finished,
-        verdict: kind_str(verdict.kind).to_string(),
+        verdict: serde_name(verdict.kind),
         reason: verdict.reason.map(|reason| reason.as_str().to_string()),
         git: context.git.as_ref().map(|git| EntryGit {
             head: git.head.clone(),
@@ -702,11 +675,12 @@ pub fn entry_for(
     })
 }
 
-fn kind_str(kind: VerdictKind) -> &'static str {
-    match kind {
-        VerdictKind::Met => "met",
-        VerdictKind::Violated => "violated",
-        VerdictKind::InstrumentError => "instrument_error",
+/// A unit variant's serde name: the one spelling the JSON, the ledger and
+/// the compact text share.
+fn serde_name(value: impl Serialize) -> String {
+    match serde_json::to_value(value) {
+        Ok(serde_json::Value::String(name)) => name,
+        _ => String::new(),
     }
 }
 
@@ -1228,16 +1202,22 @@ pub struct Tally {
     pub met: u64,
     pub violated: u64,
     pub instrument_error: u64,
+    /// Verdicts this build does not know (a later panoptest wrote them):
+    /// in `total` and here, never folded away unseen.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub other: u64,
 }
 
 impl Tally {
     fn add(&mut self, verdict: &str) {
         self.total += 1;
-        match verdict {
-            "met" => self.met += 1,
-            "violated" => self.violated += 1,
-            "instrument_error" => self.instrument_error += 1,
-            _ => {}
+        // Read by the serde names the ledger is written with, so a new
+        // verdict kind fails to compile here instead of going uncounted.
+        match serde_json::from_value(serde_json::Value::from(verdict)) {
+            Ok(VerdictKind::Met) => self.met += 1,
+            Ok(VerdictKind::Violated) => self.violated += 1,
+            Ok(VerdictKind::InstrumentError) => self.instrument_error += 1,
+            Err(_) => self.other += 1,
         }
     }
 }
@@ -1573,9 +1553,13 @@ fn render_runs(summary: &Summary, out: &mut String) {
     }
     let runs = &summary.runs;
     out.push_str(&format!(
-        "runs     {}: {} met, {} violated, {} instrument_error\n",
+        "runs     {}: {} met, {} violated, {} instrument_error",
         runs.total, runs.met, runs.violated, runs.instrument_error
     ));
+    if runs.other > 0 {
+        out.push_str(&format!(", {} not known to this build", runs.other));
+    }
+    out.push('\n');
     if !summary.instrument_errors.is_empty() {
         let reasons: Vec<String> = summary
             .instrument_errors
@@ -1606,8 +1590,10 @@ fn render_runs(summary: &Summary, out: &mut String) {
             _ => String::new(),
         };
         out.push_str(&format!(
-            "  {} {:?} {}{heads}\n",
-            closure.closed, closure.kind, closure.gap
+            "  {} {} {}{heads}\n",
+            closure.closed,
+            serde_name(closure.kind),
+            closure.gap
         ));
     }
     if gaps.closures_total > 10 {
@@ -1916,6 +1902,37 @@ mod tests {
         parts
             .iter()
             .fold(base.to_path_buf(), |path, part| path.join(part))
+    }
+
+    /// Where a tree's metrics go: the switch, then the place, composed as
+    /// the CLI composes them. The environment values are arguments, so the
+    /// tests never touch the environment. Precedence, key by key:
+    /// environment, then registry, then default.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum Resolved {
+        /// Switched off, by the registry or the environment.
+        Off,
+        Dir(PathBuf),
+        /// A setting that cannot be honoured; nothing is recorded, and the
+        /// message says why.
+        Refused(String),
+    }
+
+    fn resolve_dir(
+        config: &MetricsConfig,
+        env_switch: Option<&str>,
+        env_dir: Option<&str>,
+        context: &RunContext,
+    ) -> Resolved {
+        match switched_on(config, env_switch) {
+            Ok(true) => {}
+            Ok(false) => return Resolved::Off,
+            Err(why) => return Resolved::Refused(why),
+        }
+        match locate_dir(config, env_dir, context) {
+            Ok(dir) => Resolved::Dir(dir),
+            Err(why) => Resolved::Refused(why),
+        }
     }
 
     #[test]
@@ -2696,8 +2713,26 @@ mod tests {
                 total: 3,
                 met: 1,
                 violated: 1,
-                instrument_error: 1
+                instrument_error: 1,
+                other: 0
             }
+        );
+        let json = serde_json::to_value(&summary.runs).unwrap();
+        assert!(json.get("other").is_none(), "{json}");
+        assert!(!render_compact(&summary).contains("not known"));
+        // A verdict this build does not know is counted, and said.
+        let mut later = sweep(4, "s");
+        later.verdict = "inconclusive".to_string();
+        let unknown = summarize(&ledger(vec![later]), Path::new("/m"), &shared(), None);
+        assert_eq!((unknown.runs.total, unknown.runs.other), (1, 1));
+        let json = serde_json::to_value(&unknown.runs).unwrap();
+        assert_eq!(json["other"], 1, "{json}");
+        let text = render_compact(&unknown);
+        assert!(
+            text.contains(
+                "runs     1: 0 met, 0 violated, 0 instrument_error, 1 not known to this build\n"
+            ),
+            "{text}"
         );
         assert_eq!(summary.instrument_errors, counts(&[("zero_selected", 1)]));
         assert_eq!(summary.gaps.sweeps, 1);
@@ -2963,7 +2998,7 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("median time to close: 1m00s"), "{text}");
-        assert!(text.contains("Closed x  head1..head2"), "{text}");
+        assert!(text.contains(" closed x  head1..head2"), "{text}");
         assert!(!text.contains("errors"), "{text}");
         assert!(!text.contains("more (--json"), "{text}");
         assert!(!text.contains("skipped"), "{text}");
@@ -2982,7 +3017,7 @@ mod tests {
         summary.gaps.closures[0].opened_head = Some("aéééé".to_string());
         summary.gaps.closures[0].closed_head = Some("0123456789".to_string());
         let text = render_compact(&summary);
-        assert!(text.contains("Closed x  aéééé..01234567"), "{text}");
+        assert!(text.contains(" closed x  aéééé..01234567"), "{text}");
     }
 
     /// Each optional line of the compact text appears exactly when its
