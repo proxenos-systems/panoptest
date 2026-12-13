@@ -1,0 +1,513 @@
+
+*** src/metrics.rs:81:5: replace switched_on -> Result<bool, String> with Ok(true)
+
+*** mutation diff:
+--- src/metrics.rs
++++ replace switched_on -> Result<bool, String> with Ok(true)
+@@ -73,22 +73,17 @@
+     /// Relative to the config root, or absolute.
+     pub dir: Option<PathBuf>,
+ }
+ 
+ /// Whether runs are recorded. Off unless switched on: the environment's
+ /// `on`/`off` wins over the registry's `enabled`, and with neither set
+ /// nothing is written (`panoptest init` writes `enabled = true`).
+ pub fn switched_on(config: &MetricsConfig, env_switch: Option<&str>) -> Result<bool, String> {
+-    match env_switch {
+-        None => Ok(config.enabled.unwrap_or(false)),
+-        Some("on") => Ok(true),
+-        Some("off") => Ok(false),
+-        Some(other) => Err(format!("{ENV_SWITCH}=`{other}` is neither `on` nor `off`")),
+-    }
++    Ok(true) /* ~ changed by cargo-mutants ~ */
+ }
+ 
+ /// Where a tree's metrics live, whether or not recording is on: reading
+ /// history does not depend on the switch.
+ pub fn locate_dir(
+     config: &MetricsConfig,
+     env_dir: Option<&str>,
+     context: &RunContext,
+
+
+*** /Users/dustin/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo test --no-run --verbose --package=panoptest@0.6.0-dev
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+       Fresh unicode-ident v1.0.24
+       Fresh cfg-if v1.0.4
+       Fresh pin-project-lite v0.2.17
+       Fresh strsim v0.11.1
+       Fresh futures-core v0.3.34
+       Fresh futures-sink v0.3.34
+       Fresh rand_core v0.10.1
+       Fresh autocfg v1.5.1
+       Fresh itoa v1.0.18
+       Fresh ident_case v1.0.1
+       Fresh proc-macro2 v1.0.107
+       Fresh futures-channel v0.3.34
+       Fresh futures-task v0.3.34
+       Fresh slab v0.4.12
+       Fresh utf8parse v0.2.2
+       Fresh cfg_aliases v0.2.2
+       Fresh futures-io v0.3.34
+       Fresh memchr v2.8.3
+       Fresh quote v1.0.47
+       Fresh libc v0.2.191
+       Fresh zmij v1.0.23
+       Fresh anstyle-parse v1.0.0
+       Fresh serde_core v1.0.229
+       Fresh colorchoice v1.0.5
+       Fresh is_terminal_polyfill v1.70.2
+       Fresh once_cell v1.21.4
+       Fresh anstyle v1.0.14
+       Fresh anstyle-query v1.1.5
+       Fresh bytes v1.12.1
+       Fresh syn v3.0.3
+       Fresh getrandom v0.4.3
+       Fresh errno v0.3.14
+       Fresh syn v2.0.119
+       Fresh num-traits v0.2.19
+       Fresh mio v1.2.2
+       Fresh tracing-core v0.1.36
+       Fresh anstream v1.0.0
+       Fresh serde_json v1.0.151
+       Fresh chacha20 v0.10.1
+       Fresh aho-corasick v1.1.5
+       Fresh adler2 v2.0.1
+       Fresh simd-adler32 v0.3.10
+       Fresh powerfmt v0.2.0
+       Fresh regex-syntax v0.8.11
+       Fresh serde_derive v1.0.229
+       Fresh futures-macro v0.3.34
+       Fresh darling_core v0.24.0
+       Fresh tokio-macros v2.7.2
+       Fresh ref-cast-impl v1.0.26
+       Fresh serde_derive_internals v0.30.0
+       Fresh signal-hook-registry v1.4.8
+       Fresh tracing-attributes v0.1.31
+       Fresh thiserror-impl v2.0.21
+       Fresh heck v0.5.0
+       Fresh winnow v1.0.4
+       Fresh clap_lex v1.1.0
+       Fresh bitflags v2.13.1
+       Fresh dyn-clone v1.0.20
+       Fresh miniz_oxide v0.9.1
+       Fresh uuid v1.24.1
+       Fresh deranged v0.5.8
+       Fresh futures-util v0.3.34
+       Fresh darling_macro v0.24.0
+       Fresh serde v1.0.229
+       Fresh ref-cast v1.0.26
+       Fresh tokio v1.53.1
+       Fresh schemars_derive v1.2.3
+       Fresh tracing v0.1.44
+       Fresh clap_builder v4.6.7
+       Fresh nix v0.31.3
+       Fresh thiserror v2.0.21
+       Fresh clap_derive v4.6.7
+       Fresh toml_parser v1.1.5+spec-1.1.0
+       Fresh rand v0.10.2
+       Fresh crc32fast v1.5.4
+       Fresh regex-automata v0.4.18
+       Fresh toml_datetime v1.1.2+spec-1.1.0
+       Fresh serde_spanned v1.1.2
+       Fresh darling v0.24.0
+       Fresh chrono v0.4.45
+       Fresh futures-executor v0.3.34
+       Fresh tokio-util v0.7.19
+       Fresh num-conv v0.1.0
+       Fresh pastey v0.2.3
+       Fresh base64 v0.23.1
+       Fresh time-core v0.1.7
+       Fresh toml_writer v1.1.3+spec-1.1.0
+       Fresh anyhow v1.0.104
+       Fresh regex v1.13.1
+       Fresh clap v4.6.7
+       Fresh atomic-write-file v0.3.1
+       Fresh flate2 v1.1.10
+       Fresh roxmltree v0.21.2
+       Fresh schemars v1.2.3
+       Fresh futures v0.3.34
+       Fresh rmcp-macros v3.1.2
+       Fresh toml v1.1.8+spec-1.1.0
+       Fresh time v0.3.45
+       Fresh rmcp v3.1.2
+       Dirty panoptest v0.6.0-dev (/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp): the file `src/metrics.rs` has changed (1797205526.306293230s, 7s after last build at 1797205519.455726635s)
+   Compiling panoptest v0.6.0-dev (/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp)
+     Running `/Users/dustin/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc --crate-name panoptest --edition=2024 src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --emit=dep-info,link -C embed-bitcode=no -C debuginfo=2 -C split-debuginfo=unpacked '--warn=clippy::unimplemented' '--warn=clippy::todo' '--warn=clippy::dbg_macro' --test --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values())' -C metadata=57c1a62495821255 -C extra-filename=-9faa8842e38d714b --out-dir /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps -C incremental=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/incremental -L dependency=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps --extern anyhow=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libanyhow-79344eb8f631423b.rlib --extern atomic_write_file=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libatomic_write_file-72d0022041cf7a45.rlib --extern clap=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libclap-7df8263f52d7f301.rlib --extern flate2=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libflate2-0c25b68e7cb58cd3.rlib --extern libc=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/liblibc-44da8bc6560e37b1.rlib --extern regex=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libregex-2b8d3bd90e291505.rlib --extern rmcp=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/librmcp-c98b2482dce2d784.rlib --extern roxmltree=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libroxmltree-cfa9d8d1e7ca70eb.rlib --extern schemars=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libschemars-13d80417c55321bd.rlib --extern serde=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libserde-6191c6e501a1c4a5.rlib --extern serde_json=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libserde_json-367cde921fd673a6.rlib --extern thiserror=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libthiserror-a345340bdfc6e450.rlib --extern time=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libtime-6e986573ae43c555.rlib --extern tokio=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libtokio-58d3cc28f8d6c03d.rlib --extern toml=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libtoml-6fe43a2be29833fc.rlib`
+     Running `/Users/dustin/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc --crate-name panoptest --edition=2024 src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type lib --emit=dep-info,metadata,link -C embed-bitcode=no -C debuginfo=2 -C split-debuginfo=unpacked '--warn=clippy::unimplemented' '--warn=clippy::todo' '--warn=clippy::dbg_macro' --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values())' -C metadata=7609d85909b8a264 -C extra-filename=-f4a909e074a3042a --out-dir /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps -C incremental=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/incremental -L dependency=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps --extern anyhow=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libanyhow-79344eb8f631423b.rmeta --extern atomic_write_file=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libatomic_write_file-72d0022041cf7a45.rmeta --extern clap=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libclap-7df8263f52d7f301.rmeta --extern flate2=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libflate2-0c25b68e7cb58cd3.rmeta --extern libc=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/liblibc-44da8bc6560e37b1.rmeta --extern regex=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libregex-2b8d3bd90e291505.rmeta --extern rmcp=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/librmcp-c98b2482dce2d784.rmeta --extern roxmltree=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libroxmltree-cfa9d8d1e7ca70eb.rmeta --extern schemars=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libschemars-13d80417c55321bd.rmeta --extern serde=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libserde-6191c6e501a1c4a5.rmeta --extern serde_json=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libserde_json-367cde921fd673a6.rmeta --extern thiserror=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libthiserror-a345340bdfc6e450.rmeta --extern time=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libtime-6e986573ae43c555.rmeta --extern tokio=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libtokio-58d3cc28f8d6c03d.rmeta --extern toml=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libtoml-6fe43a2be29833fc.rmeta`
+warning: unused variable: `config`
+  --> src/metrics.rs:80:20
+   |
+80 | pub fn switched_on(config: &MetricsConfig, env_switch: Option<&str>) -> Result<bool, String> {
+   |                    ^^^^^^ help: if this is intentional, prefix it with an underscore: `_config`
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `env_switch`
+  --> src/metrics.rs:80:44
+   |
+80 | pub fn switched_on(config: &MetricsConfig, env_switch: Option<&str>) -> Result<bool, String> {
+   |                                            ^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_env_switch`
+
+warning: `panoptest` (lib) generated 2 warnings (run `cargo fix --lib -p panoptest` to apply 2 suggestions)
+     Running `/Users/dustin/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc --crate-name mcp --edition=2024 tests/mcp.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --emit=dep-info,link -C embed-bitcode=no -C debuginfo=2 -C split-debuginfo=unpacked '--warn=clippy::unimplemented' '--warn=clippy::todo' '--warn=clippy::dbg_macro' --test --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values())' -C metadata=6792f1239142f479 -C extra-filename=-9599d5a1cefb5e7f --out-dir /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps -C incremental=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/incremental -L dependency=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps --extern anyhow=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libanyhow-79344eb8f631423b.rlib --extern atomic_write_file=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libatomic_write_file-72d0022041cf7a45.rlib --extern clap=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libclap-7df8263f52d7f301.rlib --extern flate2=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libflate2-0c25b68e7cb58cd3.rlib --extern libc=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/liblibc-44da8bc6560e37b1.rlib --extern panoptest=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libpanoptest-f4a909e074a3042a.rlib --extern regex=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libregex-2b8d3bd90e291505.rlib --extern rmcp=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/librmcp-c98b2482dce2d784.rlib --extern roxmltree=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libroxmltree-cfa9d8d1e7ca70eb.rlib --extern schemars=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libschemars-13d80417c55321bd.rlib --extern serde=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libserde-6191c6e501a1c4a5.rlib --extern serde_json=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libserde_json-367cde921fd673a6.rlib --extern thiserror=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libthiserror-a345340bdfc6e450.rlib --extern time=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libtime-6e986573ae43c555.rlib --extern tokio=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libtokio-58d3cc28f8d6c03d.rlib --extern toml=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libtoml-6fe43a2be29833fc.rlib`
+     Running `/Users/dustin/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc --crate-name core --edition=2024 tests/core.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --emit=dep-info,link -C embed-bitcode=no -C debuginfo=2 -C split-debuginfo=unpacked '--warn=clippy::unimplemented' '--warn=clippy::todo' '--warn=clippy::dbg_macro' --test --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values())' -C metadata=06e92a909b70572a -C extra-filename=-7a146205dc755e34 --out-dir /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps -C incremental=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/incremental -L dependency=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps --extern anyhow=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libanyhow-79344eb8f631423b.rlib --extern atomic_write_file=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libatomic_write_file-72d0022041cf7a45.rlib --extern clap=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libclap-7df8263f52d7f301.rlib --extern flate2=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libflate2-0c25b68e7cb58cd3.rlib --extern libc=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/liblibc-44da8bc6560e37b1.rlib --extern panoptest=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libpanoptest-f4a909e074a3042a.rlib --extern regex=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libregex-2b8d3bd90e291505.rlib --extern rmcp=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/librmcp-c98b2482dce2d784.rlib --extern roxmltree=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libroxmltree-cfa9d8d1e7ca70eb.rlib --extern schemars=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libschemars-13d80417c55321bd.rlib --extern serde=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libserde-6191c6e501a1c4a5.rlib --extern serde_json=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libserde_json-367cde921fd673a6.rlib --extern thiserror=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libthiserror-a345340bdfc6e450.rlib --extern time=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libtime-6e986573ae43c555.rlib --extern tokio=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libtokio-58d3cc28f8d6c03d.rlib --extern toml=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libtoml-6fe43a2be29833fc.rlib`
+     Running `/Users/dustin/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc --crate-name e2e --edition=2024 tests/e2e.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --emit=dep-info,link -C embed-bitcode=no -C debuginfo=2 -C split-debuginfo=unpacked '--warn=clippy::unimplemented' '--warn=clippy::todo' '--warn=clippy::dbg_macro' --test --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values())' -C metadata=e81fd72c9918b909 -C extra-filename=-b561b1d959600623 --out-dir /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps -C incremental=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/incremental -L dependency=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps --extern anyhow=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libanyhow-79344eb8f631423b.rlib --extern atomic_write_file=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libatomic_write_file-72d0022041cf7a45.rlib --extern clap=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libclap-7df8263f52d7f301.rlib --extern flate2=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libflate2-0c25b68e7cb58cd3.rlib --extern libc=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/liblibc-44da8bc6560e37b1.rlib --extern panoptest=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libpanoptest-f4a909e074a3042a.rlib --extern regex=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libregex-2b8d3bd90e291505.rlib --extern rmcp=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/librmcp-c98b2482dce2d784.rlib --extern roxmltree=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libroxmltree-cfa9d8d1e7ca70eb.rlib --extern schemars=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libschemars-13d80417c55321bd.rlib --extern serde=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libserde-6191c6e501a1c4a5.rlib --extern serde_json=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libserde_json-367cde921fd673a6.rlib --extern thiserror=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libthiserror-a345340bdfc6e450.rlib --extern time=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libtime-6e986573ae43c555.rlib --extern tokio=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libtokio-58d3cc28f8d6c03d.rlib --extern toml=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libtoml-6fe43a2be29833fc.rlib`
+     Running `/Users/dustin/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc --crate-name panoptest --edition=2024 src/main.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --emit=dep-info,link -C embed-bitcode=no -C debuginfo=2 -C split-debuginfo=unpacked '--warn=clippy::unimplemented' '--warn=clippy::todo' '--warn=clippy::dbg_macro' --test --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values())' -C metadata=14e8808659e233cc -C extra-filename=-bc79d9d9a02342e2 --out-dir /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps -C incremental=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/incremental -L dependency=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps --extern anyhow=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libanyhow-79344eb8f631423b.rlib --extern atomic_write_file=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libatomic_write_file-72d0022041cf7a45.rlib --extern clap=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libclap-7df8263f52d7f301.rlib --extern flate2=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libflate2-0c25b68e7cb58cd3.rlib --extern libc=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/liblibc-44da8bc6560e37b1.rlib --extern panoptest=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libpanoptest-f4a909e074a3042a.rlib --extern regex=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libregex-2b8d3bd90e291505.rlib --extern rmcp=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/librmcp-c98b2482dce2d784.rlib --extern roxmltree=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libroxmltree-cfa9d8d1e7ca70eb.rlib --extern schemars=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libschemars-13d80417c55321bd.rlib --extern serde=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libserde-6191c6e501a1c4a5.rlib --extern serde_json=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libserde_json-367cde921fd673a6.rlib --extern thiserror=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libthiserror-a345340bdfc6e450.rlib --extern time=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libtime-6e986573ae43c555.rlib --extern tokio=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libtokio-58d3cc28f8d6c03d.rlib --extern toml=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libtoml-6fe43a2be29833fc.rlib`
+     Running `/Users/dustin/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc --crate-name panoptest --edition=2024 src/main.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type bin --emit=dep-info,link -C embed-bitcode=no -C debuginfo=2 -C split-debuginfo=unpacked '--warn=clippy::unimplemented' '--warn=clippy::todo' '--warn=clippy::dbg_macro' --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values())' -C metadata=6ab5b6c4437d55ff -C extra-filename=-adf41e0fba73078e --out-dir /private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps -C incremental=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/incremental -L dependency=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps --extern anyhow=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libanyhow-79344eb8f631423b.rlib --extern atomic_write_file=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libatomic_write_file-72d0022041cf7a45.rlib --extern clap=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libclap-7df8263f52d7f301.rlib --extern flate2=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libflate2-0c25b68e7cb58cd3.rlib --extern libc=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/liblibc-44da8bc6560e37b1.rlib --extern panoptest=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libpanoptest-f4a909e074a3042a.rlib --extern regex=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libregex-2b8d3bd90e291505.rlib --extern rmcp=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/librmcp-c98b2482dce2d784.rlib --extern roxmltree=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libroxmltree-cfa9d8d1e7ca70eb.rlib --extern schemars=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libschemars-13d80417c55321bd.rlib --extern serde=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libserde-6191c6e501a1c4a5.rlib --extern serde_json=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libserde_json-367cde921fd673a6.rlib --extern thiserror=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libthiserror-a345340bdfc6e450.rlib --extern time=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libtime-6e986573ae43c555.rlib --extern tokio=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libtokio-58d3cc28f8d6c03d.rlib --extern toml=/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/libtoml-6fe43a2be29833fc.rlib`
+warning: `panoptest` (lib test) generated 2 warnings (2 duplicates)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.20s
+  Executable `/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/panoptest-9faa8842e38d714b`
+  Executable `/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/panoptest-bc79d9d9a02342e2`
+  Executable `/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/core-7a146205dc755e34`
+  Executable `/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/e2e-b561b1d959600623`
+  Executable `/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/mcp-9599d5a1cefb5e7f`
+
+*** result: Success
+
+*** /Users/dustin/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo test --verbose --package=panoptest@0.6.0-dev --lib
+       Fresh unicode-ident v1.0.24
+       Fresh cfg-if v1.0.4
+       Fresh pin-project-lite v0.2.17
+       Fresh strsim v0.11.1
+       Fresh itoa v1.0.18
+       Fresh futures-core v0.3.34
+       Fresh futures-sink v0.3.34
+       Fresh rand_core v0.10.1
+       Fresh autocfg v1.5.1
+       Fresh ident_case v1.0.1
+       Fresh proc-macro2 v1.0.107
+       Fresh futures-channel v0.3.34
+       Fresh futures-io v0.3.34
+       Fresh futures-task v0.3.34
+       Fresh utf8parse v0.2.2
+       Fresh slab v0.4.12
+       Fresh cfg_aliases v0.2.2
+       Fresh anstyle-query v1.1.5
+       Fresh quote v1.0.47
+       Fresh libc v0.2.191
+       Fresh zmij v1.0.23
+       Fresh anstyle-parse v1.0.0
+       Fresh serde_core v1.0.229
+       Fresh memchr v2.8.3
+       Fresh anstyle v1.0.14
+       Fresh once_cell v1.21.4
+       Fresh bytes v1.12.1
+       Fresh colorchoice v1.0.5
+       Fresh is_terminal_polyfill v1.70.2
+       Fresh syn v3.0.3
+       Fresh errno v0.3.14
+       Fresh getrandom v0.4.3
+       Fresh num-traits v0.2.19
+       Fresh mio v1.2.2
+       Fresh syn v2.0.119
+       Fresh tracing-core v0.1.36
+       Fresh anstream v1.0.0
+       Fresh serde_json v1.0.151
+       Fresh chacha20 v0.10.1
+       Fresh aho-corasick v1.1.5
+       Fresh dyn-clone v1.0.20
+       Fresh powerfmt v0.2.0
+       Fresh simd-adler32 v0.3.10
+       Fresh heck v0.5.0
+       Fresh darling_core v0.24.0
+       Fresh serde_derive v1.0.229
+       Fresh futures-macro v0.3.34
+       Fresh signal-hook-registry v1.4.8
+       Fresh serde_derive_internals v0.30.0
+       Fresh tokio-macros v2.7.2
+       Fresh ref-cast-impl v1.0.26
+       Fresh thiserror-impl v2.0.21
+       Fresh tracing-attributes v0.1.31
+       Fresh adler2 v2.0.1
+       Fresh clap_lex v1.1.0
+       Fresh regex-syntax v0.8.11
+       Fresh bitflags v2.13.1
+       Fresh winnow v1.0.4
+       Fresh crc32fast v1.5.4
+       Fresh rand v0.10.2
+       Fresh uuid v1.24.1
+       Fresh darling_macro v0.24.0
+       Fresh serde v1.0.229
+       Fresh futures-util v0.3.34
+       Fresh schemars_derive v1.2.3
+       Fresh tokio v1.53.1
+       Fresh ref-cast v1.0.26
+       Fresh toml_parser v1.1.5+spec-1.1.0
+       Fresh clap_builder v4.6.7
+       Fresh thiserror v2.0.21
+       Fresh tracing v0.1.44
+       Fresh miniz_oxide v0.9.1
+       Fresh nix v0.31.3
+       Fresh regex-automata v0.4.18
+       Fresh deranged v0.5.8
+       Fresh clap_derive v4.6.7
+       Fresh serde_spanned v1.1.2
+       Fresh toml_datetime v1.1.2+spec-1.1.0
+       Fresh darling v0.24.0
+       Fresh futures-executor v0.3.34
+       Fresh chrono v0.4.45
+       Fresh tokio-util v0.7.19
+       Fresh time-core v0.1.7
+       Fresh toml_writer v1.1.3+spec-1.1.0
+       Fresh base64 v0.23.1
+       Fresh pastey v0.2.3
+       Fresh num-conv v0.1.0
+       Fresh anyhow v1.0.104
+       Fresh regex v1.13.1
+       Fresh clap v4.6.7
+       Fresh atomic-write-file v0.3.1
+       Fresh flate2 v1.1.10
+       Fresh roxmltree v0.21.2
+       Fresh schemars v1.2.3
+       Fresh rmcp-macros v3.1.2
+       Fresh futures v0.3.34
+       Fresh toml v1.1.8+spec-1.1.0
+       Fresh time v0.3.45
+       Fresh rmcp v3.1.2
+       Fresh panoptest v0.6.0-dev (/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp)
+warning: unused variable: `config`
+  --> src/metrics.rs:80:20
+   |
+80 | pub fn switched_on(config: &MetricsConfig, env_switch: Option<&str>) -> Result<bool, String> {
+   |                    ^^^^^^ help: if this is intentional, prefix it with an underscore: `_config`
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `env_switch`
+  --> src/metrics.rs:80:44
+   |
+80 | pub fn switched_on(config: &MetricsConfig, env_switch: Option<&str>) -> Result<bool, String> {
+   |                                            ^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_env_switch`
+
+warning: `panoptest` (lib test) generated 2 warnings (run `cargo fix --lib -p panoptest --tests` to apply 2 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.04s
+     Running `/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/cargo-mutants-metrics-ledger-specifics-zu9626.tmp/target/debug/deps/panoptest-9faa8842e38d714b`
+
+running 205 tests
+test config::tests::bytes_grammar ... ok
+test config::tests::retention_default_and_floor ... ok
+test config::tests::metrics_keys_are_the_frozen_pair ... ok
+test cli::tests::mcp_json_is_created_once_and_failures_are_errors ... ok
+test config::tests::metrics_refuses_unknown_keys_and_an_empty_dir ... ok
+test config::tests::schema_other_than_1_is_refused ... ok
+test config::tests::empty_cmd_is_refused ... ok
+test config::tests::expect_fail_on_generic_is_refused_at_load ... ok
+test config::tests::a_dotted_key_extends_an_implicitly_created_suite ... ok
+test config::tests::all_caught_requires_the_mutants_parser_and_vice_versa ... ok
+test exit::tests::exit_codes_are_frozen ... ok
+test config::tests::minimal_suite_defaults ... ok
+test config::tests::unknown_fields_are_refused_not_defaulted ... ok
+test config::tests::timeout_grammar ... ok
+test config::tests::params_must_match_uses_both_directions ... ok
+test config::tests::escaping_cwd_is_refused ... ok
+test config::tests::gates_validate_members_and_derive_parameter_union ... ok
+test config::tests::artifact_budget_is_off_by_default_and_suite_beats_registry ... ok
+test mcp::tests::windows_drive_letters_shed_the_uri_slash ... ok
+test mcp::tests::non_local_or_malformed_uris_are_declined ... ok
+test mcp::tests::file_uris_decode_to_paths ... ok
+test mcp::tests::a_dead_child_reads_finished_only_with_stamp_and_verdict ... ok
+test metrics::tests::a_gap_opens_once_however_often_it_is_missed ... ok
+test metrics::tests::a_baseline_skipped_sweep_opens_but_never_closes ... ok
+test metrics::tests::a_dir_is_the_repository_s_own_inside_its_git_dir_or_run_store ... ok
+test metrics::tests::a_sweep_that_never_generated_a_gap_leaves_it_open ... ok
+test metrics::tests::a_catch_without_positions_is_unverified ... ok
+test metrics::tests::a_partial_catch_closes_only_what_it_caught ... ok
+test metrics::tests::a_partial_catch_keeps_the_scope_of_the_last_miss ... ok
+test metrics::tests::a_strict_closure_counts_only_what_it_caught_in_place ... ok
+test mcp::tests::a_pre_id_refusal_relays_every_line_up_to_the_cap ... ok
+test metrics::tests::a_vanished_occurrence_keeps_a_catch_out_of_strict ... ok
+test metrics::tests::a_catch_somewhere_else_counts_only_in_any_scope ... ok
+test metrics::tests::alternating_worktrees_count_one_fix_once ... ok
+test cli::tests::gitignore_line_is_appended_exactly_once ... ok
+test metrics::tests::an_exclusive_dir_counts_entries_from_before_a_move ... ok
+test metrics::tests::baseline_skip_is_read_before_the_separator ... ok
+test metrics::tests::compact_text_names_the_counts_or_says_there_is_nothing ... ok
+test metrics::tests::compact_text_adds_lines_only_when_they_have_something_to_say ... ok
+test metrics::tests::compact_text_survives_a_head_that_is_not_ascii ... ok
+test metrics::tests::day_files_are_exactly_dated_gzip_jsonl ... ok
+test metrics::tests::entry_for_names_gaps_and_keeps_only_caught_gaps_ever_missed ... ok
+test metrics::tests::entries_round_trip_and_omit_their_defaults ... ok
+test metrics::tests::entry_for_records_no_observations_it_cannot_trust ... ok
+test metrics::tests::env_text_refuses_what_it_cannot_read ... ok
+test metrics::tests::gap_id_drops_position_and_prefixes_the_workspace ... ok
+test metrics::tests::every_other_catch_has_its_own_kind ... ok
+test metrics::tests::an_in_tree_dir_must_live_under_the_run_store ... ok
+test metrics::tests::locate_args_reads_dir_and_manifest_up_to_the_separator ... ok
+test metrics::tests::an_unreadable_metrics_dir_is_an_error ... ok
+test metrics::tests::median_to_close_is_the_lower_median_of_closed_events ... ok
+test metrics::tests::observations_count_only_for_complete_sweeps ... ok
+test metrics::tests::re_sweeping_the_same_diff_closes_at_the_same_place ... ok
+test metrics::tests::relative_prefix_is_forward_slashed_and_refuses_the_outside ... ok
+test metrics::tests::fit_cuts_oldest_closures_then_smallest_suites_to_the_byte ... ok
+test metrics::tests::a_summary_lists_the_latest_closures_and_counts_them_all ... ok
+test metrics::tests::since_accepts_rfc3339_or_a_utc_date ... ok
+test metrics::tests::a_torn_write_costs_only_itself ... ok
+test metrics::tests::appended_entries_read_back_in_started_order ... ok
+test metrics::tests::split_mutant_refuses_every_other_shape ... ok
+test metrics::tests::fit_honours_the_cap_on_pathological_contents ... ok
+test metrics::tests::runs_suites_and_reasons_are_tallied_for_this_repo_only ... ok
+test metrics::tests::split_mutant_takes_the_leftmost_line_and_column ... ok
+test metrics::tests::resolve_dir_precedence_is_environment_then_registry_then_default ... FAILED
+test metrics::tests::tail_keeps_the_end_and_marks_a_cut ... ok
+test metrics::tests::only_abandoned_temp_files_are_cleared ... ok
+test metrics::tests::the_last_miss_sets_the_place ... ok
+test metrics::tests::the_any_scope_count_adds_only_other_scope_catches_after_a_change ... ok
+test metrics::tests::the_same_scope_catching_on_changed_content_is_a_closure ... ok
+test metrics::tests::the_last_miss_sets_the_scope_and_tree_a_catch_is_judged_by ... ok
+test metrics::tests::an_unreadable_day_costs_only_itself ... ok
+test metrics::tests::no_repository_means_no_fingerprint ... ok
+test metrics::tests::time_to_close_runs_from_the_finding_sweep_start ... ok
+test metrics::tests::the_window_counts_from_since_but_replays_all_history ... ok
+test metrics::tests::unchanged_and_unverified_catches_are_counted_apart ... ok
+test output::tests::artifact_rel_refuses_every_escape ... ok
+test metrics::tests::replay_order_is_by_time_not_by_text ... ok
+test output::tests::empty_selection_is_empty_not_a_newline ... ok
+test output::tests::grep_page_stops_exactly_at_the_cap ... ok
+test output::tests::capped_pages_concatenate_to_the_whole_stream ... ok
+test config::tests::discover_root_walks_upward ... ok
+test output::tests::head_reports_where_it_stopped ... ok
+test metrics::tests::a_closed_day_is_not_rewritten_and_drops_its_damage_once ... ok
+test output::tests::head_takes_the_first_lines ... ok
+test output::tests::grep_then_tail_compose ... ok
+test output::tests::tail_and_forward_cut_a_line_alike ... ok
+test output::tests::offsets_count_source_bytes_through_invalid_utf8 ... ok
+test output::tests::truncation_never_exceeds_max_bytes ... ok
+test output::tests::tail_keeps_the_last_matching_lines_within_the_cap ... ok
+test output::tests::grep_pages_cover_every_match_once ... ok
+test metrics::tests::a_day_is_recompressed_once_it_is_two_days_old ... ok
+test parsers::mutants::tests::all_caught_capture_decides_met ... ok
+test parsers::mutants::tests::missing_artifacts_are_unparseable ... ok
+test parsers::mutants::tests::baseline_red_exit_wins_over_any_artifacts ... ok
+test parsers::mutants::tests::prepare_injects_the_artifact_redirect ... ok
+test parsers::mutants::tests::missed_capture_decides_violated_with_the_mutant_lines ... ok
+test parsers::mutants::tests::diff_and_tool_exits_map_to_their_reasons ... ok
+test metrics::tests::unreadable_lines_are_counted_and_blank_ones_ignored ... ok
+test parsers::mutants::tests::zero_mutants_capture_decides_instrument_error ... ok
+test parsers::mutants::tests::generated_sums_all_four_outcomes ... ok
+test parsers::mutants::tests::missing_cargo_mutants_reads_tool_missing ... ok
+test parsers::nextest::tests::an_unrecognized_wrapper_keeps_its_argv_and_finds_the_configured_junit ... ok
+test parsers::nextest::tests::junit_counts_every_bucket_and_names_classless_failures ... ok
+test parsers::nextest::tests::junit_fixtures_parse ... ok
+test parsers::nextest::tests::build_and_listing_failures_are_named_from_the_exit_code ... ok
+test parsers::nextest::tests::a_cancelled_summary_parses_and_counts_what_never_ran ... ok
+test parsers::nextest::tests::isolated_options_land_before_the_test_argument_separator ... ok
+test parsers::nextest::tests::owned_profile_options_are_stripped_in_every_spelling ... ok
+test parsers::nextest::tests::profile_resolution_order ... ok
+test parsers::nextest::tests::a_recognized_nextest_run_parses_its_isolated_junit ... ok
+test parsers::nextest::tests::a_cancelled_failure_behind_a_toolchain_override_is_violated ... ok
+test parsers::nextest::tests::summary_fail_names_are_extracted_and_deduped ... ok
+test parsers::nextest::tests::summary_fixtures_parse ... ok
+test metrics::tests::a_bounded_query_returns_stdout_only_on_success ... ok
+test parsers::nextest::tests::no_summary_anywhere_is_unparseable ... ok
+test parsers::nextest::tests::the_not_run_warning_is_the_fallback ... ok
+test parsers::nextest::tests::a_summary_ahead_of_a_long_failure_list_is_found ... ok
+test parsers::tests::stream_windows_keep_their_end_of_the_file ... ok
+test parsers::nextest::tests::stale_junit_falls_back_to_summary ... ok
+test parsers::nextest::tests::missing_cargo_subcommand_reads_tool_missing_not_build_failed ... ok
+test provenance::tests::root_source_has_one_spelling_everywhere ... ok
+test parsers::nextest::tests::the_junit_path_carries_the_reported_cancellation ... ok
+test parsers::mutants::tests::timeout_capture_keeps_its_names_in_the_paged_sidecar ... ok
+test provenance::tests::a_directory_outside_any_repository_records_no_git_block ... ok
+test report::tests::a_cancelled_run_names_what_never_ran ... ok
+test report::tests::green_run_is_four_lines ... ok
+test report::tests::instrument_error_names_the_reason_and_the_non_measurement ... ok
+test report::tests::interrupted_gate_marks_only_the_running_member ... ok
+test report::tests::json_carries_the_forward_slashed_run_dir ... ok
+test report::tests::json_represents_running_and_interrupted_states_explicitly ... ok
+test report::tests::mutant_timeout_lists_missed_and_timed_out_mutants ... ok
+test report::tests::tool_missing_says_the_subcommand_is_not_installed ... ok
+test report::tests::violations_are_bounded_with_a_pointer ... ok
+test report::tests::weak_evidence_is_always_marked ... ok
+test runner::tests::a_backslash_names_a_path_only_on_windows ... ok
+test runner::tests::a_spawn_failure_names_the_path_it_searched ... ok
+test provenance::tests::a_fixture_repository_is_removed_even_when_its_test_panics ... ok
+test runner::tests::dir_bytes_counts_nested_files ... ok
+test runner::tests::missing_program_is_a_spawn_error ... ok
+test provenance::tests::git_context_names_head_branch_and_checkout ... ok
+test runner::tests::the_budget_is_sampled_once_per_interval_and_equal_is_within_it ... ok
+test provenance::tests::the_config_root_and_worktree_root_agree_when_they_are_one_directory ... ok
+test metrics::tests::workspace_prefix_is_the_cargo_workspace_relative_to_the_tree ... ok
+test provenance::tests::a_detached_head_has_no_branch ... ok
+test provenance::tests::fixture_git_ignores_the_machines_config ... ok
+test store::tests::a_beating_run_survives_a_wrong_clock_and_clears_its_candidacy ... ok
+test store::tests::a_heartbeat_is_judged_by_the_filesystems_clock_not_the_readers ... ok
+test store::tests::a_heartbeatless_record_follows_the_age_rule ... ok
+test config::tests::discover_root_refuses_to_leave_the_worktree ... ok
+test store::tests::env_names_are_names_only_and_sorted ... ok
+test store::tests::list_reports_an_unreadable_runs_dir_and_only_absence_reads_empty ... ok
+test config::tests::discover_root_resolves_within_the_worktree ... ok
+test store::tests::now_rfc3339_is_utc_rfc3339_with_z ... ok
+test provenance::tests::the_run_store_is_not_tree_dirt ... ok
+test store::tests::allocation_retries_a_taken_id_and_reports_any_other_error ... ok
+test runner::tests::stdio_streams_to_log_files ... ok
+test store::tests::prune_judges_a_metaless_dir_by_its_age ... ok
+test runner::tests::tool_pid_lands_in_run_dir ... ok
+test store::tests::run_ids_are_sortable_and_shaped ... ok
+test store::tests::prune_deletes_a_dead_run_only_on_a_second_observation ... ok
+test store::tests::prune_never_deletes_a_live_run_under_reader_skew ... ok
+test store::tests::run_ids_are_confined_and_violation_storage_is_bounded ... ok
+test store::tests::a_full_gate_read_hydrates_members_and_refuses_a_mismatched_child ... ok
+test store::tests::the_heartbeat_decides_liveness_whatever_the_age ... ok
+test store::tests::the_status_preview_is_capped_at_exactly_2_kib ... ok
+test template::tests::double_braces_escape_literals ... ok
+test template::tests::missing_param_value_is_an_error ... ok
+test template::tests::placeholders_are_collected_in_order ... ok
+test template::tests::substitutes_within_a_single_element ... ok
+test template::tests::undeclared_param_is_an_error ... ok
+test template::tests::unmatched_braces_are_errors ... ok
+test template::tests::value_with_spaces_stays_one_argv_element ... ok
+test verdict::tests::all_caught_count_exit_disagreement_is_instrument_error ... ok
+test verdict::tests::all_caught_table ... ok
+test verdict::tests::broken_outcome_carries_its_reason ... ok
+test verdict::tests::budget_kill_overrides_any_parse_outcome ... ok
+test verdict::tests::expect_fail_on_passing_run_is_violated ... ok
+test verdict::tests::expect_fail_with_observed_failure_is_met ... ok
+test verdict::tests::expect_pass_table ... ok
+test verdict::tests::kinds_serialize_to_the_contract_strings ... ok
+test verdict::tests::load_refused_combinations_are_instrument_errors_defensively ... ok
+test verdict::tests::mutant_timeout_keeps_the_missed_and_timed_out_names ... ok
+test verdict::tests::nextest_counts_must_match_its_exact_exit_vocabulary ... ok
+test verdict::tests::timeout_overrides_any_parse_outcome ... ok
+test verdict::tests::verdict_kind_maps_to_frozen_exit_codes ... ok
+test store::tests::the_clock_probe_reads_the_store_filesystem_or_falls_back ... ok
+test verdict::tests::weak_outcomes_carry_weak_evidence ... ok
+test verdict::tests::zero_executed_is_instrument_error_under_both_expects ... ok
+test verdict::tests::zero_mutants_is_instrument_error_despite_tool_exit_0 ... ok
+test store::tests::prune_never_removes_a_run_whose_heartbeat_is_fresh ... ok
+test store::tests::prune_without_a_filesystem_clock_never_deletes_on_a_heartbeat ... ok
+test metrics::tests::the_sweep_queries_share_one_budget ... ok
+test store::tests::run_state_reads_the_heartbeat_file ... ok
+test provenance::tests::an_uncommitted_change_reads_as_dirty ... ok
+test provenance::tests::worktrees_of_one_repo_share_a_common_dir_and_differ_in_root ... ok
+test store::tests::violation_pages_honour_the_byte_cap_exactly ... ok
+test metrics::tests::the_fingerprint_sees_new_and_deleted_files_but_not_ignored_ones ... ok
+test metrics::tests::a_bounded_query_that_hangs_is_abandoned ... ok
+test store::tests::the_heartbeat_beats_until_dropped ... ok
+test metrics::tests::a_nested_repository_does_not_break_the_fingerprint ... ok
+test runner::tests::wall_clock_cap_kills_and_reaps ... ok
+test metrics::tests::the_fingerprint_follows_content_not_commits ... ok
+test runner::tests::wall_clock_cap_kills_the_whole_group ... ok
+test metrics::tests::the_fingerprint_never_writes_the_index ... ok
+test runner::tests::an_artifact_budget_kills_a_run_that_outgrows_it ... ok
+
+failures:
+
+---- metrics::tests::resolve_dir_precedence_is_environment_then_registry_then_default stdout ----
+
+thread 'metrics::tests::resolve_dir_precedence_is_environment_then_registry_then_default' (88225486) panicked at src/metrics.rs:2003:9:
+assertion `left == right` failed: off by default
+  left: Dir("/private/var/folders/pz/sd1r5zk92lx7wcg55pz8h__r0000gn/T/panoptest-metrics-resolve-24346/w/.git/panoptest/metrics")
+ right: Off
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    metrics::tests::resolve_dir_precedence_is_environment_then_registry_then_default
+
+test result: FAILED. 204 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.10s
+
+error: test failed, to rerun pass `-p panoptest --lib`
+
+*** result: Failure(101)

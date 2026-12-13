@@ -60,9 +60,27 @@ class Failures(unittest.TestCase):
             [("FAIL", "metrics::tests::resolve_dir_precedence_is_environment_then_registry_then_default")],
         )
 
+    def test_a_cargo_test_failure_names_its_test(self):
+        # A sweep run with --test-tool=cargo: libtest's `... FAILED` line and
+        # no nextest Summary. Its `... ok` lines and closing `failures:` list
+        # add nothing.
+        self.assertEqual(
+            attribution.failures(fixture("cargo-test-kill.log")),
+            [("FAIL", "metrics::tests::resolve_dir_precedence_is_environment_then_registry_then_default")],
+        )
+
     def test_without_a_summary_every_failure_line_counts(self):
-        text = "test a::b ... FAILED\ntest a::c ... ok\n        FAIL [   0.1s] (1/2) crate a::d\n"
-        self.assertEqual(attribution.failures(text), [("FAIL", "a::b"), ("FAIL", "a::d")])
+        # A nextest log cut off before its Summary (a killed sweep), then a
+        # cargo-test log: each runner's failure line counts.
+        nextest = fixture("timing-test-kill.log")
+        cut = nextest[: attribution.NEXTEST_SUMMARY.search(nextest).start()]
+        self.assertEqual(
+            attribution.failures(cut + fixture("cargo-test-kill.log")),
+            [
+                ("FAIL", "metrics::tests::a_bounded_query_that_hangs_is_abandoned"),
+                ("FAIL", "metrics::tests::resolve_dir_precedence_is_environment_then_registry_then_default"),
+            ],
+        )
 
     def test_colour_codes_are_ignored(self):
         text = "\x1b[1;32m     Summary\x1b[0m [   1.0s] 1 test run\n\x1b[1;31m        FAIL\x1b[0m [   0.1s] (1/1) crate a::b\n"

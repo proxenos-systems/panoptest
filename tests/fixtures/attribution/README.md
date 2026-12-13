@@ -23,6 +23,23 @@ They feed `scripts/mutants-attribution-table.py`, the table for
 
 The logs carry this machine's absolute paths, as the other captures here do.
 
+## A cargo-test log
+
+`cargo-test-kill.log` is the same kind of log from a sweep run with
+cargo's own test runner instead of nextest.
+
+- **Tools:** cargo-mutants 27.1.0, cargo and rustc 1.95.0
+- **OS:** macOS (Darwin 27.2.0), arm64
+- **Date:** 2026-12-13
+- **Command:** from this repository, on the tree committed as `ada88c3`:
+  `cargo mutants --test-tool=cargo --file src/metrics.rs --re '^src/metrics\.rs:81:5: replace switched_on -> Result<bool, String> with Ok\(true\)$' --output <a scratch directory> -- --lib`.
+  The `-- --lib` keeps cargo's test run to the library's own tests.
+- **Exit code:** 0 (`1 mutant tested in 18s: 1 caught`)
+
+| Fixture | Source log under `mutants.out/` | Mutant | What it shows |
+|---|---|---|---|
+| `cargo-test-kill.log` | `log/src__metrics.rs_line_81_col_5.log` | `src/metrics.rs:81:5: replace switched_on -> Result<bool, String> with Ok(true)` | Caught by a FAIL in libtest's own format (`test … ... FAILED`), with no nextest `Summary`. |
+
 **Synthetic parts:**
 - The table builds each `outcomes.json` itself, so it can point at these
   logs in any combination. Its field names (`outcomes`, `summary`,
@@ -32,5 +49,6 @@ The logs carry this machine's absolute paths, as the other captures here do.
   (`<run>/artifacts/mutants.out`) and writes the run's `meta.json`. Its
   fields (`schema`, `target.argv`, `target.cwd`, `target.env_names`,
   `context.config_root`) match a real schema-1 run's `meta.json`.
-- The one cargo-test-format failure line is an inline string, because no
-  sweep here runs cargo-mutants without nextest.
+- For a log with no `Summary`, the table cuts `timing-test-kill.log` off
+  where its `Summary` begins, as a killed sweep's log would end, and joins
+  `cargo-test-kill.log` to it.
