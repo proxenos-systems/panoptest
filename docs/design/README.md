@@ -13,6 +13,9 @@ the [README](../../README.md) and [docs/forked-subagents.md](../forked-subagents
 - [metrics-ledger.md](metrics-ledger.md) — the metrics ledger (2026-11-03):
   what "has panoptest helped?" counts and refuses to count, the tree
   fingerprint, storage, and the measurements behind them.
+- [assess.md](assess.md) — `panoptest assess` (accepted 2026-12-13): a
+  per-file account of what a mutation suite's sweeps caught, how fresh
+  that is, and what a sweep would cost.
 - [findings/](findings/) — one file per finding: what happened, the
   evidence, why it matters, and the options weighed. Each says at the top
   whether it was fixed or adopted, in which release, and which option was
