@@ -1006,7 +1006,8 @@ pub struct Ledger {
     /// Unparseable or later-version lines.
     pub skipped_lines: u64,
     /// Gzip members that would not decode — a write torn by a crash or a
-    /// full disk. The reader resyncs past each one.
+    /// full disk — and day files that could not be read at all. The reader
+    /// resyncs past each one.
     pub damaged_segments: u64,
 }
 
@@ -1057,7 +1058,13 @@ pub fn read_dir(dir: &Path) -> std::io::Result<Ledger> {
         }
     }
     for date in days {
-        let bytes = std::fs::read(day_path(dir, date))?;
+        // A day removed since the listing (pruned by hand, say) or one that
+        // cannot be read costs only itself, as a torn write does: failing
+        // the whole read would also stop every later sweep being recorded.
+        let Ok(bytes) = std::fs::read(day_path(dir, date)) else {
+            ledger.damaged_segments += 1;
+            continue;
+        };
         let (text, damaged) = decode_members(&bytes);
         ledger.damaged_segments += damaged;
         read_lines(&text, &mut ledger);
@@ -1328,7 +1335,7 @@ pub fn summarize(
     let mut gap_summary = GapSummary::default();
     let mut found: BTreeSet<String> = BTreeSet::new();
     let mut closures = ClosureTally::default();
-    type Stamp<'a> = (Option<OffsetDateTime>, &'a str);
+    type Stamp<'a> = (OffsetDateTime, &'a str);
     let (mut first, mut last): (Option<Stamp>, Option<Stamp>) = (None, None);
     let other_repos = ledger
         .entries
@@ -1355,9 +1362,13 @@ pub fn summarize(
         for closure in applied.closures {
             closures.add(closure);
         }
-        let finished = (moment(&entry.finished), entry.finished.as_str());
-        first = Some(first.map_or(finished, |at| at.min(finished)));
-        last = last.max(Some(finished));
+        // A finish that is not a time still counts as a run, but never
+        // names an end of the window: `None` would sort before any time.
+        if let Some(at) = moment(&entry.finished) {
+            let finished = (at, entry.finished.as_str());
+            first = Some(first.map_or(finished, |at| at.min(finished)));
+            last = last.max(Some(finished));
+        }
     }
 
     gap_summary.found = found.len() as u64;
@@ -1528,16 +1539,38 @@ pub fn summary_for(
 pub fn render_compact(summary: &Summary) -> String {
     let mut out = String::new();
     out.push_str(&format!("metrics  {}\n", summary.metrics_dir));
-    let Some(first) = &summary.first else {
+    if summary.runs.total == 0 {
         out.push_str("no runs recorded");
         if let Some(since) = &summary.since {
             out.push_str(&format!(" since {since}"));
         }
         out.push('\n');
-        return out;
-    };
-    let last = summary.last.as_deref().unwrap_or(first);
-    out.push_str(&format!("window   {first} .. {last}\n"));
+    } else {
+        render_runs(summary, &mut out);
+    }
+    // Said even with no runs counted: they can be why there are none.
+    if summary.other_repos > 0 {
+        out.push_str(&format!(
+            "others   {} entries from other repository paths not counted (a shared dir)\n",
+            summary.other_repos
+        ));
+    }
+    if summary.skipped_lines > 0 || summary.damaged_segments > 0 {
+        out.push_str(&format!(
+            "skipped  {} unreadable lines, {} damaged segments\n",
+            summary.skipped_lines, summary.damaged_segments
+        ));
+    }
+    out
+}
+
+/// The window, run counts and gaps of a summary that counted runs.
+fn render_runs(summary: &Summary, out: &mut String) {
+    // No window when no counted run's finish was a time.
+    if let Some(first) = &summary.first {
+        let last = summary.last.as_deref().unwrap_or(first);
+        out.push_str(&format!("window   {first} .. {last}\n"));
+    }
     let runs = &summary.runs;
     out.push_str(&format!(
         "runs     {}: {} met, {} violated, {} instrument_error\n",
@@ -1583,19 +1616,6 @@ pub fn render_compact(summary: &Summary) -> String {
             gaps.closures_total - 10
         ));
     }
-    if summary.other_repos > 0 {
-        out.push_str(&format!(
-            "others   {} entries from other repository paths not counted (a shared dir)\n",
-            summary.other_repos
-        ));
-    }
-    if summary.skipped_lines > 0 || summary.damaged_segments > 0 {
-        out.push_str(&format!(
-            "skipped  {} unreadable lines, {} damaged segments\n",
-            summary.skipped_lines, summary.damaged_segments
-        ));
-    }
-    out
 }
 
 #[cfg(test)]
@@ -2697,6 +2717,20 @@ mod tests {
         let summary = summarize(&ledger(vec![long, short]), Path::new("/m"), &shared(), None);
         assert_eq!(summary.first.as_deref(), Some(at(2).as_str()));
         assert_eq!(summary.last.as_deref(), Some(at(9).as_str()));
+        let mut garbled = sweep(3, "s");
+        garbled.finished = "not a time".to_string();
+        let summary = summarize(
+            &ledger(vec![sweep(1, "s"), garbled.clone(), sweep(2, "s")]),
+            Path::new("/m"),
+            &shared(),
+            None,
+        );
+        assert_eq!(summary.runs.total, 3);
+        assert_eq!(summary.first.as_deref(), Some(at(1).as_str()));
+        assert_eq!(summary.last.as_deref(), Some(at(2).as_str()));
+        let summary = summarize(&ledger(vec![garbled]), Path::new("/m"), &shared(), None);
+        assert_eq!(summary.runs.total, 1);
+        assert_eq!((summary.first, summary.last), (None, None));
         assert_eq!(summary.repo, REPO);
         assert_eq!(summary.other_repos, 0);
         assert_eq!(summary.metrics_dir, "/m");
@@ -2904,6 +2938,16 @@ mod tests {
         let empty = summarize(&Ledger::default(), Path::new("/m"), &shared(), None);
         let text = render_compact(&empty);
         assert_eq!(text, "metrics  /m\nno runs recorded\n");
+        // Nothing counted, and what may be why is still said.
+        let mut why = empty.clone();
+        why.other_repos = 2;
+        why.damaged_segments = 1;
+        assert_eq!(
+            render_compact(&why),
+            "metrics  /m\nno runs recorded\n\
+             others   2 entries from other repository paths not counted (a shared dir)\n\
+             skipped  0 unreadable lines, 1 damaged segments\n"
+        );
         let entries = vec![
             observe(sweep(1, "s"), Some("a"), &[("x", 1)], &[]),
             observe(sweep(2, "s"), Some("b"), &[], &[("x", 1)]),
@@ -2950,6 +2994,14 @@ mod tests {
             observe(sweep(2, "s"), Some("b"), &[], &[("x", 1)]),
         ];
         let base = summarize(&ledger(entries), Path::new("/m"), &shared(), None);
+        let window = format!("window   {} .. {}\n", at(1), at(2));
+        assert!(render_compact(&base).contains(&window));
+        // Runs counted, but no finish that was a time: no window line.
+        let mut unknown = base.clone();
+        (unknown.first, unknown.last) = (None, None);
+        let text = render_compact(&unknown);
+        assert!(!text.contains("window"), "{text}");
+        assert!(text.contains("runs     2: 0 met, 2 violated"), "{text}");
 
         let mut errors = base.clone();
         errors.instrument_errors = counts(&[("zero_selected", 2), ("zero_mutants", 1)]);
@@ -3104,6 +3156,22 @@ mod tests {
         tail.extend_from_slice(&torn[..3]);
         assert_eq!(decode_members(&tail).1, 1);
         assert_eq!(decode_members(&[]), (Vec::new(), 0));
+    }
+
+    #[test]
+    fn an_unreadable_day_costs_only_itself() {
+        let scratch = Scratch::outside_repo("metrics-unreadable-day");
+        let dir = scratch.path();
+        append(dir, &sweep(1, "s"), noon("2026-11-01")).unwrap();
+        append(dir, &sweep(2, "s"), noon("2026-11-03")).unwrap();
+        let read = read_dir(dir).unwrap();
+        assert_eq!((read.entries.len(), read.damaged_segments), (2, 0));
+        // A directory under a day file's name cannot be read as one on any
+        // OS; neither can a day removed after the listing.
+        std::fs::create_dir(dir.join("2026-11-02.jsonl.gz")).unwrap();
+        let read = read_dir(dir).unwrap();
+        assert_eq!(read.entries, [sweep(1, "s"), sweep(2, "s")]);
+        assert_eq!(read.damaged_segments, 1);
     }
 
     #[test]
