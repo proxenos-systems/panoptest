@@ -131,6 +131,43 @@ fn default_dir(context: &RunContext) -> PathBuf {
     }
 }
 
+/// Why this tree's metrics are not going where its repository's other
+/// worktrees send theirs, when that is so: the location is the default,
+/// git gave no answer about the tree, and yet a `.git` sits at or above
+/// its root. git missing from `PATH`, a configuration file it cannot read,
+/// or an ownership refusal all read as "not a repository" to provenance,
+/// and the default then falls back to the run store beside the registry:
+/// runs are counted in a ledger of their own, and a read reports none of
+/// the shared one. `None` when a location is configured, when git
+/// answered, and when no `.git` is found (a tree copied without one, whose
+/// only home is the fallback).
+pub fn fallback_warning(
+    config: &MetricsConfig,
+    env_dir: Option<&str>,
+    context: &RunContext,
+) -> Option<String> {
+    if env_dir.is_some() || config.dir.is_some() || context.git.is_some() {
+        return None;
+    }
+    let dot_git = dot_git_at_or_above(Path::new(&context.config_root))?;
+    Some(format!(
+        "`{}` exists, but git gave no answer about this tree (git missing, a \
+         configuration it cannot read, or an ownership refusal): metrics go to `{}`, \
+         apart from the repository's shared ledger",
+        dot_git.display(),
+        default_dir(context).display()
+    ))
+}
+
+/// The nearest `.git` at or above `start` (a directory, or a linked
+/// worktree's file), found by the filesystem alone: git is what failed.
+fn dot_git_at_or_above(start: &Path) -> Option<PathBuf> {
+    start
+        .ancestors()
+        .map(|dir| dir.join(".git"))
+        .find(|candidate| candidate.symlink_metadata().is_ok())
+}
+
 /// [`provenance::resolve`] for a path that may not exist yet, one component
 /// at a time: a name that exists is resolved (links followed), one that
 /// does not is appended as it is, and a `..` drops the last resolved
@@ -1366,6 +1403,11 @@ pub struct Summary {
     /// Always true until the shape is frozen (README, "Stability").
     pub experimental: bool,
     pub metrics_dir: String,
+    /// Set when `metrics_dir` is the fallback beside the registry although
+    /// a `.git` sits at or above it ([`fallback_warning`]): the shared
+    /// ledger, wherever it is, is not what this summary read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
     pub repo: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub since: Option<String>,
@@ -1475,6 +1517,7 @@ pub fn summarize(
     Summary {
         experimental: true,
         metrics_dir: metrics_dir.display().to_string(),
+        warning: None,
         repo: owner.repo.clone(),
         since: since.and_then(|at| at.format(&Rfc3339).ok()),
         first: first.map(|(_, at)| at.to_string()),
@@ -1585,6 +1628,10 @@ pub fn fit(summary: &mut Summary, cap: usize) {
     if json_len(summary) > cap {
         summary.metrics_dir = tail(&summary.metrics_dir, KEPT_PATH_CHARS);
         summary.repo = tail(&summary.repo, KEPT_PATH_CHARS);
+        summary.warning = summary
+            .warning
+            .as_deref()
+            .map(|warning| tail(warning, KEPT_PATH_CHARS));
     }
     if json_len(summary) > cap {
         summary.instrument_errors.clear();
@@ -1615,7 +1662,9 @@ pub fn summary_for(
     let env_dir = env_text(ENV_DIR, std::env::var_os(ENV_DIR))?;
     let dir = locate_dir(&registry.metrics, env_dir.as_deref(), &context)?;
     let ledger = read_dir(&dir).map_err(|e| format!("cannot read `{}`: {e}", dir.display()))?;
-    Ok(summarize(&ledger, &dir, &owner_for(&dir, &context), since))
+    let mut summary = summarize(&ledger, &dir, &owner_for(&dir, &context), since);
+    summary.warning = fallback_warning(&registry.metrics, env_dir.as_deref(), &context);
+    Ok(summary)
 }
 
 /// The compact text `panoptest metrics` prints.
@@ -2137,6 +2186,49 @@ mod tests {
             };
             assert!(why.contains("outside `.panoptest/`"), "{why}");
         }
+    }
+
+    /// The fallback is announced only on the default location, only when
+    /// git gave no answer, and only with a `.git` (a directory, or a
+    /// linked worktree's file) at or above the root.
+    #[test]
+    fn fallback_warning_needs_a_dot_git_and_no_answer_from_git() {
+        let scratch = Scratch::outside_repo("metrics-fallback-warning");
+        let base = resolved_base(&scratch);
+        let tree = base.join("w");
+        let nested = tree.join("sub");
+        std::fs::create_dir_all(&nested).unwrap();
+        let silent = RunContext {
+            config_root: text(&nested),
+            root_source: RootSource::Cwd,
+            git: None,
+        };
+        // Whatever lies above the system temp dir is not this test's to
+        // judge; nothing inside the scratch may be found.
+        let above = dot_git_at_or_above(base.parent().unwrap());
+        assert_eq!(dot_git_at_or_above(&nested), above);
+
+        std::fs::create_dir(tree.join(".git")).unwrap();
+        let warning = fallback_warning(&on_default(), None, &silent)
+            .expect("a .git above a tree git said nothing about");
+        assert!(warning.contains(&text(&tree.join(".git"))), "{warning}");
+        let fallback = under(&nested, &[".panoptest", "metrics"]);
+        assert!(warning.contains(&text(&fallback)), "{warning}");
+
+        // git answered: the default is the shared directory.
+        let answered = git_context(&text(&tree), &text(&tree.join(".git")));
+        assert_eq!(fallback_warning(&on_default(), None, &answered), None);
+        // A location someone chose is not a fallback.
+        let chosen = MetricsConfig {
+            enabled: Some(true),
+            dir: Some(PathBuf::from("m")),
+        };
+        assert_eq!(fallback_warning(&chosen, None, &silent), None);
+        assert_eq!(fallback_warning(&on_default(), Some("/m"), &silent), None);
+
+        std::fs::remove_dir(tree.join(".git")).unwrap();
+        std::fs::write(tree.join(".git"), "gitdir: /elsewhere\n").unwrap();
+        assert!(fallback_warning(&on_default(), None, &silent).is_some());
     }
 
     #[test]

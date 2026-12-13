@@ -1381,6 +1381,65 @@ fn metrics_with_no_history_says_so() {
     assert_ne!(out.status.code(), Some(0));
 }
 
+/// git unreachable (an empty `PATH`) in a real repository: the run is
+/// tallied in the fallback beside the registry, and `run` and `metrics`
+/// both say so on stderr, as does the JSON summary. With git found, the
+/// shared ledger is read and nothing is said.
+#[test]
+fn a_metrics_fallback_beside_a_dot_git_is_announced() {
+    let scratch = Scratch::new("core-metrics-fallback");
+    // By absolute path, in a literal string: no `PATH` lookup, no escapes.
+    let exe = env!("CARGO_BIN_EXE_panoptest");
+    std::fs::write(
+        scratch.path().join("panoptest.toml"),
+        format!(
+            "schema = 1\n\n[metrics]\nenabled = true\n\n\
+             [suite.ok]\ncmd = ['{exe}', \"--version\"]\nparser = \"generic\"\n"
+        ),
+    )
+    .unwrap();
+    git::init_committed(scratch.path());
+    let empty = Scratch::new("core-metrics-fallback-path");
+    let run = |args: &[&str], path: Option<&std::path::Path>| {
+        let mut cmd = bin();
+        cmd.env("PANOPTEST_METRICS", "on")
+            .args(args)
+            .current_dir(scratch.path());
+        if let Some(path) = path {
+            cmd.env("PATH", path);
+        }
+        cmd.output().unwrap()
+    };
+    let announced = "exists, but git gave no answer about this tree";
+
+    let out = run(&["run", "ok"], Some(empty.path()));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains(announced), "{stderr}");
+    let fallback = scratch.path().join(".panoptest").join("metrics");
+    let tallied = std::fs::read_dir(&fallback).map_or(0, |dir| dir.count());
+    assert!(
+        tallied > 0,
+        "the run must be tallied in {}",
+        fallback.display()
+    );
+
+    let out = run(&["metrics"], Some(empty.path()));
+    assert_eq!(out.status.code(), Some(0));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains(announced), "{stderr}");
+    let out = run(&["metrics", "--json"], Some(empty.path()));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let warning = json["warning"].as_str().unwrap_or_default();
+    assert!(warning.contains(announced), "{json}");
+
+    let out = run(&["metrics", "--json"], None);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains(announced), "{stderr}");
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(json.get("warning").is_none(), "{json}");
+}
+
 /// A metrics directory that cannot be read as text is refused, loudly —
 /// never treated as unset, which would write to the default directory the
 /// setting was meant to steer away from.

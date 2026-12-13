@@ -617,8 +617,15 @@ fn metrics_dir_for(registry: &config::Registry, context: Option<&RunContext>) ->
         .and_then(|switch| metrics::switched_on(&registry.metrics, switch.as_deref()));
     let located = match on {
         Ok(false) => return None,
-        Ok(true) => read(metrics::ENV_DIR)
-            .and_then(|dir| metrics::locate_dir(&registry.metrics, dir.as_deref(), context)),
+        Ok(true) => read(metrics::ENV_DIR).and_then(|dir| {
+            let metrics_dir = metrics::locate_dir(&registry.metrics, dir.as_deref(), context)?;
+            if let Some(warning) =
+                metrics::fallback_warning(&registry.metrics, dir.as_deref(), context)
+            {
+                eprintln!("panoptest: warning: {warning}");
+            }
+            Ok(metrics_dir)
+        }),
         Err(why) => Err(why),
     };
     match located {
@@ -638,6 +645,9 @@ fn cmd_metrics(args: MetricsArgs, selection: RootSelection<'_>) -> Result<u8, St
         .map(metrics::parse_since)
         .transpose()?;
     let summary = metrics::summary_for(&registry, since)?;
+    if let Some(warning) = &summary.warning {
+        eprintln!("panoptest: warning: {warning}");
+    }
     if args.json {
         let json = serde_json::to_string_pretty(&summary).map_err(|e| e.to_string())?;
         println!("{json}");

@@ -48,6 +48,12 @@ First-run fixes ahead of the first public release. Records stay
   never more than 30 s together. Past that the sweep runs unrecorded, with
   one line on stderr.
 - New dependency: `flate2` (pure-Rust backend), for the metrics files.
+- Metrics warn when they fall back to `.panoptest/metrics/` although a
+  `.git` sits at or above the tree: git unreachable, a configuration file it
+  cannot read, or an ownership refusal read as "not a repository", and runs
+  were then tallied apart from the repository's shared history without a
+  word, while `panoptest metrics` reported `no runs recorded`. `run` and
+  `metrics` now say so on stderr, and the summary gains a `warning` field.
 
 - New parser `declared`, for a suite whose own script runs the tests: it
   was limited to `generic`, which records no counts and grades `weak`.
