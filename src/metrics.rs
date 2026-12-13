@@ -3189,7 +3189,11 @@ mod tests {
     // ---- fingerprint ----
 
     fn repo_with(files: &[(&str, &str)]) -> Scratch {
-        let scratch = Scratch::outside_repo(&format!("metrics-fp-{}", files.len()));
+        // A directory per call: under `cargo test` the tests are threads of
+        // one process, so the process id in the name is shared.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let scratch = Scratch::outside_repo(&format!("metrics-fp-{n}"));
         for (path, text) in files {
             let path = scratch.path().join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
