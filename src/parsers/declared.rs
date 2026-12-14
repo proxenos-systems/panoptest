@@ -14,8 +14,9 @@
 //! `unparseable_output`, never as evidence. Only the file's own name is
 //! checked for a link: a script that replaces `artifacts/` itself with a
 //! link is not refused, since panoptest guards against a buggy script, not
-//! a hostile one. The path is new for every run, so a file left over from
-//! an earlier run cannot be read as this one's.
+//! a hostile one. The path is new for every run, and a file already at it
+//! is removed before the spawn, so one left over from an earlier attempt
+//! cannot be read as this one's.
 
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -50,6 +51,12 @@ pub fn prepare(run_dir: &Path, env: &mut BTreeMap<String, String>) -> Result<Pre
         .map_err(|e| format!("failed to create `{}`: {e}", artifacts.display()))?;
     let path = std::path::absolute(artifacts.join(COUNTS_FILE_NAME))
         .map_err(|e| format!("failed to resolve the counts file path: {e}"))?;
+    // Freshness must not rest on the run directory being new.
+    match std::fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("failed to remove `{}`: {e}", path.display())),
+    }
     env.insert(
         COUNTS_FILE_ENV.to_string(),
         path.to_string_lossy().into_owned(),
@@ -259,6 +266,27 @@ mod tests {
         );
         assert!(run_dir.join("artifacts").is_dir());
         assert!(!named.exists(), "the run starts with no counts file");
+    }
+
+    /// A counts file already in the run's `artifacts/` (a reused run
+    /// directory, say) is removed before the spawn: a script that then
+    /// writes nothing reads as nothing, not as the old counts.
+    #[test]
+    fn prepare_removes_a_counts_file_already_there() {
+        let scratch = Scratch::outside_repo("declared-stale");
+        let artifacts = scratch.path().join("artifacts");
+        std::fs::create_dir(&artifacts).unwrap();
+        std::fs::write(
+            artifacts.join(COUNTS_FILE_NAME),
+            r#"{"run": 1, "failed": 0}"#,
+        )
+        .unwrap();
+        let prep = prepare(scratch.path(), &mut BTreeMap::new()).unwrap();
+        assert!(!prep.path.exists());
+        assert!(matches!(
+            parse(&prep),
+            ParseOutcome::Broken(Reason::UnparseableOutput)
+        ));
     }
 
     /// Only a regular file holds counts. A directory where the file should
