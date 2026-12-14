@@ -275,6 +275,7 @@ pub fn decide(expect: Expect, outcome: &ParseOutcome, raw: &RawResult) -> Verdic
                 counts,
                 missed,
                 timed_out,
+                ..
             },
         ) => {
             let c = Counts {
@@ -437,6 +438,9 @@ mod tests {
                 unviable,
                 timeout,
             },
+            caught: (0..caught)
+                .map(|i| format!("src/lib.rs:{i}: caught mutant"))
+                .collect(),
             missed: (0..missed)
                 .map(|i| format!("src/lib.rs:{i}: mutant"))
                 .collect(),

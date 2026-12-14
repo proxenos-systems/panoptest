@@ -15,7 +15,13 @@ mod common;
 use common::{Scratch, git};
 
 fn bin() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_panoptest"))
+    // Metrics off unless a test opts in: scratch repos sit under target/tmp,
+    // inside this repository, whose real ledger they must never touch.
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_panoptest"));
+    cmd.env("PANOPTEST_METRICS", "off")
+        .env_remove("PANOPTEST_METRICS_DIR")
+        .env_remove(panoptest::metrics::TEST_PREP_BUDGET_ENV);
+    cmd
 }
 
 /// clap's default usage-error exit is 2, which the frozen contract reserves
@@ -68,6 +74,10 @@ fn init_scaffolds_then_refuses_overwrite() {
         .unwrap();
     assert_eq!(out.status.code(), Some(0));
     assert!(scratch.path().join("panoptest.toml").is_file());
+    // Metrics are off by default; a new registry opts in, visibly.
+    let scaffold = std::fs::read_to_string(scratch.path().join("panoptest.toml")).unwrap();
+    let (_, _, _, metrics) = panoptest::config::parse_registry(&scaffold).unwrap();
+    assert_eq!(metrics.enabled, Some(true), "{scaffold}");
     let gitignore = std::fs::read_to_string(scratch.path().join(".gitignore")).unwrap();
     assert!(
         gitignore.lines().any(|l| l == "/.panoptest/"),
@@ -1130,4 +1140,234 @@ fn init_mcp_in_an_initialised_repo_adds_only_the_registration() {
     );
     assert_eq!(std::fs::read_to_string(&manifest).unwrap(), theirs);
     assert!(scratch.path().join(".mcp.json").is_file());
+}
+
+/// Metrics are a by-product: a run whose metrics cannot be written keeps
+/// its verdict and exit code, and says on stderr what was not recorded.
+#[test]
+fn a_metrics_failure_never_changes_a_verdict() {
+    let scratch = Scratch::new("core-metrics-failure");
+    std::fs::write(
+        scratch.path().join("panoptest.toml"),
+        "schema = 1\n[suite.ok]\ncmd = [\"cargo\", \"--version\"]\nparser = \"generic\"\n",
+    )
+    .unwrap();
+    git::init_committed(scratch.path());
+    // A regular file where the metrics directory should be.
+    let blocker = Scratch::new("core-metrics-failure-blocker");
+    let file = blocker.path().join("not-a-dir");
+    std::fs::write(&file, "x").unwrap();
+    let out = bin()
+        .env("PANOPTEST_METRICS", "on")
+        .env("PANOPTEST_METRICS_DIR", &file)
+        .args(["run", "ok", "--json"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["verdict"]["kind"], "met", "{json}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("panoptest: metrics not recorded: "),
+        "{stderr}"
+    );
+}
+
+/// A mutation sweep whose pre-run queries run out of their budget runs as
+/// usual (the same exit code and verdict as the control), but is not
+/// recorded, and says so in one stderr line. A test-only variable cuts the
+/// budget to nothing; the control, with the real budget, records the same
+/// run.
+#[test]
+fn a_sweep_whose_queries_run_out_of_time_is_not_recorded() {
+    let scratch = Scratch::new("core-metrics-prep-budget");
+    std::fs::write(
+        scratch.path().join("panoptest.toml"),
+        "schema = 1\n[suite.sweep]\ncmd = [\"cargo\", \"--version\"]\nparser = \"mutants\"\nexpect = \"all-caught\"\n",
+    )
+    .unwrap();
+    git::init_committed(scratch.path());
+    let dir = Scratch::new("core-metrics-prep-budget-dir");
+    let run = |budget_ms: Option<&str>| {
+        let mut cmd = bin();
+        cmd.env("PANOPTEST_METRICS", "on")
+            .env("PANOPTEST_METRICS_DIR", dir.path())
+            .args(["run", "sweep", "--json"])
+            .current_dir(scratch.path());
+        if let Some(ms) = budget_ms {
+            cmd.env(panoptest::metrics::TEST_PREP_BUDGET_ENV, ms);
+        }
+        let out = cmd.output().unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+        (
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+            out.status.code(),
+            json["verdict"].clone(),
+        )
+    };
+    let days = || std::fs::read_dir(dir.path()).unwrap().count();
+
+    let (stderr, late_exit, late_verdict) = run(Some("0"));
+    let notes: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.contains("metrics"))
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            "panoptest: metrics not recorded: the cargo and git queries before the sweep took 0 s or more"
+        ],
+        "{stderr}"
+    );
+    assert_eq!(days(), 0, "a sweep out of time is not recorded");
+
+    let (stderr, exit, verdict) = run(None);
+    assert!(!stderr.contains("metrics"), "{stderr}");
+    assert_eq!(days(), 1, "the same sweep in time is recorded");
+    assert!(verdict["kind"].is_string(), "{verdict}");
+    assert_eq!(
+        (late_exit, &late_verdict),
+        (exit, &verdict),
+        "a sweep out of time still runs as usual"
+    );
+}
+
+/// `panoptest metrics` on a repository with no history says so, and its
+/// JSON is the experimental summary.
+#[test]
+fn metrics_with_no_history_says_so() {
+    let scratch = Scratch::new("core-metrics-empty");
+    std::fs::write(scratch.path().join("panoptest.toml"), "schema = 1\n").unwrap();
+    git::init_committed(scratch.path());
+    let dir = Scratch::new("core-metrics-empty-dir");
+    let run = |args: &[&str]| {
+        bin()
+            .env("PANOPTEST_METRICS_DIR", dir.path())
+            .args(args)
+            .current_dir(scratch.path())
+            .output()
+            .unwrap()
+    };
+    let out = run(&["metrics"]);
+    assert_eq!(out.status.code(), Some(0));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.ends_with("no runs recorded\n"), "{text}");
+    let out = run(&["metrics", "--json", "--since", "2026-01-01"]);
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["experimental"], true, "{json}");
+    assert_eq!(json["runs"]["total"], 0, "{json}");
+    assert_eq!(json["since"], "2026-01-01T00:00:00Z", "{json}");
+    let out = run(&["metrics", "--since", "whenever"]);
+    assert_ne!(out.status.code(), Some(0));
+}
+
+/// A metrics directory that cannot be read as text is refused, loudly —
+/// never treated as unset, which would write to the default directory the
+/// setting was meant to steer away from.
+#[cfg(unix)]
+#[test]
+fn a_garbled_metrics_dir_is_refused_not_ignored() {
+    use std::os::unix::ffi::OsStrExt;
+    let scratch = Scratch::new("core-metrics-garbled");
+    std::fs::write(
+        scratch.path().join("panoptest.toml"),
+        "schema = 1\n[suite.ok]\ncmd = [\"cargo\", \"--version\"]\nparser = \"generic\"\n",
+    )
+    .unwrap();
+    git::init_committed(scratch.path());
+    let out = bin()
+        .env("PANOPTEST_METRICS", "on")
+        .env(
+            "PANOPTEST_METRICS_DIR",
+            std::ffi::OsStr::from_bytes(b"/tmp/\xff"),
+        )
+        .args(["run", "ok", "--json"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("metrics not recorded: PANOPTEST_METRICS_DIR is not valid UTF-8"),
+        "{stderr}"
+    );
+    assert!(!scratch.path().join(".git/panoptest/metrics").exists());
+}
+
+/// Metrics off means no side effects at all: not even a warning about a
+/// metrics setting that would never have been used.
+#[cfg(unix)]
+#[test]
+fn metrics_switched_off_reads_no_other_setting() {
+    use std::os::unix::ffi::OsStrExt;
+    let scratch = Scratch::new("core-metrics-off-quiet");
+    std::fs::write(
+        scratch.path().join("panoptest.toml"),
+        "schema = 1\n[suite.ok]\ncmd = [\"cargo\", \"--version\"]\nparser = \"generic\"\n",
+    )
+    .unwrap();
+    git::init_committed(scratch.path());
+    let out = bin()
+        .env("PANOPTEST_METRICS", "off")
+        .env(
+            "PANOPTEST_METRICS_DIR",
+            std::ffi::OsStr::from_bytes(b"/tmp/\xff"),
+        )
+        .args(["run", "ok", "--json"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains("metrics"), "{stderr}");
+}
+
+/// Metrics are off unless switched on: with no `[metrics]` table and no
+/// environment setting, a run writes nothing into the repository's git
+/// directory.
+#[test]
+fn metrics_are_off_unless_switched_on() {
+    let scratch = Scratch::new("core-metrics-default-off");
+    std::fs::write(
+        scratch.path().join("panoptest.toml"),
+        "schema = 1\n[suite.ok]\ncmd = [\"cargo\", \"--version\"]\nparser = \"generic\"\n",
+    )
+    .unwrap();
+    git::init_committed(scratch.path());
+    let out = bin()
+        .env_remove("PANOPTEST_METRICS")
+        .env_remove("PANOPTEST_METRICS_DIR")
+        .args(["run", "ok", "--json"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(!scratch.path().join(".git/panoptest").exists());
+    assert!(!scratch.path().join(".panoptest/metrics").exists());
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("metrics"));
+}
+
+/// Metrics written in format version 1 are history a consumer started
+/// collecting before the first release (tests/fixtures/metrics/v1): every
+/// later build must read all of it — a new entry version keeps reading
+/// version 1, or migrates it — never quietly count it as skipped lines.
+#[test]
+fn version_1_metrics_files_stay_readable() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/metrics/v1");
+    let ledger = panoptest::metrics::read_dir(&dir).unwrap();
+    assert_eq!(ledger.entries.len(), 19);
+    assert_eq!((ledger.skipped_lines, ledger.damaged_segments), (0, 0));
+    assert!(ledger.entries.iter().all(|entry| entry.v == 1));
+    let sweeps: Vec<_> = ledger
+        .entries
+        .iter()
+        .filter_map(|entry| entry.mutants.as_ref())
+        .collect();
+    assert_eq!(sweeps.len(), 6);
+    assert!(
+        sweeps
+            .iter()
+            .all(|sweep| sweep.argv.first().map(String::as_str) == Some("cargo"))
+    );
 }

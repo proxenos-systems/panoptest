@@ -8,6 +8,8 @@ the code compiles.
 ## Toolchain
 
 - Rust 1.88 or newer (`rust-version` in `Cargo.toml`).
+- **python3**, for the mutation-attribution check and its table
+  (`scripts/mutants-attribution.py`, `self-attribution-table`).
 - **cargo-nextest 0.9.137** and **cargo-mutants 27.1.0** — the versions CI
   pins (`.github/workflows/ci.yml`). Install them; the e2e tests panic
   without them. `PANOPTEST_ALLOW_MISSING_TOOLS=1` skips them *loudly* on a
@@ -21,7 +23,7 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo nextest run --locked
 cargo test --doc --locked
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
-cargo run --locked -- check verify          # self-tests + self-e2e, through panoptest
+cargo run --locked -- check verify          # self-tests, self-e2e and the attribution table
 ```
 
 …plus mutation testing of the lines you changed under `src/` (next
@@ -70,6 +72,38 @@ failure panoptest exists to catch.
   comment- or test-only edit, or a renamed file; see the next rule). Only
   those three mean there is nothing to sweep; any other `instrument_error`
   is a failure.
+- **Parallel sweeps are allowed, with an attribution check.**
+  `CARGO_MUTANTS_JOBS=<n>` runs n mutants at once (unset, it runs one).
+  Size n to the machine: each job builds its own copy of the tree, so
+  memory and disk usually run out before cores do. Start near half the
+  cores and back off if the machine swaps or a sweep slows down. For
+  example, 8 jobs on an 18-core laptop took a 313-mutant sweep from about
+  30 minutes to about 5. A loaded machine can fail a test for reasons
+  unrelated to the mutant — a timing-sensitive assertion, or nextest's
+  slow-timeout killing a test that merely ran slowly — which scores the
+  mutant caught. So a parallel sweep's `met` counts only together with:
+
+  ```console
+  python3 -I scripts/mutants-attribution.py \
+      .panoptest/runs/<run-id>/artifacts/mutants.out --aimed '<tests for your change>'
+  ```
+
+  It exits 0 when it flags nothing. It exits 2 on unreadable input, or
+  when the sweep caught nothing to attribute: fine for a `met` sweep whose
+  mutants were all unviable (no catch, so none that load could fake), and
+  otherwise a sign of the wrong directory; stderr says which. For each
+  mutant it flags, it prints a command that re-runs that one mutant: the
+  run's own command from its `meta.json`, without `--jobs`, `--in-diff`,
+  `--shard`, `--sharding`, `--iterate`, `--output` or any `--re`, plus a
+  `--re` matching only that mutant (escaped and anchored: a bare name can
+  match no mutant and still exit 0) and a fresh scratch `--output`, so the
+  sweep's own output is never overwritten. Run it as printed, in a POSIX
+  shell (Git Bash on Windows), with the suite's `env` set as the script's
+  note says: it must report exactly one mutant tested, and caught. A
+  flagged mutant that fails its re-run gets a test aimed at it. Quote the
+  script's summary line, and each re-run's, next to the sweep's. A change
+  to the script runs its table:
+  `cargo run --locked -- run self-attribution-table`.
 - **Moving code counts as changing it.** Moved lines are in the diff, so
   they are mutated again in their new place, and any gap they carried comes
   with them. A renamed file is the exception: its diff has no hunks, so

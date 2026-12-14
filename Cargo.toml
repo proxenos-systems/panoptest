@@ -1,6 +1,6 @@
 [package]
 name = "panoptest"
-version = "0.5.0"
+version = "0.6.0-dev"
 edition = "2024"
 # Raised 1.85 → 1.88 at M3: the rmcp 3.1.2 floor. Deliberate; changelog'd.
 rust-version = "1.88"
@@ -19,6 +19,10 @@ publish = false
 anyhow = "1"
 atomic-write-file = "0.3"
 clap = { version = "4", features = ["derive"] }
+# Stated reason (beyond the M2 shortlist): the metrics ledger gzips each
+# closed day (src/metrics.rs). Default backend = miniz_oxide, pure Rust: no
+# C toolchain.
+flate2 = "1"
 regex = "1"
 # The MCP facade (M3). Pinned exact per the kickoff rule — the SDK moves
 # fast and the facade is a frozen surface; a bump is a deliberate commit.

@@ -10,6 +10,9 @@ the [README](../../README.md) and [docs/forked-subagents.md](../forked-subagents
   contract; the dated amendment sections at the top (v0.2 onward) supersede
   conflicting text below them. Where it disagrees with the README or the
   [CHANGELOG](../../CHANGELOG.md), the newest dated text wins.
+- [metrics-ledger.md](metrics-ledger.md) — the metrics ledger (2026-11-03):
+  what "has panoptest helped?" counts and refuses to count, the tree
+  fingerprint, storage, and the measurements behind them.
 - [findings/](findings/) — one file per finding: what happened, the
   evidence, why it matters, and the options weighed. Each says at the top
   whether it was fixed or adopted, in which release, and which option was

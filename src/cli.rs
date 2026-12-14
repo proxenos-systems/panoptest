@@ -10,14 +10,14 @@ use std::time::Instant;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use crate::parsers::{self, ParseOutcome};
-use crate::provenance::{self, RootSource};
+use crate::provenance::{self, RootSource, RunContext};
 use crate::runner::{self, RawResult, RunSpec};
 use crate::store::{
     GateMemberRecord, GateMemberState, Heartbeat, RunRecord, RunState, RunTarget, Store, env_names,
     now_rfc3339,
 };
 use crate::verdict::{Counts, Evidence, Reason, Verdict, VerdictKind, decide};
-use crate::{config, exit, report, template};
+use crate::{config, exit, metrics, report, template};
 
 #[derive(Parser)]
 #[command(
@@ -82,6 +82,19 @@ pub enum Cmd {
     Output(OutputArgs),
     /// Serve the MCP stdio facade
     Mcp,
+    /// What panoptest has caught in this repository (experimental)
+    Metrics(MetricsArgs),
+}
+
+#[derive(Args)]
+pub struct MetricsArgs {
+    /// Only count runs that finished at or after this time: RFC 3339, or
+    /// YYYY-MM-DD for midnight UTC
+    #[arg(long)]
+    pub since: Option<String>,
+    /// Emit the summary as JSON instead of the compact text
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Args)]
@@ -188,6 +201,7 @@ pub fn dispatch(cli: Cli) -> u8 {
         Cmd::Show(args) => cmd_show(args, selection),
         Cmd::Output(args) => cmd_output(args, selection).map(|()| exit::EXPECTATION_MET),
         Cmd::Mcp => crate::mcp::serve(cli.root).map(|()| exit::EXPECTATION_MET),
+        Cmd::Metrics(args) => cmd_metrics(args, selection),
     };
     match outcome {
         Ok(code) => code,
@@ -253,6 +267,12 @@ pub struct RootSelection<'a> {
 
 const INIT_TEMPLATE: &str = "\
 schema = 1
+
+# Tally what panoptest catches, in this repository's .git directory, so
+# `panoptest metrics` can say whether it has been helping. Local only;
+# set false (or PANOPTEST_METRICS=off) to record nothing.
+[metrics]
+enabled = true
 
 # Register suites here, then compose them into gates. Uncomment to start:
 #
@@ -501,6 +521,43 @@ fn execute_suite(
         eprintln!("{run_id}");
     }
 
+    // Metrics settings resolve only now, after the id is released: a
+    // warning printed earlier would be the first stderr line an MCP
+    // supervisor reads, and would read as a refusal. A mutation sweep's
+    // workspace prefix and tree fingerprint are taken before the tool
+    // starts, so they describe the tree it measures.
+    let mut metrics_dir = metrics_dir_for(registry, record.context.as_ref());
+    let sweep_prep = match (metrics_dir.is_some(), suite.parser) {
+        (true, config::ParserKind::Mutants) => {
+            let tree = record
+                .context
+                .as_ref()
+                .and_then(|context| context.git.as_ref())
+                .map_or_else(
+                    || registry.root.clone(),
+                    |git| PathBuf::from(&git.worktree_root),
+                );
+            let prep = metrics::prepare_sweep(
+                &cwd,
+                &argv,
+                &env,
+                &tree,
+                &registry.root,
+                metrics::prep_budget(std::env::var(metrics::TEST_PREP_BUDGET_ENV).ok().as_deref()),
+            );
+            match prep {
+                Ok(prep) => Some(prep),
+                // The sweep runs as usual; only its metrics are dropped.
+                Err(why) => {
+                    eprintln!("panoptest: metrics not recorded: {why}");
+                    metrics_dir = None;
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
+
     let spec = RunSpec {
         argv,
         cwd,
@@ -540,7 +597,54 @@ fn execute_suite(
     record.duration_secs = Some(raw.duration_secs);
     record.tool_exit = raw.tool_exit;
     store.write_record(&record).map_err(|e| e.to_string())?;
+    if let Some(dir) = &metrics_dir {
+        let parser = suite.parser.as_str();
+        if let Err(e) = metrics::record(dir, &record, parser, &outcome, sweep_prep.as_ref()) {
+            eprintln!("panoptest: {e}");
+        }
+    }
     Ok(record)
+}
+
+/// This run's metrics directory, or `None`: switched off, or refused with
+/// a warning on stderr. The environment is read here, once.
+fn metrics_dir_for(registry: &config::Registry, context: Option<&RunContext>) -> Option<PathBuf> {
+    let context = context?;
+    let read = |name| metrics::env_text(name, std::env::var_os(name));
+    // The switch first: metrics off means no other setting is read, and so
+    // nothing about it is ever reported.
+    let on = read(metrics::ENV_SWITCH)
+        .and_then(|switch| metrics::switched_on(&registry.metrics, switch.as_deref()));
+    let located = match on {
+        Ok(false) => return None,
+        Ok(true) => read(metrics::ENV_DIR)
+            .and_then(|dir| metrics::locate_dir(&registry.metrics, dir.as_deref(), context)),
+        Err(why) => Err(why),
+    };
+    match located {
+        Ok(dir) => Some(dir),
+        Err(why) => {
+            eprintln!("panoptest: metrics not recorded: {why}");
+            None
+        }
+    }
+}
+
+fn cmd_metrics(args: MetricsArgs, selection: RootSelection<'_>) -> Result<u8, String> {
+    let registry = load_registry(selection)?;
+    let since = args
+        .since
+        .as_deref()
+        .map(metrics::parse_since)
+        .transpose()?;
+    let summary = metrics::summary_for(&registry, since)?;
+    if args.json {
+        let json = serde_json::to_string_pretty(&summary).map_err(|e| e.to_string())?;
+        println!("{json}");
+    } else {
+        print!("{}", metrics::render_compact(&summary));
+    }
+    Ok(exit::EXPECTATION_MET)
 }
 
 fn cmd_run(args: RunArgs, selection: RootSelection<'_>) -> Result<u8, String> {

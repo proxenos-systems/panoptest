@@ -77,6 +77,7 @@ pub fn parse_mutants_dir(dir: &Path) -> ParseOutcome {
     };
     ParseOutcome::Mutants {
         counts,
+        caught,
         missed,
         timed_out: timeout,
     }

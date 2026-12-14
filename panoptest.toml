@@ -6,6 +6,10 @@ schema = 1
 # and panoptest's own zero_selected guard supervises the filters: a rename
 # that empties one exits 4 loudly instead of green.
 
+# panoptest records its own metrics (`panoptest metrics`): the dogfood.
+[metrics]
+enabled = true
+
 [suite.self-tests]
 cmd = ["cargo", "nextest", "run", "--locked", "-E", "not test(/^e2e_/)"]
 parser = "nextest"
@@ -40,8 +44,15 @@ timeout = "45m"
 artifact_budget = "10G"
 description = "mutation sweep of only the lines a diff touches (every push; see AGENTS.md)"
 
+[suite.self-attribution-table]
+cmd = ["python3", "-I", "scripts/mutants-attribution-table.py"]
+parser = "generic"
+expect = "pass"
+timeout = "2m"
+description = "the table for scripts/mutants-attribution.py, on real per-mutant logs (tests/fixtures/attribution); run it when the script changes"
+
 [gate.verify]
-suites = ["self-tests", "self-e2e"]
+suites = ["self-tests", "self-e2e", "self-attribution-table"]
 description = "the complete non-mutation verification battery"
 
 [gate.integrity]

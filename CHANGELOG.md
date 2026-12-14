@@ -9,6 +9,50 @@ All notable changes to panoptest are documented here. The format follows
 First-run fixes ahead of the first public release. Records stay
 `schema = 1`, and every addition is additive.
 
+- Builds of this unreleased line report `0.6.0-dev`, so they can't be
+  mistaken for 0.5.0, which refuses a registry that uses `[metrics]`.
+
+- **Metrics (experimental, off by default).** With `[metrics] enabled =
+  true` — which `panoptest init` now writes — or `PANOPTEST_METRICS=on`,
+  every finished suite run is tallied in a ledger in the repository's
+  shared git directory
+  (`<git common dir>/panoptest/metrics/`), so every worktree feeds one
+  history that outlives it. `panoptest metrics [--since DATE] [--json]` and
+  the new `get_metrics` MCP tool report runs by verdict, instrument errors
+  by reason, and mutation gaps: missed mutants found, and those the same
+  suite later caught at the same `line:col`, with none of its occurrences
+  gone, after the tree's content changed (`gaps.closed`), or any suite
+  caught anywhere after a change
+  (`gaps.closed_any_scope`). Catches on unchanged content are reported
+  apart and never counted as fixes.
+  Files are `YYYY-MM-DD.jsonl.gz`, one JSON object per line, and closed
+  days are recompressed in place. A moved or renamed repository keeps its
+  history in its own directory; a shared `dir` counts only entries
+  recorded under this repository's path and reports the rest as
+  `other_repos`. A metrics failure is reported on stderr
+  and never changes a verdict or exit code. Experimental, outside the
+  freeze: the command and its JSON, the `get_metrics` response shape, the
+  `PANOPTEST_METRICS` / `PANOPTEST_METRICS_DIR` variables, and the file
+  format.
+- New registry table `[metrics]` with two keys, frozen with `schema = 1`:
+  `enabled` (bool) and `dir` (a path, relative to the config root or
+  absolute). A registry that uses them does not load in 0.5 or earlier.
+- New MCP tool `get_metrics` (`root`, `since`), capped at 8192 bytes. The
+  tool name and parameters are additive; its response shape is
+  experimental, as above.
+- Before a mutation sweep, with metrics on, panoptest takes a content
+  fingerprint of the tree (git plumbing only: no index refresh and no git
+  objects written; clean filters run as for `git status`, so git-lfs may
+  cache a changed LFS file) and asks `cargo locate-project` for the
+  workspace root, both at once: about 70 ms on a large repository, and
+  never more than 30 s together. Past that the sweep runs unrecorded, with
+  one line on stderr.
+- New dependency: `flate2` (pure-Rust backend), for the metrics files.
+
+- Reading a tree's state (its `dirty` flag, before every run and for
+  `panoptest metrics`) no longer refreshes git's index: the `git status`
+  behind it runs with `GIT_OPTIONAL_LOCKS=0`, so it never takes
+  `index.lock` beside another git command.
 - A suite whose cargo subcommand is not installed reads `instrument_error`
   with the new reason `tool_missing`. cargo exits 101 when it cannot find
   `cargo-nextest` or `cargo-mutants` — the code nextest uses for a failed

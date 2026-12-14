@@ -13,6 +13,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use thiserror::Error;
 
+use crate::metrics::MetricsConfig;
 use crate::provenance::RootSource;
 use crate::template;
 
@@ -115,6 +116,9 @@ pub struct Registry {
     pub retention_runs: u32,
     pub suites: BTreeMap<String, Suite>,
     pub gates: BTreeMap<String, Gate>,
+    /// `[metrics]`: whether and where finished runs are tallied
+    /// ([`crate::metrics`]).
+    pub metrics: MetricsConfig,
 }
 
 impl Registry {
@@ -144,6 +148,8 @@ struct RawRegistry {
     #[serde(default)]
     limits: RawLimits,
     #[serde(default)]
+    metrics: RawMetrics,
+    #[serde(default)]
     suite: BTreeMap<String, RawSuite>,
     #[serde(default)]
     gate: BTreeMap<String, RawGate>,
@@ -160,6 +166,15 @@ struct RawGate {
 #[serde(deny_unknown_fields)]
 struct RawRetention {
     runs: Option<u32>,
+}
+
+/// `[metrics]`: two frozen keys (schema 1, additive). Everything else
+/// about metrics is experimental (README, "Stability").
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawMetrics {
+    enabled: Option<bool>,
+    dir: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -246,17 +261,23 @@ fn nearest_above(dir: &Path) -> Option<PathBuf> {
 pub fn load(root: &Path, root_source: RootSource) -> Result<Registry, ConfigError> {
     let path = root.join("panoptest.toml");
     let text = std::fs::read_to_string(&path).map_err(|e| ConfigError::Io(path.clone(), e))?;
-    let (retention_runs, suites, gates) = parse_registry(&text)?;
+    let (retention_runs, suites, gates, metrics) = parse_registry(&text)?;
     Ok(Registry {
         root: root.to_path_buf(),
         root_source,
         retention_runs,
         suites,
         gates,
+        metrics,
     })
 }
 
-type ParsedRegistry = (u32, BTreeMap<String, Suite>, BTreeMap<String, Gate>);
+type ParsedRegistry = (
+    u32,
+    BTreeMap<String, Suite>,
+    BTreeMap<String, Gate>,
+    MetricsConfig,
+);
 
 /// Parse and validate registry text (the pure core of [`load`]).
 pub fn parse_registry(text: &str) -> Result<ParsedRegistry, ConfigError> {
@@ -320,7 +341,21 @@ pub fn parse_registry(text: &str) -> Result<ParsedRegistry, ConfigError> {
             },
         );
     }
-    Ok((retention_runs, suites, gates))
+    if raw
+        .metrics
+        .dir
+        .as_deref()
+        .is_some_and(|dir| dir.trim().is_empty())
+    {
+        return Err(ConfigError::Parse(
+            "metrics.dir must name a directory".to_string(),
+        ));
+    }
+    let metrics = MetricsConfig {
+        enabled: raw.metrics.enabled,
+        dir: raw.metrics.dir.map(PathBuf::from),
+    };
+    Ok((retention_runs, suites, gates, metrics))
 }
 
 fn suite_err(suite: &str, msg: impl Into<String>) -> ConfigError {
@@ -513,7 +548,7 @@ mod tests {
 
     fn one_suite(body: &str) -> Result<Suite, ConfigError> {
         let text = format!("schema = 1\n\n[suite.t]\n{body}\n");
-        parse_registry(&text).map(|(_, mut suites, _)| suites.remove("t").unwrap())
+        parse_registry(&text).map(|(_, mut suites, _, _)| suites.remove("t").unwrap())
     }
 
     #[test]
@@ -546,7 +581,7 @@ mod tests {
     fn a_dotted_key_extends_an_implicitly_created_suite() {
         let text = "schema = 1\n\n[suite.a.env]\nK = \"v\"\n\n[suite]\n\
                     a.cmd = [\"x\"]\na.parser = \"generic\"\n";
-        let (_, suites, _) = parse_registry(text).unwrap();
+        let (_, suites, _, _) = parse_registry(text).unwrap();
         let a = &suites["a"];
         assert_eq!(a.cmd, ["x"]);
         assert_eq!(a.env.get("K").map(String::as_str), Some("v"));
@@ -657,7 +692,7 @@ mod tests {
         let text = "schema = 1\n[limits]\nartifact_budget = \"20G\"\n\
                     [suite.a]\ncmd = [\"x\"]\nparser = \"generic\"\n\
                     [suite.b]\ncmd = [\"x\"]\nparser = \"generic\"\nartifact_budget = \"512M\"\n";
-        let (_, suites, _) = parse_registry(text).unwrap();
+        let (_, suites, _, _) = parse_registry(text).unwrap();
         assert_eq!(suites["a"].artifact_budget, Some(20 << 30));
         assert_eq!(suites["b"].artifact_budget, Some(512 << 20));
         for bad in ["0G", "20", "20GB", "G", "-1K"] {
@@ -674,11 +709,43 @@ mod tests {
 
     #[test]
     fn retention_default_and_floor() {
-        let (n, _, _) = parse_registry("schema = 1\n").unwrap();
+        let (n, _, _, _) = parse_registry("schema = 1\n").unwrap();
         assert_eq!(n, DEFAULT_RETENTION_RUNS);
-        let (n, _, _) = parse_registry("schema = 1\n[retention]\nruns = 5\n").unwrap();
+        let (n, _, _, _) = parse_registry("schema = 1\n[retention]\nruns = 5\n").unwrap();
         assert_eq!(n, 5);
         assert!(parse_registry("schema = 1\n[retention]\nruns = 0\n").is_err());
+    }
+
+    /// `[metrics] enabled` and `dir` are frozen registry keys (schema 1):
+    /// this pins their names and meanings. Absent, both read as unset, so
+    /// the default location applies.
+    #[test]
+    fn metrics_keys_are_the_frozen_pair() {
+        let (_, _, _, metrics) = parse_registry("schema = 1\n").unwrap();
+        assert_eq!(metrics, MetricsConfig::default());
+        let (_, _, _, metrics) =
+            parse_registry("schema = 1\n[metrics]\nenabled = false\ndir = \"m\"\n").unwrap();
+        assert_eq!(
+            metrics,
+            MetricsConfig {
+                enabled: Some(false),
+                dir: Some(PathBuf::from("m")),
+            }
+        );
+        let (_, _, _, metrics) = parse_registry("schema = 1\n[metrics]\nenabled = true\n").unwrap();
+        assert_eq!(metrics.enabled, Some(true));
+    }
+
+    #[test]
+    fn metrics_refuses_unknown_keys_and_an_empty_dir() {
+        let err = parse_registry("schema = 1\n[metrics]\nledger = \"x\"\n").unwrap_err();
+        assert!(err.to_string().contains("ledger"), "{err}");
+        for empty in ["\"\"", "\"  \""] {
+            let err =
+                parse_registry(&format!("schema = 1\n[metrics]\ndir = {empty}\n")).unwrap_err();
+            assert!(err.to_string().contains("metrics.dir"), "{err}");
+        }
+        assert!(parse_registry("schema = 1\n[metrics]\nenabled = \"yes\"\n").is_err());
     }
 
     #[test]
@@ -696,7 +763,7 @@ parser = "generic"
 [gate.verify]
 suites = ["a", "b"]
 "#;
-        let (_, _, gates) = parse_registry(text).unwrap();
+        let (_, _, gates, _) = parse_registry(text).unwrap();
         let gate = &gates["verify"];
         assert_eq!(gate.suites, ["a", "b"]);
         assert_eq!(gate.params, ["package", "feature"]);
