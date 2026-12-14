@@ -123,11 +123,10 @@ fn read_counts(path: &Path) -> Option<TestCounts> {
     // PowerShell 5.1's `-Encoding UTF8` writes a byte-order mark first.
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
     // A derived struct also accepts a JSON array as its fields in order, so
-    // `[1, 0]` would read as counts; the file must be an object.
-    if !serde_json::from_slice::<serde_json::Value>(bytes)
-        .ok()?
-        .is_object()
-    {
+    // `[1, 0]` would read as counts; the file must be an object. Checked on
+    // the first byte, not by a parse into `serde_json::Value`, which keeps
+    // the last of two duplicate keys where this parse refuses them.
+    if bytes.iter().find(|b| !b" \t\n\r".contains(b)) != Some(&b'{') {
         return None;
     }
     let declared: Declared = serde_json::from_slice(bytes).ok()?;
@@ -220,6 +219,8 @@ mod tests {
             ),
             ("failed over run", r#"{"run": 1, "failed": 2}"#, None),
             ("array", "[1, 0]", None),
+            ("whitespace then an array", " \r\n\t[1, 0]", None),
+            ("a byte-order mark then an array", "\u{FEFF}[1, 0]", None),
             ("over the size limit", &oversized, None),
         ];
         for (name, contents, want) in rows {
