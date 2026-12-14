@@ -1440,6 +1440,48 @@ fn a_metrics_fallback_beside_a_dot_git_is_announced() {
     assert!(json.get("warning").is_none(), "{json}");
 }
 
+/// A repository with no commit yet also leaves provenance without a git
+/// block, with git found and working: the run is tallied in the fallback,
+/// and the warning names that cause first, not only git failing.
+#[test]
+fn a_metrics_fallback_before_the_first_commit_is_announced() {
+    let scratch = Scratch::new("core-metrics-no-commit");
+    let exe = env!("CARGO_BIN_EXE_panoptest");
+    std::fs::write(
+        scratch.path().join("panoptest.toml"),
+        format!(
+            "schema = 1\n\n[metrics]\nenabled = true\n\n\
+             [suite.ok]\ncmd = ['{exe}', \"--version\"]\nparser = \"generic\"\n"
+        ),
+    )
+    .unwrap();
+    git::run(
+        scratch.path(),
+        &["-c", "init.defaultBranch=main", "init", "-q", "."],
+    );
+
+    let out = bin()
+        .env("PANOPTEST_METRICS", "on")
+        .args(["run", "ok"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(
+        stderr.contains("exists, but git gave no answer about this tree"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("(for example: no commit yet,"), "{stderr}");
+    let fallback = scratch.path().join(".panoptest").join("metrics");
+    let tallied = std::fs::read_dir(&fallback).map_or(0, |dir| dir.count());
+    assert!(
+        tallied > 0,
+        "the run must be tallied in {}",
+        fallback.display()
+    );
+}
+
 /// A metrics directory that cannot be read as text is refused, loudly —
 /// never treated as unset, which would write to the default directory the
 /// setting was meant to steer away from.

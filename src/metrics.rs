@@ -134,9 +134,10 @@ fn default_dir(context: &RunContext) -> PathBuf {
 /// Why this tree's metrics are not going where its repository's other
 /// worktrees send theirs, when that is so: the location is the default,
 /// git gave no answer about the tree, and yet a `.git` sits at or above
-/// its root. git missing from `PATH`, a configuration file it cannot read,
-/// or an ownership refusal all read as "not a repository" to provenance,
-/// and the default then falls back to the run store beside the registry:
+/// its root. A repository with no commit yet, git missing from `PATH`, a
+/// configuration file it cannot read and an ownership refusal all leave
+/// provenance without a git block (the list is not exhaustive), and the
+/// default then falls back to the run store beside the registry:
 /// runs are counted in a ledger of their own, and a read reports none of
 /// the shared one. `None` when a location is configured, when git
 /// answered, and when no `.git` is found (a tree copied without one, whose
@@ -151,9 +152,9 @@ pub fn fallback_warning(
     }
     let dot_git = dot_git_at_or_above(Path::new(&context.config_root))?;
     Some(format!(
-        "`{}` exists, but git gave no answer about this tree (git missing, a \
-         configuration it cannot read, or an ownership refusal): metrics go to `{}`, \
-         apart from the repository's shared ledger",
+        "`{}` exists, but git gave no answer about this tree (for example: no commit \
+         yet, git missing, a configuration it cannot read, an ownership refusal): \
+         metrics go to `{}`, apart from the repository's shared ledger",
         dot_git.display(),
         default_dir(context).display()
     ))
@@ -2207,6 +2208,11 @@ mod tests {
         // judge; nothing inside the scratch may be found.
         let above = dot_git_at_or_above(base.parent().unwrap());
         assert_eq!(dot_git_at_or_above(&nested), above);
+        assert_eq!(
+            fallback_warning(&on_default(), None, &silent).is_some(),
+            above.is_some(),
+            "no .git in the scratch: silent, unless one lies above it"
+        );
 
         std::fs::create_dir(tree.join(".git")).unwrap();
         let warning = fallback_warning(&on_default(), None, &silent)

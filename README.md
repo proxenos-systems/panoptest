@@ -425,11 +425,13 @@ metrics as a dirty tree. A metrics failure is reported on stderr and never
 changes a run's verdict or exit code.
 
 If git cannot answer for a tree that has a `.git` at or above its root
-(git missing from `PATH`, a configuration file it cannot read, an ownership
-refusal), the default location falls back to `.panoptest/metrics/`, apart
-from the repository's shared history. `panoptest run` and `panoptest
-metrics` then warn on stderr, naming the `.git` they found, and the
-summary carries the same text as `warning`.
+(for example: no commit yet, git missing from `PATH`, a configuration file
+it cannot read, an ownership refusal), the default location falls back to
+`.panoptest/metrics/`, apart from the repository's shared history.
+`panoptest run` and `panoptest metrics` then warn on stderr, naming the
+`.git` they found, and the summary carries the same text as `warning`.
+`panoptest check` prints it once per member suite, like any other metrics
+message.
 
 **Files.** One `YYYY-MM-DD.jsonl.gz` per UTC day, one JSON object per
 line: read them with `zcat`, `zgrep` or `zcat … | jq`. The current day
