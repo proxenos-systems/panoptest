@@ -122,7 +122,11 @@ pub fn resolve(path: &Path) -> PathBuf {
 /// none. Any failure (git absent, not a repository, non-zero exit) is
 /// `None`: provenance is evidence, and absent evidence is recorded absent.
 fn git(root: &Path, args: &[&str]) -> Option<String> {
+    // Every call here is a read. Without this, `status` refreshes stale
+    // stat data and rewrites the index under `index.lock`, a write that can
+    // make a git command running beside it fail.
     let out = Command::new("git")
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .arg("-C")
         .arg(root)
         .args(args)
@@ -294,6 +298,31 @@ mod tests {
             capture_git(dir).unwrap().dirty,
             "an untracked test file changes what is measured"
         );
+    }
+
+    /// Reading a tree's context writes nothing to it. A plain `git status`
+    /// refreshes stale stat data and rewrites the index under `index.lock`,
+    /// so a read-only `panoptest metrics` could collide with a git command
+    /// running beside it. Discriminates against a status that may take
+    /// optional locks.
+    #[test]
+    fn reading_the_context_leaves_the_index_untouched() {
+        let repo = git_repo("index-untouched");
+        let dir = repo.path();
+        let an_hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(dir.join("seed"))
+            .unwrap()
+            .set_modified(an_hour_ago)
+            .unwrap();
+        let index = dir.join(".git").join("index");
+        let before = std::fs::read(&index).unwrap();
+        assert!(
+            !capture_git(dir).unwrap().dirty,
+            "only the stat data is stale"
+        );
+        assert_eq!(std::fs::read(&index).unwrap(), before);
     }
 
     /// panoptest's own run store must never register as tree dirt.

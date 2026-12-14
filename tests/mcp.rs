@@ -87,6 +87,7 @@ impl McpClient {
         let mut child = Command::new(env!("CARGO_BIN_EXE_panoptest"))
             .env("PANOPTEST_METRICS", "off")
             .env_remove("PANOPTEST_METRICS_DIR")
+            .env_remove(panoptest::metrics::TEST_PREP_BUDGET_ENV)
             .envs(env.iter().copied())
             .arg("mcp")
             .args(extra)
@@ -454,7 +455,8 @@ fn cli() -> Command {
     // inside this repository, whose real ledger they must never touch.
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_panoptest"));
     cmd.env("PANOPTEST_METRICS", "off")
-        .env_remove("PANOPTEST_METRICS_DIR");
+        .env_remove("PANOPTEST_METRICS_DIR")
+        .env_remove(panoptest::metrics::TEST_PREP_BUDGET_ENV);
     cmd
 }
 
@@ -1880,6 +1882,15 @@ fn mcp_get_metrics_summarizes_the_ledger() {
     let response = client.call_tool("get_metrics", json!({"root": root}));
     let summary = &response["result"]["structuredContent"];
     assert_eq!(summary["experimental"], true, "{response}");
+    let tools = client.request("tools/list", json!({}));
+    let schema = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "get_metrics")
+        .map(|tool| tool["outputSchema"].clone())
+        .expect("get_metrics declares an output schema");
+    assert_required_keys_present(&schema, &schema, summary, "structuredContent");
     assert_eq!(
         summary["metrics_dir"],
         reported(metrics.path()),
@@ -1906,6 +1917,72 @@ fn mcp_get_metrics_summarizes_the_ledger() {
         refusal(&bad).is_some_and(|text| text.contains("soon")),
         "{bad}"
     );
+    assert_eq!(bad["error"]["code"], -32602, "invalid params: {bad}");
+}
+
+/// A ledger the server cannot read is the server's fault, not the call's:
+/// an internal error, so an agent reports it instead of retrying with
+/// other arguments.
+#[test]
+fn mcp_get_metrics_reports_an_unreadable_ledger_as_a_server_fault() {
+    let scratch = Scratch::new("mcp-metrics-unreadable");
+    let elsewhere = Scratch::new("mcp-metrics-a-file");
+    commit_repo(scratch.path(), &suite("ok"));
+    let file = elsewhere.path().join("ledger");
+    std::fs::write(&file, "not a directory").unwrap();
+    let mut client = McpClient::spawn_with_metrics(scratch.path(), &file);
+    let response = client.call_tool(
+        "get_metrics",
+        json!({"root": scratch.path().to_str().unwrap()}),
+    );
+    assert!(
+        refusal(&response).is_some_and(|text| text.contains("cannot read")),
+        "{response}"
+    );
+    assert_eq!(
+        response["error"]["code"], -32603,
+        "internal error: {response}"
+    );
+}
+
+/// Every key the advertised output schema marks `required` is in the
+/// answer, through `$ref`s, nested objects and arrays. A strict client
+/// validates `structuredContent` against that schema, so a field left out
+/// when empty but listed as required fails every such answer.
+fn assert_required_keys_present(root: &Value, schema: &Value, value: &Value, at: &str) {
+    let schema = match schema.get("$ref").and_then(Value::as_str) {
+        Some(reference) => {
+            let name = reference.trim_start_matches("#/$defs/");
+            let resolved = &root["$defs"][name];
+            // An unresolved reference would check nothing below it.
+            assert!(
+                !resolved.is_null(),
+                "{at}: the output schema's {reference} does not resolve"
+            );
+            resolved
+        }
+        None => schema,
+    };
+    for key in schema["required"].as_array().into_iter().flatten() {
+        let key = key.as_str().unwrap();
+        assert!(
+            value.get(key).is_some(),
+            "{at}.{key} is required by the output schema but absent: {value}"
+        );
+    }
+    if let (Some(properties), Some(object)) = (schema["properties"].as_object(), value.as_object())
+    {
+        for (key, inner) in object {
+            if let Some(property) = properties.get(key) {
+                assert_required_keys_present(root, property, inner, &format!("{at}.{key}"));
+            }
+        }
+    }
+    if let Some(items) = value.as_array() {
+        for (i, item) in items.iter().enumerate() {
+            assert_required_keys_present(root, &schema["items"], item, &format!("{at}[{i}]"));
+        }
+    }
 }
 
 /// Hundreds of closures still answer within the 8192-byte cap, and the
@@ -1961,7 +2038,7 @@ fn mcp_get_metrics_fits_the_cap() {
         timing: None,
     };
     let gaps: Vec<String> = (0..300)
-        .map(|i| format!("crates/proxenos-mesh/src/frame.rs: replace == with != in decode_{i}"))
+        .map(|i| format!("crates/example-codec/src/frame.rs: replace == with != in decode_{i}"))
         .collect();
     let day = time::OffsetDateTime::now_utc();
     append(metrics.path(), &entry(0, "before", &gaps, &[]), day).unwrap();

@@ -25,6 +25,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::regular_file::Links;
+
 /// What an option or config key does to a sweep's scope.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Class {
@@ -358,7 +360,7 @@ impl Config {
         if matches!(path.try_exists(), Ok(false)) {
             return (Config::Absent, None);
         }
-        let Some(bytes) = crate::regular_file::read(path, MAX_CONFIG_BYTES) else {
+        let Some(bytes) = crate::regular_file::read(path, MAX_CONFIG_BYTES, Links::Follow) else {
             return (Config::Unreadable, None);
         };
         let config = std::str::from_utf8(&bytes)

@@ -44,8 +44,9 @@ First-run fixes ahead of the first public release. Records stay
   fingerprint of the tree (git plumbing only: no index refresh and no git
   objects written; clean filters run as for `git status`, so git-lfs may
   cache a changed LFS file) and asks `cargo locate-project` for the
-  workspace root, about 70 ms on a large repository, each query bounded at
-  30 s.
+  workspace root, both at once: about 70 ms on a large repository, and
+  never more than 30 s together. Past that the sweep runs unrecorded, with
+  one line on stderr.
 - New dependency: `flate2` (pure-Rust backend), for the metrics files.
 - Metrics entries for mutation sweeps also record each tested file's counts
   and a 12-hex content id, whether the sweep was complete or partial (and
@@ -55,8 +56,9 @@ First-run fixes ahead of the first public release. Records stay
   setting and seconds per outcome, to the millisecond. `panoptest metrics`
   and `get_metrics` skip these fields when reading. Before the sweep
   panoptest reads the mutants config and `.config/nextest.toml` (regular
-  files only, at most 1 MiB each) and hashes them with `git hash-object`
-  (bounded at 30 s); after it, it reads `outcomes.json` (at most 256 MiB).
+  files only, at most 1 MiB each) and hashes them with `git hash-object`,
+  within the same 30 s; after it, it reads `outcomes.json` (at most
+  256 MiB).
   Additive to the experimental file format; older entries read as before.
   Groundwork for `panoptest assess` (`docs/design/assess.md`).
 
@@ -66,15 +68,21 @@ First-run fixes ahead of the first public release. Records stay
   (`artifacts/counts.json` in the run directory); the script writes
   `{"run": N, "failed": M}` there and exits 0 when no test failed, non-zero
   when one did. The counts are judged like nextest's, with strong evidence
-  and `zero_selected` at zero tests. A missing or malformed file, or one
-  that is not a regular file or a link to one (a named pipe is refused
-  without waiting on it), reads `unparseable_output`, and an exit that
-  disagrees with the counts reads `tool_error`. The parser name, the variable and the two-key file are
-  frozen with `schema = 1`; a registry that uses `declared` does not load in
-  0.5 or earlier.
+  and `zero_selected` at zero tests, whatever the exit code. A missing or
+  malformed file, or one that is not a regular file (a named pipe is
+  refused without waiting on it, tested on Unix; a symbolic link is
+  refused), reads `unparseable_output`, and an exit that disagrees with the
+  counts reads `tool_error`, as does a run killed by a signal on Unix. The
+  parser name, the variable and the two-key file are frozen with
+  `schema = 1`; a registry that uses `declared` does not load in 0.5 or
+  earlier.
 - `expect = "fail"` is accepted with `parser = "declared"`, whose counts
   prove selection. It is still refused with `generic`.
 
+- Reading a tree's state (its `dirty` flag, before every run and for
+  `panoptest metrics`) no longer refreshes git's index: the `git status`
+  behind it runs with `GIT_OPTIONAL_LOCKS=0`, so it never takes
+  `index.lock` beside another git command.
 - A suite whose cargo subcommand is not installed reads `instrument_error`
   with the new reason `tool_missing`. cargo exits 101 when it cannot find
   `cargo-nextest` or `cargo-mutants` — the code nextest uses for a failed

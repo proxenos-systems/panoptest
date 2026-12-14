@@ -9,9 +9,14 @@
 //! rules it applies to nextest's, and checks them against that exit.
 //!
 //! The file is the only channel, and it fails closed: absent, not a regular
-//! file, empty, larger than [`MAX_BYTES`], not exactly the two keys, or
-//! `failed > run` all read as `unparseable_output`, never as evidence. The path is new for every run, so
-//! a file left over from an earlier run cannot be read as this one's.
+//! file (a symbolic link to one included), empty, larger than
+//! [`MAX_BYTES`], not exactly the two keys, or `failed > run` all read as
+//! `unparseable_output`, never as evidence. Only the file's own name is
+//! checked for a link: a script that replaces `artifacts/` itself with a
+//! link is not refused, since panoptest guards against a buggy script, not
+//! a hostile one. The path is new for every run, and a file already at it
+//! is removed before the spawn, so one left over from an earlier attempt
+//! cannot be read as this one's.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -19,6 +24,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use super::{ParseOutcome, TestEvidenceSource};
+use crate::regular_file::Links;
 use crate::verdict::{Reason, TestCounts};
 
 /// The variable naming the counts file in the child's environment.
@@ -41,14 +47,25 @@ pub struct Prep {
 /// run's verdict may read is its own.
 pub fn prepare(run_dir: &Path, env: &mut BTreeMap<String, String>) -> Result<Prep, String> {
     let artifacts = run_dir.join("artifacts");
-    std::fs::create_dir_all(&artifacts)
-        .map_err(|e| format!("failed to create `{}`: {e}", artifacts.display()))?;
     let path = std::path::absolute(artifacts.join(COUNTS_FILE_NAME))
         .map_err(|e| format!("failed to resolve the counts file path: {e}"))?;
-    env.insert(
-        COUNTS_FILE_ENV.to_string(),
-        path.to_string_lossy().into_owned(),
-    );
+    // The child is handed the path as text: one that is not UTF-8 would
+    // reach it changed, and its counts would land where this run never reads.
+    let Some(text) = path.to_str().map(str::to_string) else {
+        return Err(format!(
+            "the counts file path `{}` is not valid UTF-8",
+            path.display()
+        ));
+    };
+    std::fs::create_dir_all(&artifacts)
+        .map_err(|e| format!("failed to create `{}`: {e}", artifacts.display()))?;
+    // Freshness must not rest on the run directory being new.
+    match std::fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("failed to remove `{}`: {e}", path.display())),
+    }
+    env.insert(COUNTS_FILE_ENV.to_string(), text);
     Ok(Prep { path })
 }
 
@@ -73,21 +90,24 @@ pub fn parse(prep: &Prep) -> ParseOutcome {
     }
 }
 
-/// The file is read only if it is a regular file of at most [`MAX_BYTES`]
-/// ([`crate::regular_file::read`]): a named pipe left in its place is
-/// refused at once instead of waiting for a writer that never comes (the
-/// run's timeout no longer applies by then).
+/// The file is read only if it is a regular file of at most [`MAX_BYTES`],
+/// and not a symbolic link to one ([`crate::regular_file::read`] under
+/// [`Links::Refuse`]): a link can point at a file that outlives this run or
+/// changes after it, which is not evidence that stays put, and a named pipe
+/// left in its place is refused at once instead of waiting for a writer
+/// that never comes (the run's timeout no longer applies by then).
 fn read_counts(path: &Path) -> Option<TestCounts> {
-    let bytes = crate::regular_file::read(path, MAX_BYTES)?;
+    let bytes = crate::regular_file::read(path, MAX_BYTES, Links::Refuse)?;
+    // PowerShell 5.1's `-Encoding UTF8` writes a byte-order mark first.
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
     // A derived struct also accepts a JSON array as its fields in order, so
-    // `[1, 0]` would read as counts; the file must be an object.
-    if !serde_json::from_slice::<serde_json::Value>(&bytes)
-        .ok()?
-        .is_object()
-    {
+    // `[1, 0]` would read as counts; the file must be an object. Checked on
+    // the first byte, not by a parse into `serde_json::Value`, which keeps
+    // the last of two duplicate keys where this parse refuses them.
+    if bytes.iter().find(|b| !b" \t\n\r".contains(b)) != Some(&b'{') {
         return None;
     }
-    let declared: Declared = serde_json::from_slice(&bytes).ok()?;
+    let declared: Declared = serde_json::from_slice(bytes).ok()?;
     let passed = declared.run.checked_sub(declared.failed)?;
     Some(TestCounts {
         run: declared.run,
@@ -141,6 +161,16 @@ mod tests {
                 counts(3, 0),
             ),
             ("at the size limit", &at_limit, counts(1, 0)),
+            (
+                "a byte-order mark",
+                "\u{FEFF}{\"run\": 1, \"failed\": 0}",
+                counts(1, 0),
+            ),
+            (
+                "two byte-order marks",
+                "\u{FEFF}\u{FEFF}{\"run\": 1, \"failed\": 0}",
+                None,
+            ),
             ("empty", "", None),
             ("not json", "selected 3, failed 0", None),
             ("trailing garbage", r#"{"run": 1, "failed": 0} x"#, None),
@@ -167,6 +197,8 @@ mod tests {
             ),
             ("failed over run", r#"{"run": 1, "failed": 2}"#, None),
             ("array", "[1, 0]", None),
+            ("whitespace then an array", " \r\n\t[1, 0]", None),
+            ("a byte-order mark then an array", "\u{FEFF}[1, 0]", None),
             ("over the size limit", &oversized, None),
         ];
         for (name, contents, want) in rows {
@@ -225,6 +257,56 @@ mod tests {
         );
         assert!(run_dir.join("artifacts").is_dir());
         assert!(!named.exists(), "the run starts with no counts file");
+    }
+
+    /// A counts file already in the run's `artifacts/` (a reused run
+    /// directory, say) is removed before the spawn: a script that then
+    /// writes nothing reads as nothing, not as the old counts.
+    #[test]
+    fn prepare_removes_a_counts_file_already_there() {
+        let scratch = Scratch::outside_repo("declared-stale");
+        let artifacts = scratch.path().join("artifacts");
+        std::fs::create_dir(&artifacts).unwrap();
+        std::fs::write(
+            artifacts.join(COUNTS_FILE_NAME),
+            r#"{"run": 1, "failed": 0}"#,
+        )
+        .unwrap();
+        let prep = prepare(scratch.path(), &mut BTreeMap::new()).unwrap();
+        assert!(!prep.path.exists());
+        assert!(matches!(
+            parse(&prep),
+            ParseOutcome::Broken(Reason::UnparseableOutput)
+        ));
+    }
+
+    /// A counts path that cannot be removed stops the run: only a missing
+    /// file is fine. A directory there makes the removal fail on every OS.
+    #[test]
+    fn prepare_stops_when_the_counts_path_cannot_be_removed() {
+        let scratch = Scratch::outside_repo("declared-unremovable");
+        let artifacts = scratch.path().join("artifacts");
+        std::fs::create_dir_all(artifacts.join(COUNTS_FILE_NAME)).unwrap();
+        let mut env = BTreeMap::new();
+        let err = prepare(scratch.path(), &mut env).map(|_| ()).unwrap_err();
+        assert!(err.starts_with("failed to remove `"), "{err}");
+        assert!(env.is_empty());
+    }
+
+    /// The child is handed the path as text, so one that is not UTF-8 would
+    /// reach it changed, and the counts would land where this run never
+    /// reads. Refused before anything is created: macOS refuses such a name
+    /// itself, so the message is what shows this check made the refusal.
+    #[cfg(unix)]
+    #[test]
+    fn a_run_dir_that_is_not_utf8_is_refused() {
+        use std::os::unix::ffi::OsStrExt;
+        let scratch = Scratch::outside_repo("declared-not-utf8");
+        let run_dir = scratch.path().join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+        let mut env = BTreeMap::new();
+        let err = prepare(&run_dir, &mut env).map(|_| ()).unwrap_err();
+        assert!(err.contains("is not valid UTF-8"), "{err}");
+        assert!(env.is_empty());
     }
 
     /// Only a regular file holds counts. A directory where the file should
@@ -293,6 +375,28 @@ mod tests {
         let mut writer = nonblocking(true);
         writer.write_all(br#"{"run": 1, "failed": 0}"#).unwrap();
         drop(writer);
+        assert_eq!(read_counts(&path), None);
+    }
+
+    /// A symbolic link to a file holding valid counts is refused: its target
+    /// can outlive the run or change after it. Windows makes links only with
+    /// Developer Mode or the right privilege; without it the test says so on
+    /// stderr and stops.
+    #[test]
+    fn a_link_to_valid_counts_is_refused() {
+        let scratch = Scratch::outside_repo("declared-link");
+        let target = scratch.path().join("elsewhere.json");
+        std::fs::write(&target, r#"{"run": 1, "failed": 0}"#).unwrap();
+        assert_eq!(read_counts(&target), counts(1, 0), "the target reads");
+        let path = scratch.path().join(COUNTS_FILE_NAME);
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(&target, &path);
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file(&target, &path);
+        if let Err(e) = made {
+            eprintln!("skipped: the OS refused to make a link ({e})");
+            return;
+        }
         assert_eq!(read_counts(&path), None);
     }
 

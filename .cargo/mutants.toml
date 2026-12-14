@@ -7,4 +7,6 @@ test_tool = "nextest"
 exclude_re = [
     # D5: the join only orders one harmless last beat; unobservable without a test-only hook.
     'replace <impl Drop for Heartbeat>::drop with \(\)',
+    # O_NONBLOCK and O_NOFOLLOW are disjoint bits, so `|` and `^` build the same flags.
+    'replace \| with \^ in open_regular',
 ]

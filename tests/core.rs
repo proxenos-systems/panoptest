@@ -19,7 +19,8 @@ fn bin() -> Command {
     // inside this repository, whose real ledger they must never touch.
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_panoptest"));
     cmd.env("PANOPTEST_METRICS", "off")
-        .env_remove("PANOPTEST_METRICS_DIR");
+        .env_remove("PANOPTEST_METRICS_DIR")
+        .env_remove(panoptest::metrics::TEST_PREP_BUDGET_ENV);
     cmd
 }
 
@@ -1289,6 +1290,65 @@ fn a_metrics_failure_never_changes_a_verdict() {
     assert!(
         stderr.contains("panoptest: metrics not recorded: "),
         "{stderr}"
+    );
+}
+
+/// A mutation sweep whose pre-run queries run out of their budget runs as
+/// usual (the same exit code and verdict as the control), but is not
+/// recorded, and says so in one stderr line. A test-only variable cuts the
+/// budget to nothing; the control, with the real budget, records the same
+/// run.
+#[test]
+fn a_sweep_whose_queries_run_out_of_time_is_not_recorded() {
+    let scratch = Scratch::new("core-metrics-prep-budget");
+    std::fs::write(
+        scratch.path().join("panoptest.toml"),
+        "schema = 1\n[suite.sweep]\ncmd = [\"cargo\", \"--version\"]\nparser = \"mutants\"\nexpect = \"all-caught\"\n",
+    )
+    .unwrap();
+    git::init_committed(scratch.path());
+    let dir = Scratch::new("core-metrics-prep-budget-dir");
+    let run = |budget_ms: Option<&str>| {
+        let mut cmd = bin();
+        cmd.env("PANOPTEST_METRICS", "on")
+            .env("PANOPTEST_METRICS_DIR", dir.path())
+            .args(["run", "sweep", "--json"])
+            .current_dir(scratch.path());
+        if let Some(ms) = budget_ms {
+            cmd.env(panoptest::metrics::TEST_PREP_BUDGET_ENV, ms);
+        }
+        let out = cmd.output().unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+        (
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+            out.status.code(),
+            json["verdict"].clone(),
+        )
+    };
+    let days = || std::fs::read_dir(dir.path()).unwrap().count();
+
+    let (stderr, late_exit, late_verdict) = run(Some("0"));
+    let notes: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.contains("metrics"))
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            "panoptest: metrics not recorded: the cargo and git queries before the sweep took 0 s or more"
+        ],
+        "{stderr}"
+    );
+    assert_eq!(days(), 0, "a sweep out of time is not recorded");
+
+    let (stderr, exit, verdict) = run(None);
+    assert!(!stderr.contains("metrics"), "{stderr}");
+    assert_eq!(days(), 1, "the same sweep in time is recorded");
+    assert!(verdict["kind"].is_string(), "{verdict}");
+    assert_eq!(
+        (late_exit, &late_verdict),
+        (exit, &verdict),
+        "a sweep out of time still runs as usual"
     );
 }
 

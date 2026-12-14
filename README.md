@@ -200,13 +200,14 @@ printf '{"run": %d, "failed": %d}\n' "$run" "$failed" > "$PANOPTEST_COUNTS_FILE"
 The counts are then judged like nextest's, with strong evidence:
 `expect = "pass"` is met when tests ran and none failed, `expect = "fail"`
 when tests ran and at least one failed, and a run of zero tests is
-`instrument_error` (`zero_selected`) under either. The rest fails closed,
-as `instrument_error`, never as evidence:
+`instrument_error` (`zero_selected`) under either, whatever the exit code
+(runners commonly exit non-zero when nothing is selected). The rest fails
+closed, as `instrument_error`, never as evidence:
 
 | What happened | Reason |
 |---|---|
-| no file, something other than a regular file (a directory, a named pipe), or one that is not exactly `{"run": <n>, "failed": <n>}` with `failed <= run` (extra keys, a missing key, negative or non-integer numbers, more than 4 KiB) | `unparseable_output` |
-| the exit disagrees with the counts: 0 with a failure, non-zero without one, or killed by a signal | `tool_error` |
+| no file, something other than a regular file (a directory, a named pipe, a symbolic link), or one that is not exactly `{"run": <n>, "failed": <n>}` with `failed <= run` (extra keys, a missing key, negative or non-integer numbers, more than 4 KiB) | `unparseable_output` |
+| the exit disagrees with the counts: 0 with a failure, non-zero with tests run and none failed, or killed by a signal (on Unix; on Windows a crash's exit code cannot be told from the script's own) | `tool_error` |
 
 So a script that hits a fault of its own — a missing simulator, a build that
 did not finish — should exit without writing the file. The file stays in
@@ -216,8 +217,10 @@ its counts always read `skipped: 0`: the file has no way to report skips,
 so that zero is not a measurement.
 
 panoptest sets `PANOPTEST_COUNTS_FILE` itself, over any value in the
-suite's `env` table or the inherited environment. The file must be UTF-8
-(or plain ASCII) JSON. On Windows, PowerShell 5.1's `>` and `Out-File`
+suite's `env` table or the inherited environment. Only the file's own name
+is checked for a link: a script that replaces `artifacts/` with a link is
+not refused. The file must be UTF-8
+(or plain ASCII) JSON; one leading byte-order mark is ignored. On Windows, PowerShell 5.1's `>` and `Out-File`
 write UTF-16, which reads `unparseable_output`; use
 `Set-Content -LiteralPath $env:PANOPTEST_COUNTS_FILE -Value ...` instead.
 
@@ -385,14 +388,15 @@ older versions ignore. It reports:
   and a gap that is never generated again — its code deleted, or
   excluded — never closes.
 
-What `closed` cannot rule out: the fingerprint covers the whole tree, so a
-flaky test that passes after an unrelated edit also lands there, and so
-can a catch whose intervening evidence was lost — a sweep that timed out
-or recorded no observations, or a damaged or deleted day. A catch is a
-test *failing*, so a test that fails for no good reason counts too: any
-sweep that runs more than one mutant at once (`CARGO_MUTANTS_JOBS`, or
-`--jobs` in the suite's arguments) can load the machine enough to kill a
-test, so check such sweeps with `scripts/mutants-attribution.py`.
+What `closed` cannot rule out: the fingerprint covers the config root's
+whole subtree, so a flaky test that passes after an unrelated edit also
+lands there, and so can a catch whose intervening evidence was lost — a
+sweep that timed out or recorded no observations, or a damaged or deleted
+day. A catch is a test *failing*, so a test that fails for no good reason
+counts too: any sweep that runs more than one mutant at once
+(`CARGO_MUTANTS_JOBS`, or `--jobs` in the suite's arguments) can load the
+machine enough to kill a test, so check such sweeps with
+`scripts/mutants-attribution.py`.
 
 The counts show tests getting stronger, not bugs prevented: a gap is a
 place a bug could hide, not one that did.
@@ -437,9 +441,10 @@ changes a run's verdict or exit code.
 **Files.** One `YYYY-MM-DD.jsonl.gz` per UTC day, one JSON object per
 line: read them with `zcat`, `zgrep` or `zcat … | jq`. The current day
 grows one gzip member per run; a day two or more days old is recompressed
-in place as one stream (about 12x smaller than plain JSON). Nothing is
-deleted automatically — prune old days with `find -mtime` or cron if you
-want to. Deleting history changes the counts in both directions: a
+in place as one stream (about 12x smaller than plain JSON); a day holding
+damage is left as written. Nothing is deleted automatically — prune old
+days with `find -mtime` or cron if you want to. Deleting history changes
+the counts in both directions: a
 closure whose miss is gone is lost, and a gap open since before the cut is
 counted as found again on its next miss — and losing a miss in between
 can turn a flaky catch into `closed`.
@@ -447,17 +452,19 @@ can turn a flaky catch into `closed`.
 **Cost.** Before each mutation sweep panoptest takes a content
 fingerprint of the tree with git plumbing — no index refresh, no git
 objects written; clean filters run as for `git status`, so git-lfs may
-cache a changed LFS file — and asks cargo for the workspace root, about
-70 ms on a large repository, each query bounded at 30 s. It also reads
-the mutants config and nextest's `.config/nextest.toml` (regular files
-only, at most 1 MiB each) and hashes them with `git hash-object`, also
-bounded; after the sweep it reads cargo-mutants' `outcomes.json` (at most
-256 MiB) for the run's timing. A file that cannot be read that way is
-left out, never waited on. In a year of 50 sweeps and 200 other runs a day,
-the ledger is about 4 MB and `panoptest metrics` answers in about 0.2 s.
-The per-file results and timing add about 46% to a year's ledger (on a
-heavier synthetic year, with a whole-workspace sweep each week);
-`panoptest metrics` skips them when it reads.
+cache a changed LFS file — and asks cargo for the workspace root, both at
+once: about 70 ms on a large repository. It also reads the mutants config
+and nextest's `.config/nextest.toml` (regular files only, at most 1 MiB
+each) and hashes them with `git hash-object`. All these queries together
+take never more than 30 s; a sweep whose queries run out of that time runs
+as usual, but unrecorded, with one line on stderr. After the sweep it reads
+cargo-mutants' `outcomes.json` (at most 256 MiB) for the run's timing. A
+file that cannot be read that way is left out, never waited on. In a year
+of 50 sweeps and 200 other runs a day, the ledger is about 4 MB and
+`panoptest metrics` answers in about 0.2 s. The per-file results and
+timing add about 46% to a year's ledger (on a heavier synthetic year, with
+a whole-workspace sweep each week); `panoptest metrics` skips them when it
+reads.
 
 ## Stability
 
