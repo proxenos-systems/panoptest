@@ -307,6 +307,19 @@ mod tests {
         ));
     }
 
+    /// A counts path that cannot be removed stops the run: only a missing
+    /// file is fine. A directory there makes the removal fail on every OS.
+    #[test]
+    fn prepare_stops_when_the_counts_path_cannot_be_removed() {
+        let scratch = Scratch::outside_repo("declared-unremovable");
+        let artifacts = scratch.path().join("artifacts");
+        std::fs::create_dir_all(artifacts.join(COUNTS_FILE_NAME)).unwrap();
+        let mut env = BTreeMap::new();
+        let err = prepare(scratch.path(), &mut env).map(|_| ()).unwrap_err();
+        assert!(err.starts_with("failed to remove `"), "{err}");
+        assert!(env.is_empty());
+    }
+
     /// Only a regular file holds counts. A directory where the file should
     /// be reads as nothing (documentation more than proof: reading a
     /// directory fails anyway; the named-pipe tests pin the check).
