@@ -455,6 +455,9 @@ bounded; after the sweep it reads cargo-mutants' `outcomes.json` (at most
 256 MiB) for the run's timing. A file that cannot be read that way is
 left out, never waited on. In a year of 50 sweeps and 200 other runs a day,
 the ledger is about 4 MB and `panoptest metrics` answers in about 0.2 s.
+The per-file results and timing add about 46% to a year's ledger (on a
+heavier synthetic year, with a whole-workspace sweep each week);
+`panoptest metrics` skips them when it reads.
 
 ## Stability
 

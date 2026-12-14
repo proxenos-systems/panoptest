@@ -4,8 +4,9 @@
 > two adversarial review rounds (see "Review round 1" and "Review round
 > 2"); the round-2 fixes were not themselves reviewed. The maintainer
 > adopted every recommendation, D1(a) through D6(a), set M2's N at 52, and
-> settled the points the Phase 1 review raised (see "Phase 1 review").
-> The other measurement-gate thresholds are still open. Line numbers point
+> settled the points the Phase 1 review raised (see "Phase 1 review"),
+> among them M2's size limit, reset to the measured +45.6%. The other
+> measurement-gate thresholds are still open. Line numbers point
 > at the code on `feat/declared-counts` at `f9bc271`, which stacks on the
 > unmerged metrics ledger (PR #28).
 
@@ -485,8 +486,10 @@ this file under a dated "Measurements" section.
   maintainer's decision: keep 12 hex digits of each file id and seconds to
   the millisecond; give `panoptest metrics` a read that skips the per-file
   results and timing; and **reset the size limit to the trimmed ratio**,
-  measured again by the same method once those land. Both legs are
-  recorded apart under "Phase 1 review".
+  measured again by the same method once those land. **Measured again:**
+  +45.6%, now the size limit for this year (a change that grows it fails
+  M2), and `panoptest metrics` answers in 0.40 s, so the time leg is met.
+  Both measurements are recorded, each leg apart, under "Phase 1 review".
 - **M3. `--list` cost on a large workspace.** Plain `--list` on a large
   consumer workspace (about 1 s by the review's measurement). *Threshold:* ≤ 5 s; above
   it, cache the list by tree fingerprint.
@@ -760,3 +763,28 @@ without.
   `"timing":1e400`, say) is skipped by a full read but counted by
   `panoptest metrics`. The second measurement, at the commit that holds
   these changes, is recorded below with each leg apart.
+
+### Gate M2, second measurement (2026-12-13)
+
+With the decided changes in (12-hex file ids, millisecond seconds, the
+summary read), by the same method. The generator's only change is that
+it calls panoptest's own `short_id` and `millis`, so its entries are
+trimmed as `entry_for` trims them.
+
+- **Size: the new limit.** Without the Phase 1 fields, 8,268,391 bytes
+  (byte for byte the first measurement's); with them, 12,037,634: +45.6%.
+  The size limit is reset to this: a change that grows this year past
+  +45.6% fails M2.
+- **Time: met.** `panoptest metrics --json`, timed once the one-minute
+  load average had fallen below 5 (4.94 before the timings, 4.87 after).
+  With the fields, six runs: 0.62 s (cold), 0.41, 0.41, 0.40, 0.39 and
+  0.40 s; without: 0.35, 0.35, 0.33, 0.34, 0.35 and 0.35 s. The median of
+  the five warm runs is 0.40 s with and 0.35 s without (0.41 s and 0.35 s
+  over the first five), against ≤ 0.5 s. Peak memory is 204 MB both ways,
+  down from 263 MB with the full read. The two summaries are identical
+  apart from their directory.
+- **Method changes, named:** six runs per version with the first listed
+  as cold, and the generator's calls above.
+- **Mutation gate:** `self-mutants-diff` over these changes read `met`
+  (30 mutants: 27 caught, 0 missed, 3 unviable). The review's test fix
+  that followed touches only tests and docs, and needs no sweep.
