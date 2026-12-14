@@ -1388,13 +1388,14 @@ fn metrics_with_no_history_says_so() {
 #[test]
 fn a_metrics_fallback_beside_a_dot_git_is_announced() {
     let scratch = Scratch::new("core-metrics-fallback");
-    // By absolute path, in a literal string: no `PATH` lookup, no escapes.
-    let exe = env!("CARGO_BIN_EXE_panoptest");
+    // By absolute path, as a TOML string with any escapes it needs: no
+    // `PATH` lookup.
+    let exe = toml::Value::String(env!("CARGO_BIN_EXE_panoptest").into());
     std::fs::write(
         scratch.path().join("panoptest.toml"),
         format!(
             "schema = 1\n\n[metrics]\nenabled = true\n\n\
-             [suite.ok]\ncmd = ['{exe}', \"--version\"]\nparser = \"generic\"\n"
+             [suite.ok]\ncmd = [{exe}, \"--version\"]\nparser = \"generic\"\n"
         ),
     )
     .unwrap();
@@ -1446,12 +1447,12 @@ fn a_metrics_fallback_beside_a_dot_git_is_announced() {
 #[test]
 fn a_metrics_fallback_before_the_first_commit_is_announced() {
     let scratch = Scratch::new("core-metrics-no-commit");
-    let exe = env!("CARGO_BIN_EXE_panoptest");
+    let exe = toml::Value::String(env!("CARGO_BIN_EXE_panoptest").into());
     std::fs::write(
         scratch.path().join("panoptest.toml"),
         format!(
             "schema = 1\n\n[metrics]\nenabled = true\n\n\
-             [suite.ok]\ncmd = ['{exe}', \"--version\"]\nparser = \"generic\"\n"
+             [suite.ok]\ncmd = [{exe}, \"--version\"]\nparser = \"generic\"\n"
         ),
     )
     .unwrap();

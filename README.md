@@ -431,7 +431,10 @@ it cannot read, an ownership refusal), the default location falls back to
 `panoptest run` and `panoptest metrics` then warn on stderr, naming the
 `.git` they found, and the summary carries the same text as `warning`.
 `panoptest check` prints it once per member suite, like any other metrics
-message.
+message. The search for `.git` is the filesystem's, not git's: git's
+discovery limits, such as `GIT_CEILING_DIRECTORIES` and filesystem
+boundaries, do not stop it, so the warning can name an outer `.git` that git
+would not use for this tree.
 
 **Files.** One `YYYY-MM-DD.jsonl.gz` per UTC day, one JSON object per
 line: read them with `zcat`, `zgrep` or `zcat … | jq`. The current day

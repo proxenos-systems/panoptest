@@ -156,12 +156,15 @@ pub fn fallback_warning(
          yet, git missing, a configuration it cannot read, an ownership refusal): \
          metrics go to `{}`, apart from the repository's shared ledger",
         dot_git.display(),
-        default_dir(context).display()
+        resolve_partial(&default_dir(context)).display()
     ))
 }
 
 /// The nearest `.git` at or above `start` (a directory, or a linked
 /// worktree's file), found by the filesystem alone: git is what failed.
+/// This is not git's discovery: `GIT_CEILING_DIRECTORIES` and filesystem
+/// boundaries do not stop it, so it can find an outer `.git` that git
+/// would not use for this tree.
 fn dot_git_at_or_above(start: &Path) -> Option<PathBuf> {
     start
         .ancestors()
@@ -1625,14 +1628,15 @@ pub fn fit(summary: &mut Summary, cap: usize) {
     while json_len(summary) > cap && summary.suites.pop().is_some() {}
     // What is left can only overflow on pathological ledger contents —
     // very long paths, or strings read from a damaged line. Shorten the
-    // paths, then drop what the ledger alone supplied.
+    // paths, and the warning to its start, which names the `.git` and the
+    // cause; then drop what the ledger alone supplied.
     if json_len(summary) > cap {
         summary.metrics_dir = tail(&summary.metrics_dir, KEPT_PATH_CHARS);
         summary.repo = tail(&summary.repo, KEPT_PATH_CHARS);
         summary.warning = summary
             .warning
             .as_deref()
-            .map(|warning| tail(warning, KEPT_PATH_CHARS));
+            .map(|warning| head(warning, KEPT_PATH_CHARS));
     }
     if json_len(summary) > cap {
         summary.instrument_errors.clear();
@@ -1648,6 +1652,14 @@ const KEPT_PATH_CHARS: usize = 256;
 fn tail(text: &str, keep: usize) -> String {
     match text.char_indices().rev().nth(keep) {
         Some((at, cut)) => format!("…{}", &text[at + cut.len_utf8()..]),
+        None => text.to_string(),
+    }
+}
+
+/// The first `keep` characters of `text`, with `…` marking a cut.
+fn head(text: &str, keep: usize) -> String {
+    match text.char_indices().nth(keep) {
+        Some((at, _)) => format!("{}…", &text[..at]),
         None => text.to_string(),
     }
 }
@@ -2235,6 +2247,22 @@ mod tests {
         std::fs::remove_dir(tree.join(".git")).unwrap();
         std::fs::write(tree.join(".git"), "gitdir: /elsewhere\n").unwrap();
         assert!(fallback_warning(&on_default(), None, &silent).is_some());
+
+        // A linked `.panoptest`: the warning names where metrics are written,
+        // the directory `locate_dir` returns, not the link's spelling.
+        #[cfg(unix)]
+        {
+            let store = base.join("store");
+            std::fs::create_dir(&store).unwrap();
+            std::os::unix::fs::symlink(&store, nested.join(".panoptest")).unwrap();
+            let located = locate_dir(&on_default(), None, &silent).unwrap();
+            assert_eq!(located, store.join("metrics"));
+            let warning = fallback_warning(&on_default(), None, &silent).unwrap();
+            assert!(
+                warning.contains(&format!("`{}`", text(&located))),
+                "{warning}"
+            );
+        }
     }
 
     #[test]
@@ -3210,13 +3238,24 @@ mod tests {
         assert_eq!(tail("", 2), "");
     }
 
+    #[test]
+    fn head_keeps_the_start_and_marks_a_cut() {
+        assert_eq!(head("abcd", 3), "abc…");
+        assert_eq!(head("abc", 3), "abc");
+        assert_eq!(head("ééa", 2), "éé…");
+        assert_eq!(head("", 2), "");
+    }
+
     /// The cap holds whatever the ledger contains: paths are shortened
-    /// first, and only then is what the ledger alone supplied dropped.
+    /// first (the warning keeps its start, which names the cause), and only
+    /// then is what the ledger alone supplied dropped.
     #[test]
     fn fit_honours_the_cap_on_pathological_contents() {
         let mut long = summarize(&Ledger::default(), Path::new("/m"), &shared(), None);
         long.metrics_dir = "d".repeat(9000);
         long.repo = "r".repeat(300);
+        let cause = "`/w/.git` exists, but git gave no answer about this tree";
+        long.warning = Some(format!("{cause}: metrics go to `{}`", "d".repeat(9000)));
         long.instrument_errors = counts(&[(&"e".repeat(2000), 1)]);
         long.first = Some(at(1));
         long.last = Some(at(2));
@@ -3230,10 +3269,14 @@ mod tests {
         let mut shortened = long.clone();
         shortened.metrics_dir = tail(&long.metrics_dir, KEPT_PATH_CHARS);
         shortened.repo = tail(&long.repo, KEPT_PATH_CHARS);
+        shortened.warning = long.warning.as_deref().map(|w| head(w, KEPT_PATH_CHARS));
         let mut cut = long.clone();
         fit(&mut cut, json_len(&shortened));
         assert_eq!(cut, shortened);
         assert_eq!(cut.metrics_dir.chars().count(), KEPT_PATH_CHARS + 1);
+        let warning = cut.warning.as_deref().unwrap();
+        assert!(warning.starts_with(cause), "{warning}");
+        assert_eq!(warning.chars().count(), KEPT_PATH_CHARS + 1);
 
         // And when it is not, the ledger-supplied strings go too.
         let mut starved = long.clone();
