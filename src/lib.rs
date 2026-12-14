@@ -7,7 +7,17 @@
 //! (`Met | Violated | InstrumentError`) backed by structural evidence; "the
 //! instrument did not actually measure anything" is a first-class outcome
 //! that can never masquerade as success — or as failure. The frozen design
-//! lives in `docs/design/kickoff-v0.md`.
+//! lives in the repository's [`docs/design/kickoff-v0.md`].
+//!
+//! [`docs/design/kickoff-v0.md`]: https://github.com/proxenos-systems/panoptest/blob/main/docs/design/kickoff-v0.md
+//!
+//! # This library is internal
+//!
+//! The crate is published for its `panoptest` binary. This Rust API is
+//! internal and unstable: any of it may change or go away in any 0.x
+//! release, without a deprecation period. Do not depend on it. The frozen
+//! surfaces are the binary's, and the README's "Stability" section lists
+//! them.
 
 pub mod cli;
 pub mod config;

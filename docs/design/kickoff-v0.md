@@ -5,6 +5,16 @@
 > Sections marked **FROZEN** are contract; changing one is a deliberate
 > decision recorded in this file, not a refactor.
 
+## v0.6 packaging amendment — 2026-12-14
+
+Not a contract change. It supersedes the clause of the "After v0.1.0"
+milestone below that says `publish = false` comes off only at the public
+flip:
+
+- **`publish = true` lands ahead of the public-flip go/no-go**, so that CI
+  can dry-run the package (`cargo publish --dry-run`). The flag publishes
+  nothing by itself; the crates.io publish is still that go/no-go.
+
 ## v0.6 contract amendments — 2026-10-28
 
 Records stay `schema = 1`; the addition is additive. It supersedes
