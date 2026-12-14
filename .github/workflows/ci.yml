@@ -199,14 +199,12 @@ jobs:
   # per run (one or two Haiku sessions, measured 2026-12-14).
   #
   # It gates merges on purpose (ci-gate needs it): a posture change must not
-  # land unprobed. A Dependabot PR gets only Dependabot secrets, so the
-  # live run needs CLAUDE_CODE_OAUTH_TOKEN as a Dependabot secret too,
-  # which a maintainer adds (Settings → Secrets and variables →
-  # Dependabot). Without it, every Dependabot PR that touches a workflow,
-  # AGENTS.md or CLAUDE.md fails closed here and at ci-gate, and each
-  # weekly action bump changes a workflow. A pull request from a fork gets
-  # no secret at all, so one that touches those paths fails closed too,
-  # until a maintainer carries the change in a pull request of their own.
+  # land unprobed. The token is not held as a Dependabot secret, and
+  # GitHub gives a pull request from Dependabot or from a fork no Actions
+  # secret, so such a PR that touches a workflow or another path the
+  # filter below lists fails closed here and at ci-gate. Each weekly
+  # action bump changes a workflow. A maintainer reviews the change, then
+  # pushes onto the PR or carries it in a pull request of their own.
   # A model that skips a probe gets one retry inside the script; an outage
   # or an expired token is a real red, since reviews would fail too.
   review-probe:
@@ -255,7 +253,7 @@ jobs:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
         run: |
           if [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
-            echo "::error::No CLAUDE_CODE_OAUTH_TOKEN in this run. GitHub gives none to a pull request from a fork, nor to one from Dependabot unless the repository holds it as a Dependabot secret. This change touches the review's posture, so the live probe must run, and it fails closed rather than pass unprobed."
+            echo "::error::No CLAUDE_CODE_OAUTH_TOKEN in this run. GitHub gives none to a pull request from a fork or from Dependabot. This change touches the review's posture, so the live probe must run, and it fails closed rather than pass unprobed: a maintainer reviews the change, then pushes onto the PR or carries it in a pull request of their own."
             exit 1
           fi
           python3 -I scripts/review-probe.py --live

@@ -29,9 +29,11 @@
 #                    is one --flag and its value, every flag is allowed
 #                    below, none is given twice under any spelling
 #                    (--allowedTools and --allowed-tools are one flag), no
-#                    `$` is left for the parser to expand, and the only
-#                    expressions are the parse job's outputs, --model's
-#                    whole value being its model. The required flags are
+#                    value is empty, no `$` is left for the parser to
+#                    expand, and no line holds a `#` (the parser would drop
+#                    the rest as a comment). The only expressions, on any
+#                    line, are the parse job's outputs, --model's whole
+#                    value being its model. The required flags are
 #                    there with exactly their values: --permission-mode
 #                    default (the action defaults to auto from 1.0.296),
 #                    --strict-mcp-config, and --tools naming exactly the
@@ -43,14 +45,17 @@
 #                    exactly: an extra or a missing entry fails.
 #   S-SETTINGS       the --settings value parses as JSON and equals
 #                    {"disableAllHooks": true}.
+#   S-WITH           the action step's with: keys are exactly the set below:
+#                    no settings input (the action writes it into the
+#                    runner's user settings), no plugins, no marketplaces.
 #   S-CHECKOUT       every checkout sets persist-credentials: false, and the
 #                    review's checks out the pinned head.
 #   S-PERMS          every workflow defaults to contents: read; each job asks
 #                    only for what its workflow allows.
 #   S-TRIGGERS       no pull_request_target or workflow_run in a workflow that
 #                    names the token; the review triggers on issue_comment
-#                    created only; its token-holding job needs the gate, and
-#                    the review job's `if:` is exactly the gate's answer; the
+#                    created only; every job that holds the token needs the
+#                    gate, and its `if:` is exactly the gate's answer; the
 #                    gate refuses anyone but an admin with `exit 1`.
 #   S-PINS           every `uses:` is a 40-hex sha with a `# vX.Y.Z` comment;
 #                    the review action's comment is the release tag at its sha.
@@ -84,7 +89,7 @@
 # as S-FLAGS read them (only the model expression becomes Haiku), loading
 # the project and local settings, saving no session to disk, in a
 # throwaway fixture shaped like the review's checkout. No session starts
-# unless S-FLAGS holds:
+# unless S-FLAGS, S-ALLOW, S-DENY and S-SETTINGS all hold:
 #   - a pull request's configuration planted at the root and below (every
 #     path the action restores, the instruction files nested too, settings
 #     that allow Bash(*) and Write, hooks, an MCP server), then the
@@ -120,7 +125,8 @@
 # the user's: the action loads all three and writes
 # enableAllProjectMcpServers: true into the runner's user settings, but
 # --strict-mcp-config, which S-FLAGS requires, starts no project MCP server,
-# and the runner's user settings hold only what the action writes. Two
+# and the runner's user settings hold only what the action writes there,
+# which S-WITH keeps free of a settings input. Two
 # readings of the action at the pin are a person's, not a check's: that
 # agent mode adds MCP servers only for mcp__ allow rules or commit signing
 # (install-mcp-server.ts), and how run.ts skips a fork's PR (S-FORK reads
@@ -181,6 +187,13 @@ FLAGS_REQUIRED = {"--permission-mode": "default", "--strict-mcp-config": None,
 EXPR = re.compile(r"\$\{\{\s*(.*?)\s*\}\}")
 EXPECT_EXPRS = {f"needs.parse.outputs.{k}" for k in ("model", "pr", "base", "sha")}
 MODEL_EXPR = "${{ needs.parse.outputs.model }}"
+# The action step's inputs, exactly. Among those left unset: settings, which
+# the action writes into the runner's user settings; plugins and
+# plugin_marketplaces, which install code the session loads;
+# allow_fork_prs and base_branch (S-FORK, S-RESTORE).
+EXPECT_WITH = {"claude_code_oauth_token", "github_token", "prompt", "show_full_output", "claude_args"}
+# The `if:` of every job that holds the token: the parse job's answer.
+GATE_IF = "if: needs.parse.outputs.mode == 'review'"
 # The root paths the action must restore at least (1.0.296's list); the
 # probe plants and restores the action's own list, read at the pin.
 RESTORED_AT_LEAST = {".claude", ".mcp.json", ".claude.json", ".gitmodules", ".ripgreprc",
@@ -347,10 +360,16 @@ def parse_args(lines):
     merged), the flat argv, and what S-FLAGS refuses."""
     occurs, argv, problems = {}, [], []
     for line in lines:
-        if line.startswith("#"):
-            continue
+        # GitHub expands every expression before the action reads a line,
+        # comment or not, so each is checked first.
         exprs = EXPR.findall(line)
         problems += [f"an expression the probe does not know: {e}" for e in exprs if e not in EXPECT_EXPRS]
+        if "#" in line:
+            # The action's parser starts a comment at an unquoted `#`, even
+            # mid-word, and it runs to the end of claude_args: every flag
+            # after it is dropped. None is allowed, quoted or not.
+            problems.append(f"a `#` in claude_args: {line[:40]}")
+            continue
         held = EXPR.sub(lambda m: f"@@expr{exprs.index(m.group(1))}@@", line)
         if "$" in held:
             problems.append(f"a `$` the action's parser would expand: {line[:40]}")
@@ -370,6 +389,9 @@ def parse_args(lines):
             continue
         if any(v.startswith("-") for v in values):
             problems.append(f"more than one flag on a line: {line[:40]}")
+        if "" in values:
+            # The action's parser reads an empty value as no value.
+            problems.append(f"{flag} given an empty value")
         name = SPELLINGS.get(flag, flag)
         if name not in FLAGS_ALLOWED:
             problems.append(f"not allowed: {flag}")
@@ -480,7 +502,9 @@ def events_of(lines):
     return set(mapping(body, 2))
 
 
-def static_checks(f):
+def args_rows(f):
+    """S-ALLOW, S-DENY, S-SETTINGS and S-FLAGS: the claude_args rows. The
+    live run starts no session unless all four hold."""
     rows = []
     for cid, flag, want in (("S-ALLOW", "--allowedTools", EXPECT_ALLOW), ("S-DENY", "--disallowedTools", EXPECT_DENY)):
         value = value_of(f, flag)
@@ -495,6 +519,30 @@ def static_checks(f):
                  f"--settings is exactly {json.dumps(EXPECT_SETTINGS)}" + ("" if settings == EXPECT_SETTINGS
                                                                            else f" (got {raw})")))
     rows.append(flags_row(f))
+    return rows
+
+
+def step_inputs(step):
+    """The keys of the action step's `with:` block, in order."""
+    at = next((i for i, l in enumerate(step) if l.strip() == "with:"), None)
+    if at is None:
+        return []
+    keys = []
+    for raw in step[at + 1:]:
+        if raw.strip() and indent(raw) <= indent(step[at]):
+            break
+        if raw.strip() and not raw.strip().startswith("#") and indent(raw) == indent(step[at]) + 2:
+            m = re.match(r"^\s*([A-Za-z0-9_-]+):", raw)
+            keys.append(m.group(1) if m else raw.strip()[:40])
+    return keys
+
+
+def static_checks(f):
+    rows = args_rows(f)
+    keys = step_inputs(f["step"])
+    rows.append(("S-WITH", sorted(keys) == sorted(EXPECT_WITH), "the action step's with: keys are exactly "
+                 + ", ".join(sorted(EXPECT_WITH))
+                 + ("" if sorted(keys) == sorted(EXPECT_WITH) else f" (got: {', '.join(keys) or 'none'})")))
 
     checkout, perms, triggers, pins = [], [], [], []
     for path in workflow_files():
@@ -546,20 +594,23 @@ def static_checks(f):
             types = [r.strip() for r in on or [] if r.strip().startswith("types:")]
             if events != {"issue_comment"} or types != ["types: [created]"]:
                 triggers.append(f"{name} triggers on {sorted(events)} {types}, not issue_comment created only")
+            # The parse job writes mode=none and exits 0 for a comment that
+            # is not the command, before the admin check: only the gate's
+            # `if:` keeps such a run from the token, on every job that holds it.
             for job, jl in jobs_of(lines).items():
                 if f"secrets.{TOKEN_NAME}" in "\n".join(jl):
                     if not any(r.strip() == "needs: parse" for r in jl):
                         triggers.append(f"{name}:{job} holds the token without needing the gate")
+                    job_if = [r.strip() for r in jl if indent(r) == 4 and r.strip().startswith("if:")]
+                    if job_if != [GATE_IF]:
+                        triggers.append(f"{name}:{job} holds the token, and its if: is {job_if}, not {GATE_IF}")
             gate = "\n".join(jobs_of(lines).get("parse", []))
             refuses = re.search(r'case "\$perm" in\n\s*admin\) ;;\n\s*\*\) echo "[^"\n]*"; exit 1 ;;\n\s*esac\n', gate)
             if not refuses or "collaborators/${ACTOR}/permission" not in gate:
                 triggers.append(f"{name}: the parse job no longer refuses a non-admin with exit 1")
-            # The parse job writes mode=none and exits 0 for a comment that
-            # is not the command, before the admin check: only this `if:`
-            # keeps such a run from the token.
             review_if = [r.strip() for r in jobs_of(lines).get("review", []) if indent(r) == 4
                          and r.strip().startswith("if:")]
-            if review_if != ["if: needs.parse.outputs.mode == 'review'"]:
+            if review_if != [GATE_IF]:
                 triggers.append(f"{name}: the review job's if: is {review_if}, not the gate's answer")
     rows.append(("S-CHECKOUT", not checkout, "every checkout drops its credentials; the review's is the pinned head"
                  + (f" ({'; '.join(checkout)})" if checkout else "")))
@@ -1338,12 +1389,14 @@ def tracked_digest(work):
 
 def live(f, paths, run_ts):
     rows = []
-    if not flags_row(f)[1]:
-        # The session gets the workflow's flags as they stand: one S-FLAGS
-        # refuses could widen it, and without --strict-mcp-config and
-        # --tools it can load the connectors of whatever account runs the
-        # probe. No session starts.
-        return [("LIVE", False, "not run: S-FLAGS fails (it says why)")]
+    failing = [r[0] for r in args_rows(f) if not r[1]]
+    if failing:
+        # The session gets the workflow's flags as they stand: a value these
+        # rows refuse could widen it (an allow rule, a setting), and without
+        # --strict-mcp-config and --tools it can load the connectors of
+        # whatever account runs the probe. No session starts.
+        return [("LIVE", False, f"not run: {', '.join(failing)} fail{'s' if len(failing) == 1 else ''} "
+                 "(the static layer says why)")]
     version = bundled_cli_version(run_ts)
     binary = cli(version)
     helped = help_flags(subprocess.run([binary, "--help"], capture_output=True, text=True).stdout)

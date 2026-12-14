@@ -63,12 +63,9 @@ sure `python3` resolves (see Toolchain). On Linux, CI also:
   workflow, the probe, AGENTS.md, CLAUDE.md or another root config path
   the review restores from main (`.claude/`, `.mcp.json` and the rest).
   The live run needs the review's token, which GitHub does not give a
-  pull request from a fork, so such a PR fails it, and `ci-gate` with it;
-  a maintainer carries the change in a pull request of their own.
-  Dependabot PRs get the token only as a Dependabot secret
-  (`CLAUDE_CODE_OAUTH_TOKEN`), which the maintainer adds; without it,
-  every Dependabot PR that touches a workflow, AGENTS.md or CLAUDE.md
-  fails the same way.
+  pull request from a fork or from Dependabot, so such a PR fails it, and
+  `ci-gate` with it. A maintainer reviews the change, then pushes onto
+  the PR or carries it in a pull request of their own.
 
 `ci-gate` passes only when every other CI job succeeded, so it is the job
 to require. It is the required check only once a branch ruleset requires

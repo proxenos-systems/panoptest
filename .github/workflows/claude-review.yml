@@ -13,8 +13,10 @@
 # commenters never start a runner. The gate itself is the parse step's
 # repository-permission check, admin only. It fails without replying, so
 # nobody else can make the bot comment. Widen it to `admin|write` for
-# maintainers; never to the CONTRIBUTOR association, which any author of a
-# merged PR has, and which would let outsiders spend the review token.
+# maintainers (scripts/review-probe.py's S-TRIGGERS pins admin only, so
+# the probe changes with it); never to the CONTRIBUTOR association, which
+# any author of a merged PR has, and which would let outsiders spend the
+# review token.
 #
 # Pull requests from forks get no Claude review: the pinned action skips
 # them before it checks anything out (its `allow_fork_prs` input is left
@@ -397,10 +399,11 @@ jobs:
       # after the prefix) through, which names a format, not a key. A
       # withheld review's text is neither posted nor printed.
       #
-      # The action sets its conclusion output only after a session that
-      # succeeds (a failed one throws first), so a failed, skipped or
-      # never-started step has none. The step's own outcome stands in for
-      # it, and an empty token is named as the cause.
+      # The action sets its conclusion output after a session that
+      # succeeds, and to `failure` when the step is cancelled or times out
+      # (its cancel handler). A session that fails throws first, so a
+      # failed, skipped or never-started step has none. The step's own
+      # outcome stands in for it, and an empty token is named as the cause.
       - name: Post the review
         if: always()
         env:
