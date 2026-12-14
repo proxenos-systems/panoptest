@@ -67,8 +67,11 @@ panoptest treats a test run as an **instrument reading**, not a text stream.
   panoptest has caught: instrument errors that would have read green, and
   missed mutants later caught after the code changed. See
   [Metrics](#metrics-experimental).
-- **Parsers** — cargo-nextest, cargo-mutants, and a generic exit-code parser
-  (which honestly marks its verdicts as weak evidence). Recognized nextest
+- **Parsers** — cargo-nextest, cargo-mutants, a generic exit-code parser
+  (which honestly marks its verdicts as weak evidence), and a declared
+  parser for a script that writes its own test counts (see
+  [A suite that judges its own result](#a-suite-that-judges-its-own-result)).
+  Recognized nextest
   commands receive a per-run JUnit/store configuration, so concurrent runs
   cannot consume each other's reports. A suite that does not build, or whose
   test binaries cannot be listed, reads `build_failed` or `list_failed`
@@ -162,6 +165,65 @@ kills the tool's process group and records `instrument_error` with reason
 scratch space elsewhere (cargo-mutants' build copies under `$TMPDIR` are not
 counted), and retention still counts runs, not bytes.
 
+### A suite that judges its own result
+
+A script that runs tests its own way — a simulator, a device, a
+splice-and-check harness — can use `parser = "generic"`, but then panoptest
+sees only its exit code. The verdict has no counts, its evidence reads
+`weak`, and nothing in the record shows that a test was selected and ran,
+as opposed to the script running nothing and exiting non-zero. Citing such
+a run means reading the script's own count line out of its `stdout.log`.
+
+`parser = "declared"` lets the script hand its counts to the verdict
+instead:
+
+```toml
+[suite.discriminate]
+cmd = ["scripts/discriminate.sh", "{test}"]
+params = ["test"]
+parser = "declared"
+expect = "fail"               # pass | fail  (default: pass)
+```
+
+Before the run starts, panoptest names a fresh file in the environment
+variable `PANOPTEST_COUNTS_FILE` (`artifacts/counts.json` in the run's
+directory, an absolute path). The script writes exactly two keys there and
+exits the way a test runner does — 0 when no test failed, non-zero when one
+did — leaving the judging to panoptest:
+
+```sh
+# ...run the tests, counting how many ran and how many failed...
+printf '{"run": %d, "failed": %d}\n' "$run" "$failed" > "$PANOPTEST_COUNTS_FILE"
+[ "$failed" -eq 0 ]
+```
+
+The counts are then judged like nextest's, with strong evidence:
+`expect = "pass"` is met when tests ran and none failed, `expect = "fail"`
+when tests ran and at least one failed, and a run of zero tests is
+`instrument_error` (`zero_selected`) under either, whatever the exit code
+(runners commonly exit non-zero when nothing is selected). The rest fails
+closed, as `instrument_error`, never as evidence:
+
+| What happened | Reason |
+|---|---|
+| no file, something other than a regular file (a directory, a named pipe, a symbolic link), or one that is not exactly `{"run": <n>, "failed": <n>}` with `failed <= run` (extra keys, a missing key, negative or non-integer numbers, more than 4 KiB) | `unparseable_output` |
+| the exit disagrees with the counts: 0 with a failure, non-zero with tests run and none failed, or killed by a signal (on Unix; on Windows a crash's exit code cannot be told from the script's own) | `tool_error` |
+
+So a script that hits a fault of its own — a missing simulator, a build that
+did not finish — should exit without writing the file. The file stays in
+the run's `artifacts/`, readable with `get_output` (`stream: "artifact"`,
+`path: "counts.json"`). A declared run's violations list no test names, and
+its counts always read `skipped: 0`: the file has no way to report skips,
+so that zero is not a measurement.
+
+panoptest sets `PANOPTEST_COUNTS_FILE` itself, over any value in the
+suite's `env` table or the inherited environment. Only the file's own name
+is checked for a link: a script that replaces `artifacts/` with a link is
+not refused. The file must be UTF-8
+(or plain ASCII) JSON; one leading byte-order mark is ignored. On Windows, PowerShell 5.1's `>` and `Out-File`
+write UTF-16, which reads `unparseable_output`; use
+`Set-Content -LiteralPath $env:PANOPTEST_COUNTS_FILE -Value ...` instead.
+
 ## Exit codes (frozen)
 
 | Code | Meaning |
@@ -252,6 +314,7 @@ and a `path` relative to `artifacts/`:
 | `heartbeat` | refreshed every 30 s while the run's supervisor lives; an unfinished run whose heartbeat is over two minutes old, by the store filesystem's clock, reads `interrupted` |
 | `prune-candidate` | left by the automatic prune (at each run start) on first finding a heartbeat stale; the run is deleted only if a later prune finds the heartbeat unchanged |
 | `artifacts/nextest/panoptest_isolated/junit.xml` | the JUnit report of a recognized `cargo nextest run`, failure messages included |
+| `artifacts/counts.json` | the counts a declared suite wrote |
 | `artifacts/mutants.out/` | cargo-mutants' own output: `missed.txt`, `caught.txt`, `timeout.txt`, `unviable.txt`, `outcomes.json`, per-mutant `log/` |
 
 The server resolves the registry per call: a `--root` pinned at launch
@@ -388,7 +451,8 @@ Until 1.0, these surfaces are frozen — they change only additively, and
 every addition is named in the [changelog](CHANGELOG.md):
 
 - the exit codes above;
-- the registry format, `schema = 1`;
+- the registry format, `schema = 1`, including the declared parser's
+  `PANOPTEST_COUNTS_FILE` variable and its two-key counts file;
 - the verdict vocabulary: `met` / `violated` / `instrument_error`, and the
   `reason` strings (new reasons may be added);
 - the MCP tool names, their parameters and their response shapes, and the
@@ -419,7 +483,8 @@ endpoint, with deterministic pre-trimming.
 
 panoptest is Rust-first: its structural parsers read cargo-nextest and
 cargo-mutants, and anything else runs through a generic exit-code parser
-that marks its verdicts as weak evidence. What it adds:
+that marks its verdicts as weak evidence, or hands over its own test counts
+through the declared parser. What it adds:
 
 - **"The instrument measured nothing" is a verdict.** Zero tests
   selected, zero mutants generated, a baseline already failing: each reads

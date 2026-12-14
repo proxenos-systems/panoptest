@@ -434,6 +434,13 @@ Decided: `expect = "fail"` is **refused at config-load** on
 honestly serve the discriminate contract. Revisit only with a real consumer
 in hand.
 
+Amended 2026-11-18, with a consumer in hand: `parser = "declared"` (a
+script writes `{"run", "failed"}` to the file named in
+`PANOPTEST_COUNTS_FILE`) proves selection, so `expect = "fail"` is accepted
+with it. Its exit must agree with the counts (0 iff no failure; any exit
+when no test ran); generic is unchanged. See the README, "A suite that
+judges its own result".
+
 ## FROZEN — registry: `panoptest.toml` (schema 1)
 
 Lives at the consuming repo's root.
@@ -444,7 +451,7 @@ schema = 1
 [suite.mutants-crate]
 cmd = ["cargo", "mutants", "-p", "{package}", "--test-tool=nextest"]
 params = ["package"]          # every {param} used in cmd must be declared
-parser = "mutants"            # mutants | nextest | generic   (required)
+parser = "mutants"            # mutants | nextest | generic | declared (required)
 expect = "all-caught"         # pass | fail | all-caught      (default: pass)
 timeout = "45m"               # optional wall-clock cap → InstrumentError(timeout)
 env = { CARGO_TERM_COLOR = "never" }   # optional, merged over inherited env
@@ -536,6 +543,10 @@ with the rmcp SDK. Pin rmcp to an exact version at M3 start (it is pre-1.0).
   Both paths fixture-pinned. Either path yields the selected-count that
   powers `zero_selected` honesty.
 - **`generic`**: exit code + bounded output tail; evidence tier `weak`.
+- **`declared`** (added 2026-11-18): reads `{"run", "failed"}` from the
+  file panoptest names in `PANOPTEST_COUNTS_FILE`; evidence tier `strong`;
+  exit must agree with the counts (0 iff no failure; any exit when no test
+  ran). README, "A suite that judges its own result".
 
 ## Honesty tests (must exist; most are M2)
 

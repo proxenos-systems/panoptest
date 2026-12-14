@@ -412,6 +412,125 @@ fn run_generic_failing_cmd_is_violated() {
     assert_eq!(json["verdict"]["evidence"], "weak");
 }
 
+/// A `[suite.<name>]` table for a declared suite whose command writes
+/// `counts` (when given) to the file panoptest names, then exits `exit`.
+/// POSIX `sh` elsewhere; PowerShell on Windows, building the JSON's double
+/// quotes from `[char]34` so no `"` crosses the Windows command line.
+fn declared_suite(name: &str, expect: &str, counts: Option<&str>, exit: i32) -> String {
+    let argv: Vec<String> = if cfg!(windows) {
+        let write = counts
+            .map(|json| {
+                assert!(!json.contains(['Q', '\'']), "{json}");
+                format!(
+                    "Set-Content -LiteralPath $env:PANOPTEST_COUNTS_FILE -Value ('{}'.Replace('Q', [string][char]34)); ",
+                    json.replace('"', "Q")
+                )
+            })
+            .unwrap_or_default();
+        vec![
+            "powershell".into(),
+            "-NoProfile".into(),
+            "-Command".into(),
+            format!("{write}exit {exit}"),
+        ]
+    } else {
+        let write = counts
+            .map(|json| format!("printf '%s' '{json}' > \"$PANOPTEST_COUNTS_FILE\"; "))
+            .unwrap_or_default();
+        vec!["sh".into(), "-c".into(), format!("{write}exit {exit}")]
+    };
+    // panoptest's template escape for literal braces, then a JSON array of
+    // ASCII strings, which is also a TOML array.
+    let argv: Vec<String> = argv
+        .into_iter()
+        .map(|arg| arg.replace('{', "{{").replace('}', "}}"))
+        .collect();
+    format!(
+        "[suite.{name}]\ncmd = {}\nparser = \"declared\"\nexpect = \"{expect}\"\n",
+        serde_json::to_string(&argv).unwrap()
+    )
+}
+
+/// A suite that runs tests its own way hands panoptest its counts in the
+/// file named by `PANOPTEST_COUNTS_FILE`; the verdict judges them against
+/// the command's exit, and anything else reads as an instrument error.
+#[test]
+fn run_declared_suite_judges_the_counts_it_wrote() {
+    let scratch = Scratch::new("run-declared");
+    let suites = [
+        declared_suite("clean", "pass", Some(r#"{"run": 2, "failed": 0}"#), 0),
+        declared_suite("silent", "pass", None, 0),
+        declared_suite("contradicts", "pass", Some(r#"{"run": 1, "failed": 1}"#), 0),
+        declared_suite("caught", "fail", Some(r#"{"run": 1, "failed": 1}"#), 1),
+        declared_suite("survived", "fail", Some(r#"{"run": 2, "failed": 0}"#), 0),
+        declared_suite("nothing", "fail", Some(r#"{"run": 0, "failed": 0}"#), 0),
+    ];
+    write_registry(scratch.path(), &suites.join("\n"));
+    let run = |suite: &str| {
+        let out = bin()
+            .args(["run", suite, "--json"])
+            .current_dir(scratch.path())
+            .output()
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("{suite}: {e}\n{}", String::from_utf8_lossy(&out.stderr)));
+        (out.status.code(), json)
+    };
+    let verdict = |json: &serde_json::Value| {
+        (
+            json["verdict"]["kind"].as_str().unwrap().to_string(),
+            json["verdict"]["reason"].as_str().map(str::to_string),
+        )
+    };
+
+    let (code, json) = run("clean");
+    assert_eq!(code, Some(0), "{json}");
+    assert_eq!(verdict(&json), ("met".into(), None));
+    assert_eq!(json["verdict"]["evidence"], "strong");
+    assert_eq!(json["verdict"]["counts"]["tests"]["run"], 2);
+    assert_eq!(json["verdict"]["counts"]["tests"]["passed"], 2);
+    assert_eq!(json["verdict"]["counts"]["tests"]["failed"], 0);
+    // The file the command wrote stays with the run as its evidence.
+    let id = json["run_id"].as_str().unwrap();
+    let kept = scratch
+        .path()
+        .join(".panoptest/runs")
+        .join(id)
+        .join("artifacts/counts.json");
+    let kept = std::fs::read_to_string(&kept).unwrap();
+    assert!(kept.contains(r#""run": 2"#), "{kept}");
+
+    let (code, json) = run("silent");
+    assert_eq!(code, Some(4), "{json}");
+    assert_eq!(
+        verdict(&json),
+        ("instrument_error".into(), Some("unparseable_output".into()))
+    );
+
+    let (code, json) = run("contradicts");
+    assert_eq!(code, Some(4), "{json}");
+    assert_eq!(
+        verdict(&json),
+        ("instrument_error".into(), Some("tool_error".into()))
+    );
+
+    let (code, json) = run("caught");
+    assert_eq!(code, Some(0), "{json}");
+    assert_eq!(verdict(&json), ("met".into(), None));
+    assert_eq!(json["verdict"]["counts"]["tests"]["failed"], 1);
+
+    let (code, json) = run("survived");
+    assert_eq!(code, Some(2), "{json}");
+    assert_eq!(verdict(&json), ("violated".into(), None));
+
+    let (code, json) = run("nothing");
+    assert_eq!(code, Some(4), "{json}");
+    assert_eq!(
+        verdict(&json),
+        ("instrument_error".into(), Some("zero_selected".into()))
+    );
+}
+
 #[test]
 fn check_runs_members_in_order_and_stops_at_first_failure() {
     let scratch = Scratch::new("check-fail-fast");

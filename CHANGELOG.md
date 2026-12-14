@@ -49,6 +49,23 @@ First-run fixes ahead of the first public release. Records stay
   one line on stderr.
 - New dependency: `flate2` (pure-Rust backend), for the metrics files.
 
+- New parser `declared`, for a suite whose own script runs the tests: it
+  was limited to `generic`, which records no counts and grades `weak`.
+  panoptest names a fresh file in `PANOPTEST_COUNTS_FILE`
+  (`artifacts/counts.json` in the run directory); the script writes
+  `{"run": N, "failed": M}` there and exits 0 when no test failed, non-zero
+  when one did. The counts are judged like nextest's, with strong evidence
+  and `zero_selected` at zero tests, whatever the exit code. A missing or
+  malformed file, or one that is not a regular file (a named pipe is
+  refused without waiting on it, tested on Unix; a symbolic link is
+  refused), reads `unparseable_output`, and an exit that disagrees with the
+  counts reads `tool_error`, as does a run killed by a signal on Unix. The
+  parser name, the variable and the two-key file are frozen with
+  `schema = 1`; a registry that uses `declared` does not load in 0.5 or
+  earlier.
+- `expect = "fail"` is accepted with `parser = "declared"`, whose counts
+  prove selection. It is still refused with `generic`.
+
 - Reading a tree's state (its `dirty` flag, before every run and for
   `panoptest metrics`) no longer refreshes git's index: the `git status`
   behind it runs with `GIT_OPTIONAL_LOCKS=0`, so it never takes

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::Expect;
 use crate::exit;
-use crate::parsers::ParseOutcome;
+use crate::parsers::{ParseOutcome, TestEvidenceSource};
 use crate::runner::RawResult;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -233,12 +233,19 @@ pub fn decide(expect: Expect, outcome: &ParseOutcome, raw: &RawResult) -> Verdic
     match (expect, outcome) {
         (_, ParseOutcome::Broken(reason)) => broken(*reason, evidence, Counts::default()),
 
-        (Expect::Pass, ParseOutcome::Tests { counts, failed, .. }) => {
+        (
+            Expect::Pass,
+            ParseOutcome::Tests {
+                counts,
+                failed,
+                source,
+            },
+        ) => {
             let c = Counts {
                 tests: Some(*counts),
                 mutants: None,
             };
-            if !nextest_exit_agrees(*counts, raw.tool_exit) {
+            if !exit_agrees(*source, *counts, raw.tool_exit) {
                 broken(Reason::ToolError, evidence, c)
             } else if counts.run == 0 {
                 broken(Reason::ZeroSelected, evidence, c)
@@ -250,12 +257,12 @@ pub fn decide(expect: Expect, outcome: &ParseOutcome, raw: &RawResult) -> Verdic
             }
         }
 
-        (Expect::Fail, ParseOutcome::Tests { counts, .. }) => {
+        (Expect::Fail, ParseOutcome::Tests { counts, source, .. }) => {
             let c = Counts {
                 tests: Some(*counts),
                 mutants: None,
             };
-            if !nextest_exit_agrees(*counts, raw.tool_exit) {
+            if !exit_agrees(*source, *counts, raw.tool_exit) {
                 broken(Reason::ToolError, evidence, c)
             } else if counts.run == 0 {
                 // The discriminate contract's founding hazard: a filter that
@@ -335,15 +342,38 @@ pub fn decide(expect: Expect, outcome: &ParseOutcome, raw: &RawResult) -> Verdic
     }
 }
 
-/// The nextest parser is the only producer of `Tests` evidence in schema 1.
-/// Validate its documented process exit against the structural counts before
-/// either expectation is allowed to interpret the result.
+/// Validate the process exit against the structural counts before either
+/// expectation is allowed to interpret the result, by the rule of whoever
+/// produced the counts.
+fn exit_agrees(source: TestEvidenceSource, counts: TestCounts, tool_exit: Option<i32>) -> bool {
+    match source {
+        TestEvidenceSource::Junit | TestEvidenceSource::SummaryLine => {
+            nextest_exit_agrees(counts, tool_exit)
+        }
+        TestEvidenceSource::Declared => declared_exit_agrees(counts, tool_exit),
+    }
+}
+
+/// nextest's documented exits: 0 clean, 4 nothing selected, 100 failures.
 fn nextest_exit_agrees(counts: TestCounts, tool_exit: Option<i32>) -> bool {
     match tool_exit {
         Some(0) => counts.failed == 0,
         Some(4) => counts.run == 0 && counts.failed == 0,
         Some(100) => counts.run > 0 && counts.failed > 0,
         _ => false,
+    }
+}
+
+/// A declared suite's command exits the way a test runner does: 0 when no
+/// test failed, any other code when one did. A run of no tests agrees with
+/// any exit code, since runners commonly exit non-zero on an empty
+/// selection (pytest 5, nextest 4): it reads `zero_selected`. A run killed
+/// by a signal has no exit to agree with.
+fn declared_exit_agrees(counts: TestCounts, tool_exit: Option<i32>) -> bool {
+    match tool_exit {
+        Some(0) => counts.failed == 0,
+        Some(_) => counts.failed > 0 || counts.run == 0,
+        None => false,
     }
 }
 
@@ -403,8 +433,6 @@ mod tests {
     }
 
     // ---- the decide() table -------------------------------------------------
-
-    use crate::parsers::TestEvidenceSource;
 
     fn raw(tool_exit: Option<i32>, timed_out: bool) -> RawResult {
         RawResult {
@@ -683,6 +711,140 @@ mod tests {
                 (VerdictKind::InstrumentError, Some(Reason::ToolError)),
                 "{exit:?}"
             );
+        }
+    }
+
+    fn declared_outcome(run: u64, failed: u64) -> ParseOutcome {
+        ParseOutcome::Tests {
+            counts: TestCounts {
+                run,
+                passed: run - failed,
+                failed,
+                skipped: 0,
+                not_run: None,
+            },
+            failed: Vec::new(),
+            source: TestEvidenceSource::Declared,
+        }
+    }
+
+    /// Declared counts, every combination of expectation, exit and counts
+    /// up to 3 tests, against an oracle written from the README contract
+    /// rather than from `decide`: an exit that disagrees with the counts
+    /// (0 with a failure, non-zero with tests run and none failed, or none
+    /// at all) is `tool_error`; an agreeing run of nothing is
+    /// `zero_selected`, whatever its exit code; only
+    /// then do the counts judge the expectation. The evidence is strong
+    /// and the counts are on the record whatever the reading.
+    #[test]
+    fn declared_counts_property_grid() {
+        let exits = [
+            None,
+            Some(0),
+            Some(1),
+            Some(2),
+            Some(100),
+            Some(101),
+            Some(-1),
+        ];
+        let mut checked = 0;
+        for expect in [Expect::Pass, Expect::Fail] {
+            for exit in exits {
+                for run in 0..=3u64 {
+                    for failed in 0..=run {
+                        let agrees = match exit {
+                            None => false,
+                            Some(0) => failed == 0,
+                            Some(_) => failed >= 1 || run == 0,
+                        };
+                        let want = if !agrees {
+                            (VerdictKind::InstrumentError, Some(Reason::ToolError))
+                        } else if run == 0 {
+                            (VerdictKind::InstrumentError, Some(Reason::ZeroSelected))
+                        } else if (expect == Expect::Pass) == (failed == 0) {
+                            (VerdictKind::Met, None)
+                        } else {
+                            (VerdictKind::Violated, None)
+                        };
+                        let v = decide(expect, &declared_outcome(run, failed), &raw(exit, false));
+                        let case = format!("{expect:?} exit={exit:?} run={run} failed={failed}");
+                        assert_eq!(kind_reason(&v), want, "{case}");
+                        assert_eq!(v.evidence, Evidence::Strong, "{case}");
+                        let tests = v.counts.tests.expect("counts on the record");
+                        assert_eq!((tests.run, tests.failed), (run, failed), "{case}");
+                        assert!(v.violations.is_empty(), "{case}");
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, 2 * 7 * 10);
+    }
+
+    /// The agreement rule follows the source of the counts. The same counts
+    /// and exit read differently for nextest (exits 0, 4, 100 only) and a
+    /// declared suite (0, or any code with a failure or with nothing run).
+    #[test]
+    fn exit_agreement_follows_the_counts_source() {
+        let nextest = |run, failed| {
+            let mut outcome = declared_outcome(run, failed);
+            if let ParseOutcome::Tests { source, .. } = &mut outcome {
+                *source = TestEvidenceSource::SummaryLine;
+            }
+            outcome
+        };
+        // A script's plain `exit 1` on a failure agrees; nextest never exits 1.
+        let v = decide(Expect::Fail, &declared_outcome(1, 1), &raw(Some(1), false));
+        assert_eq!(kind_reason(&v), (VerdictKind::Met, None));
+        let v = decide(Expect::Fail, &nextest(1, 1), &raw(Some(1), false));
+        assert_eq!(
+            kind_reason(&v),
+            (VerdictKind::InstrumentError, Some(Reason::ToolError))
+        );
+        // Nothing run: nextest says so only with exit 4; a script may use
+        // any code, as runners do on an empty selection.
+        for exit in [4, 1, 5] {
+            let v = decide(
+                Expect::Pass,
+                &declared_outcome(0, 0),
+                &raw(Some(exit), false),
+            );
+            assert_eq!(
+                kind_reason(&v),
+                (VerdictKind::InstrumentError, Some(Reason::ZeroSelected)),
+                "exit {exit}"
+            );
+        }
+        let v = decide(Expect::Pass, &nextest(0, 0), &raw(Some(4), false));
+        assert_eq!(
+            kind_reason(&v),
+            (VerdictKind::InstrumentError, Some(Reason::ZeroSelected))
+        );
+        let v = decide(Expect::Pass, &nextest(0, 0), &raw(Some(1), false));
+        assert_eq!(
+            kind_reason(&v),
+            (VerdictKind::InstrumentError, Some(Reason::ToolError))
+        );
+        // Tests run, none failed, and a non-zero exit: a disagreement for
+        // both, nextest's exit 4 included.
+        for outcome in [nextest(2, 0), declared_outcome(2, 0)] {
+            let v = decide(Expect::Pass, &outcome, &raw(Some(4), false));
+            assert_eq!(
+                kind_reason(&v),
+                (VerdictKind::InstrumentError, Some(Reason::ToolError))
+            );
+        }
+        // A run killed by a signal has no exit to agree with, even when
+        // nothing ran.
+        let v = decide(Expect::Pass, &declared_outcome(0, 0), &raw(None, false));
+        assert_eq!(
+            kind_reason(&v),
+            (VerdictKind::InstrumentError, Some(Reason::ToolError))
+        );
+        // Exit 100 with failures agrees under both rules.
+        for outcome in [nextest(2, 1), declared_outcome(2, 1)] {
+            let v = decide(Expect::Pass, &outcome, &raw(Some(100), false));
+            assert_eq!(kind_reason(&v), (VerdictKind::Violated, None));
         }
     }
 
