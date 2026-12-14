@@ -397,9 +397,10 @@ jobs:
       # after the prefix) through, which names a format, not a key. A
       # withheld review's text is neither posted nor printed.
       #
-      # A step that never ran Claude has no conclusion: the action sets that
-      # output only once it starts the CLI. The step's own outcome stands in
-      # for it, and an empty token is named as the cause.
+      # The action sets its conclusion output only after a session that
+      # succeeds (a failed one throws first), so a failed, skipped or
+      # never-started step has none. The step's own outcome stands in for
+      # it, and an empty token is named as the cause.
       - name: Post the review
         if: always()
         env:

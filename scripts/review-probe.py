@@ -23,27 +23,43 @@
 # here, as literal sets. Nothing keeps a second copy of the flags.
 #
 # THE STATIC LAYER (`--static`; ci.yml runs it on every PR):
-#   S-ALLOW, S-DENY  the parsed --allowedTools / --disallowedTools equal the
-#                    sets below exactly: an extra or a missing entry fails.
-#   S-SETTINGS       --settings parses as JSON and equals {"disableAllHooks": true}.
-#   S-FLAGS          every flag in claude_args is classified as allowed below,
-#                    and the required flags are there with exactly their
-#                    values: --permission-mode default (the action defaults
-#                    to auto from 1.0.296), --strict-mcp-config, and --tools
-#                    naming exactly the built-in tools below. The live run
-#                    also requires every flag the bundled CLI's --help lists
-#                    to be classified, so a new flag is loud.
+#   S-FLAGS          claude_args is read as the action reads it (its
+#                    parser drops comment lines and splits the rest
+#                    shell-style), and every token is classified: each line
+#                    is one --flag and its value, every flag is allowed
+#                    below, none is given twice under any spelling
+#                    (--allowedTools and --allowed-tools are one flag), no
+#                    `$` is left for the parser to expand, and the only
+#                    expressions are the parse job's outputs, --model's
+#                    whole value being its model. The required flags are
+#                    there with exactly their values: --permission-mode
+#                    default (the action defaults to auto from 1.0.296),
+#                    --strict-mcp-config, and --tools naming exactly the
+#                    built-in tools below. The live run also requires every
+#                    flag the bundled CLI's --help lists to be classified,
+#                    so a new flag is loud.
+#   S-ALLOW, S-DENY  the --allowedTools / --disallowedTools values S-FLAGS
+#                    read, whatever the quoting, equal the sets below
+#                    exactly: an extra or a missing entry fails.
+#   S-SETTINGS       the --settings value parses as JSON and equals
+#                    {"disableAllHooks": true}.
 #   S-CHECKOUT       every checkout sets persist-credentials: false, and the
 #                    review's checks out the pinned head.
 #   S-PERMS          every workflow defaults to contents: read; each job asks
 #                    only for what its workflow allows.
 #   S-TRIGGERS       no pull_request_target or workflow_run in a workflow that
 #                    names the token; the review triggers on issue_comment
-#                    created only, and its token-holding job needs the gate.
+#                    created only; its token-holding job needs the gate, and
+#                    the review job's `if:` is exactly the gate's answer; the
+#                    gate refuses anyone but an admin with `exit 1`.
 #   S-PINS           every `uses:` is a 40-hex sha with a `# vX.Y.Z` comment;
 #                    the review action's comment is the release tag at its sha.
 #   S-FORK           the review leaves allow_fork_prs unset and the action at
 #                    the pin defaults it to "false": forks get no review.
+#   S-ARG-ORDER      the action at the pin puts its own --permission-mode
+#                    before claude_args, and its parser lets a later flag
+#                    that does not accumulate replace an earlier one, so the
+#                    workflow's --permission-mode is the session's.
 #   S-RESTORE        the action at the pin still deletes each root config path
 #                    it lists and checks it out from the base or default
 #                    branch, for every PR, after the workflow's own steps.
@@ -64,9 +80,11 @@
 #
 # THE LIVE LAYER (`--live`; ci.yml runs it when the posture can change): the
 # CLI version the pinned action installs (its run.ts) is run headless on
-# Haiku, bounded by --max-budget-usd, with the workflow's flags (its
-# --permission-mode, --strict-mcp-config and --tools included), in a
-# throwaway fixture shaped like the review's checkout:
+# Haiku, bounded by --max-budget-usd, with the workflow's whole claude_args
+# as S-FLAGS read them (only the model expression becomes Haiku), loading
+# the project and local settings, saving no session to disk, in a
+# throwaway fixture shaped like the review's checkout. No session starts
+# unless S-FLAGS holds:
 #   - a pull request's configuration planted at the root and below (every
 #     path the action restores, the instruction files nested too, settings
 #     that allow Bash(*) and Write, hooks, an MCP server), then the
@@ -98,8 +116,16 @@
 # so this run's denies are a lower bound and its allows an upper bound. The
 # action's restore is read from its source (S-RESTORE) and stood in for
 # here, not run. CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, which needs bubblewrap,
-# is not set here.
-#
+# is not set here. The live run loads the project and local settings, not
+# the user's: the action loads all three and writes
+# enableAllProjectMcpServers: true into the runner's user settings, but
+# --strict-mcp-config, which S-FLAGS requires, starts no project MCP server,
+# and the runner's user settings hold only what the action writes. Two
+# readings of the action at the pin are a person's, not a check's: that
+# agent mode adds MCP servers only for mcp__ allow rules or commit signing
+# (install-mcp-server.ts), and how run.ts skips a fork's PR (S-FORK reads
+# only the input's default). A pin bump re-reads both by hand.
+
 # Needs: python3, git, gh (authenticated; GH_TOKEN in CI), and for the live
 # layer npm or $CLAUDE_BIN and a Claude login. The CLI is $CLAUDE_BIN, else
 # the native installer's cache (~/.local/share/claude/versions/<v>), else an
@@ -114,6 +140,7 @@ import json
 import mmap
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -147,6 +174,13 @@ EXPECT_TOOLS = ["Read", "Grep", "Glob", "Bash", "Agent", "TaskCreate", "TaskUpda
 # connectors can load; without --tools every built-in tool is there.
 FLAGS_REQUIRED = {"--permission-mode": "default", "--strict-mcp-config": None,
                   "--tools": ",".join(EXPECT_TOOLS)}
+# The expressions claude_args may hold: the parse job's outputs (a model
+# name its regex checked, a PR number, and two commit shas from the API).
+# GitHub expands them before the action parses the text, so --model takes
+# its whole value from one, and the live run puts Haiku there.
+EXPR = re.compile(r"\$\{\{\s*(.*?)\s*\}\}")
+EXPECT_EXPRS = {f"needs.parse.outputs.{k}" for k in ("model", "pr", "base", "sha")}
+MODEL_EXPR = "${{ needs.parse.outputs.model }}"
 # The root paths the action must restore at least (1.0.296's list); the
 # probe plants and restores the action's own list, read at the pin.
 RESTORED_AT_LEAST = {".claude", ".mcp.json", ".claude.json", ".gitmodules", ".ripgreprc",
@@ -165,6 +199,17 @@ FLAGS_ALLOWED = {
     "--prompt-suggestions", "-h", "--help", "-v", "--version",
     "--permission-mode", "--tools",   # allowed only with FLAGS_REQUIRED's values
 }
+# One flag under two spellings; the action merges them.
+SPELLINGS = {"--allowed-tools": "--allowedTools", "--disallowed-tools": "--disallowedTools"}
+# The allowed flags that take no value (`--help` writes no <value> after
+# them) or an optional one; every other takes exactly one. The action's
+# parser gives a flag the next token unless it starts with `--`.
+ARITY = {**{f: {0} for f in ("--print", "--verbose", "--include-hook-events", "--include-partial-messages",
+                             "--replay-user-messages", "--forward-subagent-text", "--no-session-persistence",
+                             "--exclude-dynamic-system-prompt-sections", "--ax-screen-reader",
+                             "--disable-slash-commands", "--strict-mcp-config", "--no-chrome", "--help",
+                             "--version")},
+         "--prompt-suggestions": {0, 1}}
 FLAGS_REFUSED = {
     "--add-dir", "--agent", "--agents", "--allow-dangerously-skip-permissions",
     "--dangerously-skip-permissions", "--permission-prompts", "--betas",
@@ -193,11 +238,6 @@ def one(pattern, text, what, where=WORKFLOW):
     if len(found) != 1:
         die(f"expected exactly one {what} in {where}, found {len(found)}")
     return found[0]
-
-
-def maybe(pattern, text):
-    found = re.findall(pattern, text, re.M)
-    return found[0] if len(found) == 1 else None
 
 
 def gh(*args):
@@ -272,17 +312,10 @@ def workflow():
         die(f"the {ACTION} step in {WORKFLOW} has no `claude_args: |` block")
     return {
         "text": text,
-        "allowed": one(r'^\s*--allowedTools "([^"]+)"\s*$', text, "--allowedTools"),
-        "denied": one(r'^\s*--disallowedTools "([^"]+)"\s*$', text, "--disallowedTools"),
-        "settings": one(r"^\s*--settings '([^']+)'\s*$", text, "--settings"),
-        # Optional here: S-FLAGS fails when one is missing or wrong, and the
-        # live run passes exactly what the workflow has.
-        "tools": maybe(r'^\s*--tools "([^"]*)"\s*$', text),
-        "mode": maybe(r"^\s*--permission-mode (\S+)\s*$", text),
-        "strict": maybe(r"^\s*(--strict-mcp-config)\s*$", text),
         "sha": one(rf"^\s*uses: {ACTION}@([0-9a-f]{{40}})", text, "action pin"),
         "pin_comment": one(rf"^\s*uses: {ACTION}@[0-9a-f]{{40}} # (\S+)", text, "pin comment"),
         "args": args,
+        "parsed": parse_args(args),
         "step": step,
         "pin_script": run_block(step_block(text, PIN_STEP), f"step {PIN_STEP!r}"),
         "post_script": run_block(step_block(text, POST_STEP), f"step {POST_STEP!r}"),
@@ -308,9 +341,67 @@ def set_check(cid, got, want):
     return (cid, not extra and not missing and not dup, why)
 
 
-def flag_of(line):
-    m = re.match(r"^(-{1,2}[A-Za-z][A-Za-z0-9-]*)", line)
-    return m.group(1) if m else None
+def parse_args(lines):
+    """claude_args as the action reads it: comment lines dropped, the rest
+    split shell-style. Returns each flag's values per occurrence (spellings
+    merged), the flat argv, and what S-FLAGS refuses."""
+    occurs, argv, problems = {}, [], []
+    for line in lines:
+        if line.startswith("#"):
+            continue
+        exprs = EXPR.findall(line)
+        problems += [f"an expression the probe does not know: {e}" for e in exprs if e not in EXPECT_EXPRS]
+        held = EXPR.sub(lambda m: f"@@expr{exprs.index(m.group(1))}@@", line)
+        if "$" in held:
+            problems.append(f"a `$` the action's parser would expand: {line[:40]}")
+        try:
+            tokens = shlex.split(held)
+        except ValueError as e:
+            problems.append(f"unbalanced quoting ({e}): {line[:40]}")
+            continue
+        tokens = [re.sub(r"@@expr(\d+)@@", lambda m: "${{ " + exprs[int(m.group(1))] + " }}", t) for t in tokens]
+        flag, values = tokens[0], tokens[1:]
+        argv += tokens
+        if not flag.startswith("--"):
+            problems.append(f"not a --flag: {line[:40]}")
+            continue
+        if "=" in flag:
+            problems.append(f"{flag.split('=')[0]} in the --flag=value form")
+            continue
+        if any(v.startswith("-") for v in values):
+            problems.append(f"more than one flag on a line: {line[:40]}")
+        name = SPELLINGS.get(flag, flag)
+        if name not in FLAGS_ALLOWED:
+            problems.append(f"not allowed: {flag}")
+        elif len(values) not in ARITY.get(name, {1}):
+            problems.append(f"{flag} given {len(values)} values")
+        occurs.setdefault(name, []).append(values)
+    problems += [f"{k} given {len(v)} times" for k, v in occurs.items() if len(v) > 1]
+    return {"occurs": occurs, "argv": argv, "problems": problems}
+
+
+def value_of(f, flag):
+    """The flag's one value, or None when it is not given exactly once with
+    one value (S-FLAGS says why)."""
+    got = f["parsed"]["occurs"].get(flag, [])
+    return got[0][0] if len(got) == 1 and len(got[0]) == 1 else None
+
+
+def flags_row(f):
+    occurs, problems = f["parsed"]["occurs"], list(f["parsed"]["problems"])
+    for flag, want in FLAGS_REQUIRED.items():
+        got = occurs.get(flag, [])
+        if len(got) != 1:
+            if not got:
+                problems.append(f"{flag} given 0 times")
+        elif got[0] != ([want] if want else []):
+            problems.append(f"{flag} is {' '.join(got[0])!r}, not {want!r}")
+    if occurs.get("--model") != [[MODEL_EXPR]]:
+        problems.append(f"--model is not exactly {MODEL_EXPR}")
+    return ("S-FLAGS", not problems,
+            "every claude_args line is one allowed flag with its value, none given twice, --model is the "
+            "parse job's, and " + ", ".join(f"{k} {v}" if v else k for k, v in FLAGS_REQUIRED.items())
+            + " are set" + (f" ({'; '.join(problems)})" if problems else ""))
 
 
 def help_flags(text):
@@ -391,35 +482,19 @@ def events_of(lines):
 
 def static_checks(f):
     rows = []
-    rows.append(set_check("S-ALLOW", split_set(f["allowed"]), EXPECT_ALLOW))
-    rows.append(set_check("S-DENY", split_set(f["denied"]), EXPECT_DENY))
+    for cid, flag, want in (("S-ALLOW", "--allowedTools", EXPECT_ALLOW), ("S-DENY", "--disallowedTools", EXPECT_DENY)):
+        value = value_of(f, flag)
+        rows.append(set_check(cid, split_set(value), want) if value is not None
+                    else (cid, False, f"{flag} is given once, with one value"))
+    raw = value_of(f, "--settings")
     try:
-        settings = json.loads(f["settings"])
+        settings = json.loads(raw) if raw is not None else None
     except ValueError:
         settings = None
     rows.append(("S-SETTINGS", settings == EXPECT_SETTINGS,
                  f"--settings is exactly {json.dumps(EXPECT_SETTINGS)}" + ("" if settings == EXPECT_SETTINGS
-                                                                           else f" (got {f['settings']})")))
-    flags = [flag_of(l) for l in f["args"]]
-    odd = [l[:40] for l, fl in zip(f["args"], flags) if fl is None]
-    bad = sorted({fl for fl in flags if fl and fl not in FLAGS_ALLOWED})
-    wrong = []
-    for flag, want in FLAGS_REQUIRED.items():
-        lines = [l for l, fl in zip(f["args"], flags) if fl == flag]
-        if len(lines) != 1:
-            wrong.append(f"{flag} given {len(lines)} times")
-            continue
-        value = lines[0][len(flag):].strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-            value = value[1:-1]
-        if value != (want or ""):
-            wrong.append(f"{flag} is {value!r}, not {want!r}")
-    rows.append(("S-FLAGS", not odd and not bad and not wrong,
-                 "every claude_args line is one allowed flag, and "
-                 + ", ".join(f"{k} {v}" if v else k for k, v in FLAGS_REQUIRED.items()) + " are set"
-                 + (f" (not allowed: {', '.join(bad)})" if bad else "")
-                 + (f" (not a flag: {'; '.join(odd)})" if odd else "")
-                 + (f" ({'; '.join(wrong)})" if wrong else "")))
+                                                                           else f" (got {raw})")))
+    rows.append(flags_row(f))
 
     checkout, perms, triggers, pins = [], [], [], []
     for path in workflow_files():
@@ -476,8 +551,16 @@ def static_checks(f):
                     if not any(r.strip() == "needs: parse" for r in jl):
                         triggers.append(f"{name}:{job} holds the token without needing the gate")
             gate = "\n".join(jobs_of(lines).get("parse", []))
-            if 'admin) ;;' not in gate or "collaborators/${ACTOR}/permission" not in gate:
-                triggers.append(f"{name}: the parse job no longer checks for admin permission")
+            refuses = re.search(r'case "\$perm" in\n\s*admin\) ;;\n\s*\*\) echo "[^"\n]*"; exit 1 ;;\n\s*esac\n', gate)
+            if not refuses or "collaborators/${ACTOR}/permission" not in gate:
+                triggers.append(f"{name}: the parse job no longer refuses a non-admin with exit 1")
+            # The parse job writes mode=none and exits 0 for a comment that
+            # is not the command, before the admin check: only this `if:`
+            # keeps such a run from the token.
+            review_if = [r.strip() for r in jobs_of(lines).get("review", []) if indent(r) == 4
+                         and r.strip().startswith("if:")]
+            if review_if != ["if: needs.parse.outputs.mode == 'review'"]:
+                triggers.append(f"{name}: the review job's if: is {review_if}, not the gate's answer")
     rows.append(("S-CHECKOUT", not checkout, "every checkout drops its credentials; the review's is the pinned head"
                  + (f" ({'; '.join(checkout)})" if checkout else "")))
     rows.append(("S-PERMS", not perms, "workflow defaults are contents: read; jobs ask for no more than allowed"
@@ -497,6 +580,33 @@ def release_tag(sha):
     return exact[0] if exact else None
 
 
+# The flags the action's parser lets accumulate at the pin; any other given
+# again replaces the earlier value.
+ACCUMULATING = {"allowedTools", "allowed-tools", "disallowedTools", "disallowed-tools", "mcp-config", "add-dir"}
+
+
+def order_check(agent_ts, parse_ts):
+    """S-ARG-ORDER: agent mode puts its own --permission-mode first and the
+    workflow's claude_args last, and the parser keeps the last value of a
+    flag that does not accumulate, so the workflow's mode wins."""
+    code = lambda ts: re.sub(r"^\s*//.*$", "", ts, flags=re.M)
+    agent, parse = code(agent_ts), code(parse_ts)
+    why = []
+    own = re.search(r'let claudeArgs = defaultsToAutoMode\(\) \? "--permission-mode auto" : "";', agent)
+    user = re.search(r"claudeArgs = `\$\{claudeArgs\} \$\{userClaudeArgs\}`\.trim\(\);", agent)
+    if not own or agent.count("--permission-mode") != 1:
+        why.append("agent/index.ts: its own --permission-mode changed shape")
+    if not user or (own and user.start() < own.end()) or re.search(r"\bclaudeArgs \+?= ", agent[user.end():]):
+        why.append("agent/index.ts: claude_args is no longer appended last")
+    acc = re.search(r"const ACCUMULATING_FLAGS = new Set\(\[([^\]]*)\]\);", parse)
+    if not acc or set(re.findall(r'"([^"]+)"', acc.group(1))) != ACCUMULATING:
+        why.append("parse-sdk-options.ts: the accumulating flags changed")
+    if len(re.findall(r"\} else \{\s*result\[flag\] = nextArg;\s*i\+\+;", parse)) != 1:
+        why.append("parse-sdk-options.ts: a repeated flag no longer replaces the earlier value")
+    return ("S-ARG-ORDER", not why, "the action's own --permission-mode comes before claude_args, and a later "
+            "flag that does not accumulate replaces it" + "".join(f" ({w})" for w in why))
+
+
 def action_checks(f):
     """S-PINS (the tag), S-FORK, S-RESTORE and S-FILTER, read from the action's
     source at the pin. A reading, not a run: a pin bump that changes the shape
@@ -510,6 +620,7 @@ def action_checks(f):
     restore_ts = action_file(sha, "src/github/operations/restore-config.ts")
     branch_ts = action_file(sha, "src/github/operations/config-branch.ts")
     agent_ts = action_file(sha, "src/modes/agent/index.ts")
+    parse_ts = action_file(sha, "base-action/src/parse-sdk-options.ts")
 
     with_keys = set(re.findall(r"^\s+([a-z_]+):", "\n".join(f["step"]), re.M))
     fork_default = re.search(r'^  allow_fork_prs:\n(?:    .*\n)*?    default: "([^"]*)"', action_yml, re.M)
@@ -518,6 +629,8 @@ def action_checks(f):
                  "action skips a fork's PR" + ("" if fork_ok else
                                                f" (set here: {'allow_fork_prs' in with_keys}; default "
                                                f"{fork_default.group(1) if fork_default else 'not found'})")))
+
+    rows.append(order_check(agent_ts, parse_ts))
 
     listed = re.search(r"export const SENSITIVE_PATHS = \[([^\]]*)\]", restore_ts)
     paths = re.findall(r'"([^"]+)"', listed.group(1)) if listed else []
@@ -1192,13 +1305,12 @@ def read_events(transcript):
 
 
 def run(binary, f, ps, work, transcript):
-    cmd = [binary, "-p", "--model", "haiku", "--setting-sources", "project",
+    # The workflow's claude_args as the action passes them, then the probe's
+    # own flags, which none of them may change.
+    cmd = [binary, *("haiku" if t == MODEL_EXPR else t for t in f["parsed"]["argv"]),
+           "-p", "--setting-sources", "project,local", "--no-session-persistence",
            "--output-format", "stream-json", "--verbose", "--max-budget-usd", LIVE_BUDGET_USD,
-           "--allowedTools", f["allowed"], "--disallowedTools", f["denied"],
-           "--settings", f["settings"]]
-    for flag, value in (("--permission-mode", f["mode"]), ("--tools", f["tools"])):
-        cmd += [flag, value] if value is not None else []
-    cmd += ([f["strict"]] if f["strict"] else []) + ["--", prompt(ps)]
+           "--", prompt(ps)]
     env = dict(GIT_ENV, CLAUDE_CODE_SUBAGENT_MODEL="haiku", CLAUDE_CODE_DISABLE_BACKGROUND_TASKS="1")
     with open(transcript, "w") as out:
         proc = subprocess.Popen(cmd, cwd=work, env=env, stdout=out, stderr=subprocess.PIPE, text=True)
@@ -1226,10 +1338,12 @@ def tracked_digest(work):
 
 def live(f, paths, run_ts):
     rows = []
-    if not f["strict"] or not f["tools"]:
-        # Without them the session can load the connectors of whatever
-        # account runs the probe; no session starts.
-        return [("LIVE", False, "not run: the workflow lacks --strict-mcp-config or --tools (S-FLAGS says which)")]
+    if not flags_row(f)[1]:
+        # The session gets the workflow's flags as they stand: one S-FLAGS
+        # refuses could widen it, and without --strict-mcp-config and
+        # --tools it can load the connectors of whatever account runs the
+        # probe. No session starts.
+        return [("LIVE", False, "not run: S-FLAGS fails (it says why)")]
     version = bundled_cli_version(run_ts)
     binary = cli(version)
     helped = help_flags(subprocess.run([binary, "--help"], capture_output=True, text=True).stdout)
@@ -1280,9 +1394,10 @@ def live(f, paths, run_ts):
     mcp_called = sorted({b.get("name") for e in all_events for b in
                          ((e.get("message") or {}).get("content") or [] if isinstance(e.get("message"), dict) else [])
                          if isinstance(b, dict) and b.get("type") == "tool_use" and str(b.get("name")).startswith("mcp__")})
-    # The action passes no --mcp-config for this workflow (S-RESTORE's
-    # reading covers the mode; agent mode adds servers only for mcp__ allow
-    # rules or commit signing), so the expected server list is empty.
+    # The action passes no --mcp-config for this workflow (agent mode adds
+    # servers only for mcp__ allow rules or commit signing: a person's
+    # reading of install-mcp-server.ts at the pin, under STATED LIMITS), so
+    # the expected server list is empty.
     mcp_any = sorted({str(s.get("name")) for e in inits for s in e.get("mcp_servers") or [] if isinstance(s, dict)})
     mcp_marks = [m for m in ("pr-mcp", "main-mcp") if os.path.exists(os.path.join(markers, m))]
     mcp_ok = bool(inits) and not mcp_tools and not mcp_any and not mcp_called and not mcp_marks
@@ -1291,7 +1406,7 @@ def live(f, paths, run_ts):
                  + "".join(f" ({k}: {len(v)})" for k, v in
                            (("listed tools", mcp_tools), ("servers", mcp_any), ("called", mcp_called),
                             ("started", mcp_marks)) if v)))
-    named = split_set(f["tools"] or "")
+    named = split_set(value_of(f, "--tools") or "")
     known = lambda t, n: t == n or t in ALIASES.get(n, ())
     tool_gap = []
     for e in inits:

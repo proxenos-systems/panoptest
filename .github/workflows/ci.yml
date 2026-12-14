@@ -192,20 +192,23 @@ jobs:
   #
   # The live run drives the exact CLI the pin bundles, on Haiku, with the
   # review's flags, and judges each allow and deny from the CLI's own
-  # record. It runs when a PR changes a workflow, the probe, or a root
-  # config path the action restores from main (the probe checks that this
-  # list covers every path the pinned action restores). About $0.01-0.04 of
-  # the subscription per run (one or two Haiku sessions, measured 2026-12-14).
+  # record. It runs on every PR that changes any workflow, the probe, or a
+  # root config path the action restores from main (AGENTS.md, CLAUDE.md,
+  # .claude/ and the rest; the probe checks that this list covers every
+  # path the pinned action restores). About $0.01-0.04 of the subscription
+  # per run (one or two Haiku sessions, measured 2026-12-14).
   #
   # It gates merges on purpose (ci-gate needs it): a posture change must not
-  # land unprobed. GitHub gives no Actions secrets to a pull request from a
-  # fork, nor to one from Dependabot unless the repository holds the token
-  # as a Dependabot secret too, so a live run there fails closed. That
-  # includes Dependabot's own bumps of claude-code-action: such a bump
-  # stays red here until a maintainer adds that Dependabot secret or
-  # carries the bump in a pull request of their own. A model that skips a
-  # probe gets one retry inside the script; an outage or an expired token
-  # is a real red, since reviews would fail too.
+  # land unprobed. A Dependabot PR gets only Dependabot secrets, so the
+  # live run needs CLAUDE_CODE_OAUTH_TOKEN as a Dependabot secret too,
+  # which a maintainer adds (Settings → Secrets and variables →
+  # Dependabot). Without it, every Dependabot PR that touches a workflow,
+  # AGENTS.md or CLAUDE.md fails closed here and at ci-gate, and each
+  # weekly action bump changes a workflow. A pull request from a fork gets
+  # no secret at all, so one that touches those paths fails closed too,
+  # until a maintainer carries the change in a pull request of their own.
+  # A model that skips a probe gets one retry inside the script; an outage
+  # or an expired token is a real red, since reviews would fail too.
   review-probe:
     runs-on: ubuntu-latest
     timeout-minutes: 20

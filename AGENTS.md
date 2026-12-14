@@ -47,8 +47,13 @@ Toolchain). On Linux it also runs:
 - `cargo check --locked --all-targets` on the `rust-version` toolchain;
 - the cargo-deny check above;
 - `check integrity` on `src/verdict.rs`;
-- the review probe's static checks on every PR, and its live run when the
-  review's posture changed.
+- the review probe's static checks on every PR, and its live run on every
+  PR that touches a workflow, the probe, AGENTS.md, CLAUDE.md or another
+  root config path the action restores. The live run needs
+  `CLAUDE_CODE_OAUTH_TOKEN`; a Dependabot PR gets it only as a Dependabot
+  secret, which the maintainer adds. Without the token (a fork's PR, or
+  a Dependabot PR before that secret exists) the live run fails closed,
+  and so does `ci-gate`.
 
 `ci-gate` passes only when every other job succeeded, so it is the job to
 require. It is the required check only once a branch ruleset requires
