@@ -68,7 +68,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # What the .crate would ship. Cargo.toml's `include` decides it; this
       # makes any change to it (a new src/ file, a widened pattern) show up
-      # in review as a change to .github/package-list.txt. Regenerate with
+      # in review as a change to .github/package-list.txt. Commit first
+      # (cargo refuses to list while a file it would package is
+      # uncommitted), then regenerate with
       # `cargo package --locked --list > .github/package-list.txt`.
       - name: Packaged files match .github/package-list.txt
         run: |

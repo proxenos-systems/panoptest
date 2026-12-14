@@ -39,6 +39,7 @@ cargo nextest run --locked
 cargo test --doc --locked
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
 cargo run --locked -- check verify     # panoptest runs its own suites
+cargo package --locked --list | diff -u .github/package-list.txt -   # the files the .crate ships
 ```
 
 CI runs these on Linux, macOS and Windows with `CARGO_TERM_COLOR=always`,
@@ -46,6 +47,13 @@ except that it runs the `self-tests` suite (`cargo run -- run self-tests`)
 where this list has `check verify`; the e2e tests still run there, through
 `cargo nextest run`. If your change reads tool output, run its tests with
 `CARGO_TERM_COLOR=always` set too.
+
+The `cargo package` line is CI's `package` check, which runs on Linux.
+Commit first: cargo refuses to list while a file it would package is
+uncommitted. If your change adds, removes or renames a file under `src/`,
+or changes `include` in `Cargo.toml`, commit it, then regenerate the
+snapshot with `cargo package --locked --list > .github/package-list.txt`
+and commit that too.
 
 ### The self-hosting gates
 
