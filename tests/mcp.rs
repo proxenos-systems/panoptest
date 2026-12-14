@@ -1880,6 +1880,15 @@ fn mcp_get_metrics_summarizes_the_ledger() {
     let response = client.call_tool("get_metrics", json!({"root": root}));
     let summary = &response["result"]["structuredContent"];
     assert_eq!(summary["experimental"], true, "{response}");
+    let tools = client.request("tools/list", json!({}));
+    let schema = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "get_metrics")
+        .map(|tool| tool["outputSchema"].clone())
+        .expect("get_metrics declares an output schema");
+    assert_required_keys_present(&schema, &schema, summary, "structuredContent");
     assert_eq!(
         summary["metrics_dir"],
         reported(metrics.path()),
@@ -1932,6 +1941,40 @@ fn mcp_get_metrics_reports_an_unreadable_ledger_as_a_server_fault() {
         response["error"]["code"], -32603,
         "internal error: {response}"
     );
+}
+
+/// Every key the advertised output schema marks `required` is in the
+/// answer, through `$ref`s, nested objects and arrays. A strict client
+/// validates `structuredContent` against that schema, so a field left out
+/// when empty but listed as required fails every such answer.
+fn assert_required_keys_present(root: &Value, schema: &Value, value: &Value, at: &str) {
+    let schema = match schema.get("$ref").and_then(Value::as_str) {
+        Some(reference) => {
+            let name = reference.trim_start_matches("#/$defs/");
+            &root["$defs"][name]
+        }
+        None => schema,
+    };
+    for key in schema["required"].as_array().into_iter().flatten() {
+        let key = key.as_str().unwrap();
+        assert!(
+            value.get(key).is_some(),
+            "{at}.{key} is required by the output schema but absent: {value}"
+        );
+    }
+    if let (Some(properties), Some(object)) = (schema["properties"].as_object(), value.as_object())
+    {
+        for (key, inner) in object {
+            if let Some(property) = properties.get(key) {
+                assert_required_keys_present(root, property, inner, &format!("{at}.{key}"));
+            }
+        }
+    }
+    if let Some(items) = value.as_array() {
+        for (i, item) in items.iter().enumerate() {
+            assert_required_keys_present(root, &schema["items"], item, &format!("{at}[{i}]"));
+        }
+    }
 }
 
 /// Hundreds of closures still answer within the 8192-byte cap, and the

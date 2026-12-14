@@ -1244,8 +1244,10 @@ pub struct Tally {
     pub violated: u64,
     pub instrument_error: u64,
     /// Verdicts this build does not know (a later panoptest wrote them):
-    /// in `total` and here, never folded away unseen.
-    #[serde(skip_serializing_if = "is_zero")]
+    /// in `total` and here, never folded away unseen. `default` makes the
+    /// advertised output schema optional too, so an answer without it
+    /// still validates.
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub other: u64,
 }
 
