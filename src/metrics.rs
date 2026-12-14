@@ -1029,8 +1029,9 @@ pub fn ever_missed(entries: &[Entry], owner: &Owner) -> BTreeSet<String> {
 // Every file is `YYYY-MM-DD.jsonl.gz`, one format throughout, so `zgrep`,
 // `zcat` and `jq` read any of them. The live day grows one gzip member per
 // entry (concatenated members are valid gzip); a closed day is
-// recompressed in place as one stream, about 9x smaller, and marked
-// [`CLOSED_DAY_COMMENT`] in its gzip header so no later pass redoes it.
+// recompressed in place as one stream, about 12x smaller than plain JSON,
+// and marked [`CLOSED_DAY_COMMENT`] in its gzip header so no later pass
+// redoes it. A day holding damage is left as written.
 
 /// The gzip header comment that marks a recompressed, closed day.
 const CLOSED_DAY_COMMENT: &[u8] = b"panoptest metrics: closed day";
@@ -1215,7 +1216,12 @@ pub fn recompress_closed_days(dir: &Path, today: Date) -> std::io::Result<()> {
         let Ok(bytes) = std::fs::read(item.path()) else {
             continue;
         };
-        let (text, _) = decode_members(&bytes);
+        // A damaged day keeps its bytes: what does not decode is evidence,
+        // and re-encoding only what does would lose it and its count.
+        let (text, damaged) = decode_members(&bytes);
+        if damaged > 0 {
+            continue;
+        }
         let tmp = dir.join(format!("{name}.tmp-{}", std::process::id()));
         let mut encoder = flate2::GzBuilder::new()
             .comment(CLOSED_DAY_COMMENT)
@@ -3457,20 +3463,33 @@ mod tests {
         assert_eq!((read.entries.len(), read.damaged_segments), (1, 1));
     }
 
+    /// A day with damage is left exactly as written: recompressing it would
+    /// keep only what decodes, losing the damaged bytes and their count.
     #[test]
-    fn a_closed_day_is_not_rewritten_and_drops_its_damage_once() {
-        let scratch = Scratch::outside_repo("metrics-closed");
+    fn a_damaged_day_is_left_as_written() {
+        let scratch = Scratch::outside_repo("metrics-damaged");
         let dir = scratch.path();
         let path = dir.join("2026-11-01.jsonl.gz");
         let torn = member(&line(&sweep(2, "s")));
         let mut bytes = member(&line(&sweep(1, "s")));
         bytes.extend_from_slice(&torn[..torn.len() / 2]);
-        std::fs::write(&path, bytes).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
         recompress_closed_days(dir, day("2026-11-03")).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
         let read = read_dir(dir).unwrap();
-        assert_eq!((read.entries.len(), read.damaged_segments), (1, 0));
-        // A member appended to a closed day (it cannot happen in use) stays
-        // as it is: the pass skips a day already marked closed.
+        assert_eq!((read.entries.len(), read.damaged_segments), (1, 1));
+    }
+
+    /// A member appended to a closed day (it cannot happen in use) stays as
+    /// it is: the pass skips a day already marked closed.
+    #[test]
+    fn a_closed_day_is_not_rewritten() {
+        let scratch = Scratch::outside_repo("metrics-closed");
+        let dir = scratch.path();
+        let path = dir.join("2026-11-01.jsonl.gz");
+        std::fs::write(&path, member(&line(&sweep(1, "s")))).unwrap();
+        recompress_closed_days(dir, day("2026-11-03")).unwrap();
+        assert!(is_closed_day(&path).unwrap());
         let mut grown = std::fs::read(&path).unwrap();
         grown.extend(member(&line(&sweep(3, "s"))));
         std::fs::write(&path, &grown).unwrap();

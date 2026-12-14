@@ -386,4 +386,7 @@ class Main(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    result = unittest.main(exit=False).result
+    # A table that loads no test must not pass: before 3.12, "Ran 0 tests"
+    # exits 0, and the suite reading it would say met.
+    sys.exit(0 if result.wasSuccessful() and result.testsRun else 1)
