@@ -55,7 +55,7 @@ First-run fixes ahead of the first public release. Records stay
   (`artifacts/counts.json` in the run directory); the script writes
   `{"run": N, "failed": M}` there and exits 0 when no test failed, non-zero
   when one did. The counts are judged like nextest's, with strong evidence
-  and `zero_selected` at zero tests. A missing or malformed file, or one
+  and `zero_selected` at zero tests, whatever the exit code. A missing or malformed file, or one
   that is not a regular file (a named pipe is refused without waiting
   on it, and a symbolic link is refused), reads `unparseable_output`, and an exit that
   disagrees with the counts reads `tool_error`. The parser name, the variable and the two-key file are

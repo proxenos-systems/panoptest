@@ -200,13 +200,14 @@ printf '{"run": %d, "failed": %d}\n' "$run" "$failed" > "$PANOPTEST_COUNTS_FILE"
 The counts are then judged like nextest's, with strong evidence:
 `expect = "pass"` is met when tests ran and none failed, `expect = "fail"`
 when tests ran and at least one failed, and a run of zero tests is
-`instrument_error` (`zero_selected`) under either. The rest fails closed,
-as `instrument_error`, never as evidence:
+`instrument_error` (`zero_selected`) under either, whatever the exit code
+(runners commonly exit non-zero when nothing is selected). The rest fails
+closed, as `instrument_error`, never as evidence:
 
 | What happened | Reason |
 |---|---|
 | no file, something other than a regular file (a directory, a named pipe, a symbolic link), or one that is not exactly `{"run": <n>, "failed": <n>}` with `failed <= run` (extra keys, a missing key, negative or non-integer numbers, more than 4 KiB) | `unparseable_output` |
-| the exit disagrees with the counts: 0 with a failure, non-zero without one, or killed by a signal | `tool_error` |
+| the exit disagrees with the counts: 0 with a failure, non-zero with tests run and none failed, or killed by a signal | `tool_error` |
 
 So a script that hits a fault of its own — a missing simulator, a build that
 did not finish — should exit without writing the file. The file stays in

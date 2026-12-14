@@ -365,12 +365,14 @@ fn nextest_exit_agrees(counts: TestCounts, tool_exit: Option<i32>) -> bool {
 }
 
 /// A declared suite's command exits the way a test runner does: 0 when no
-/// test failed, any other code when one did. A run killed by a signal has
-/// no exit to agree with.
+/// test failed, any other code when one did. A run of no tests agrees with
+/// any exit code, since runners commonly exit non-zero on an empty
+/// selection (pytest 5, nextest 4): it reads `zero_selected`. A run killed
+/// by a signal has no exit to agree with.
 fn declared_exit_agrees(counts: TestCounts, tool_exit: Option<i32>) -> bool {
     match tool_exit {
         Some(0) => counts.failed == 0,
-        Some(_) => counts.failed > 0,
+        Some(_) => counts.failed > 0 || counts.run == 0,
         None => false,
     }
 }
@@ -729,8 +731,9 @@ mod tests {
     /// Declared counts, every combination of expectation, exit and counts
     /// up to 3 tests, against an oracle written from the README contract
     /// rather than from `decide`: an exit that disagrees with the counts
-    /// (0 with a failure, non-zero without one, or none at all) is
-    /// `tool_error`; an agreeing run of nothing is `zero_selected`; only
+    /// (0 with a failure, non-zero with tests run and none failed, or none
+    /// at all) is `tool_error`; an agreeing run of nothing is
+    /// `zero_selected`, whatever its exit code; only
     /// then do the counts judge the expectation. The evidence is strong
     /// and the counts are on the record whatever the reading.
     #[test]
@@ -752,7 +755,7 @@ mod tests {
                         let agrees = match exit {
                             None => false,
                             Some(0) => failed == 0,
-                            Some(_) => failed >= 1,
+                            Some(_) => failed >= 1 || run == 0,
                         };
                         let want = if !agrees {
                             (VerdictKind::InstrumentError, Some(Reason::ToolError))
@@ -780,7 +783,7 @@ mod tests {
 
     /// The agreement rule follows the source of the counts. The same counts
     /// and exit read differently for nextest (exits 0, 4, 100 only) and a
-    /// declared suite (0 or any failure code), in both directions.
+    /// declared suite (0, or any code with a failure or with nothing run).
     #[test]
     fn exit_agreement_follows_the_counts_source() {
         let nextest = |run, failed| {
@@ -798,14 +801,42 @@ mod tests {
             kind_reason(&v),
             (VerdictKind::InstrumentError, Some(Reason::ToolError))
         );
-        // nextest's exit 4 means nothing selected; for a script, a non-zero
-        // exit with no failure is a disagreement.
+        // Nothing run: nextest says so only with exit 4; a script may use
+        // any code, as runners do on an empty selection.
+        for exit in [4, 1, 5] {
+            let v = decide(
+                Expect::Pass,
+                &declared_outcome(0, 0),
+                &raw(Some(exit), false),
+            );
+            assert_eq!(
+                kind_reason(&v),
+                (VerdictKind::InstrumentError, Some(Reason::ZeroSelected)),
+                "exit {exit}"
+            );
+        }
         let v = decide(Expect::Pass, &nextest(0, 0), &raw(Some(4), false));
         assert_eq!(
             kind_reason(&v),
             (VerdictKind::InstrumentError, Some(Reason::ZeroSelected))
         );
-        let v = decide(Expect::Pass, &declared_outcome(0, 0), &raw(Some(4), false));
+        let v = decide(Expect::Pass, &nextest(0, 0), &raw(Some(1), false));
+        assert_eq!(
+            kind_reason(&v),
+            (VerdictKind::InstrumentError, Some(Reason::ToolError))
+        );
+        // Tests run, none failed, and a non-zero exit: a disagreement for
+        // both, nextest's exit 4 included.
+        for outcome in [nextest(2, 0), declared_outcome(2, 0)] {
+            let v = decide(Expect::Pass, &outcome, &raw(Some(4), false));
+            assert_eq!(
+                kind_reason(&v),
+                (VerdictKind::InstrumentError, Some(Reason::ToolError))
+            );
+        }
+        // A run killed by a signal has no exit to agree with, even when
+        // nothing ran.
+        let v = decide(Expect::Pass, &declared_outcome(0, 0), &raw(None, false));
         assert_eq!(
             kind_reason(&v),
             (VerdictKind::InstrumentError, Some(Reason::ToolError))
