@@ -93,6 +93,11 @@ pub fn parse(prep: &Prep) -> ParseOutcome {
 /// longer applies by then), and a link fails to open. On Windows the open
 /// takes a link itself, which is not a file. The check is on the open
 /// handle, so the path cannot be swapped between the check and the read.
+///
+/// Recorded, not proven (AGENTS.md, code for another OS): on Windows only
+/// a regular file, a missing one and a directory are tested. The
+/// named-pipe tests are Unix-only, the link test stops where the OS will
+/// not make a link, and no mutation sweep has run on Windows.
 fn open_regular(path: &Path) -> Option<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
