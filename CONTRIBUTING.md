@@ -18,6 +18,12 @@ too. This page is the short version.
   cargo install --locked cargo-nextest@0.9.137 cargo-mutants@27.1.0
   ```
 
+- **python3**, for `check verify`'s attribution table
+  (`self-attribution-table`) and the mutation-attribution check. It must
+  resolve by that name: on Windows the python.org installer provides
+  `python` and `py` but not `python3`. CI's Windows leg adds a
+  `python3.exe` beside `python.exe` when it is missing.
+
 The end-to-end tests run both tools for real and panic if either is
 missing. On a machine that cannot have them, `PANOPTEST_ALLOW_MISSING_TOOLS=1`
 skips those tests *loudly* (each prints `SKIPPED: …`). Never set it in CI,
@@ -42,12 +48,22 @@ cargo run --locked -- check verify     # panoptest runs its own suites
 cargo package --locked --list | diff -u .github/package-list.txt -   # the files the .crate ships
 ```
 
-CI runs every one of these on Linux, macOS and Windows with
-`CARGO_TERM_COLOR=always`. If your change reads tool output, run its tests
-with `CARGO_TERM_COLOR=always` set too. On Linux, CI also builds every
-target on Rust 1.88 and runs `cargo deny check licenses bans sources`
-([deny.toml](deny.toml)); run that too if you change a dependency. The one
-required check, `ci-gate`, passes only when every CI job succeeded.
+CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs every one
+of these on Linux, macOS and Windows with `CARGO_TERM_COLOR=always`, then
+`cargo run --locked -- runs`. If your change reads tool output, run its
+tests with `CARGO_TERM_COLOR=always` set too. On Windows, CI first makes
+sure `python3` resolves (see Toolchain). On Linux, CI also:
+
+- builds every target on Rust 1.88;
+- runs `cargo deny check licenses bans sources` ([deny.toml](deny.toml)):
+  run that too if you change a dependency;
+- runs `check integrity` on `src/verdict.rs`;
+- runs the Claude review's probe (`scripts/review-probe.py`): its static
+  checks on every PR, and its live run when the review's posture changed.
+
+`ci-gate` passes only when every other CI job succeeded, so it is the job
+to require. It is the required check only once a branch ruleset requires
+it. RustSec advisories run nightly and never block a pull request.
 
 The `cargo package` line is CI's `package` check, which runs on Linux.
 Commit first: cargo refuses to list while a file it would package is
@@ -62,8 +78,9 @@ the `.cargo_vcs_info.json` that cargo adds only there.
 panoptest's own [panoptest.toml](panoptest.toml) registers its suites, and
 the built binary runs them:
 
-- `cargo run -- check verify` runs `self-tests` then `self-e2e`. It must
-  read `MET`.
+- `cargo run -- check verify` runs `self-tests`, `self-e2e` and
+  `self-attribution-table` (the table for
+  `scripts/mutants-attribution.py`; needs `python3`). It must read `MET`.
 - `cargo run -- check integrity --param file=src/verdict.rs` adds a
   mutation sweep of one file (CI runs it on Linux). Pass any
   `file=src/<file>.rs` to sweep a file you changed.

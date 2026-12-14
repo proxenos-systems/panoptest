@@ -60,6 +60,44 @@ jobs:
       # instrument here that does not depend on panoptest's own verdict
       # code, so a verdict bug cannot turn this job green on its own.
       # `cargo run --` sidesteps .exe pathing and pwsh-vs-bash differences.
+      #
+      # `verify` includes self-attribution-table, whose command is
+      # `python3`. Windows Python installs `python` and `py`, not always
+      # `python3`. This step prints what `python3` resolves to. If it is
+      # missing, or only the WindowsApps store alias, the step copies the
+      # python.exe that `python` resolves to as python3.exe in the same
+      # directory: already on PATH, with its DLL and Lib\ beside it. It is a
+      # real executable, not a .cmd or .bat shim, and the suite's command is
+      # unchanged. It fails loudly if the copy cannot be made or does not win
+      # on PATH.
+      - name: python3 resolves by that name (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          function Show-Python3 {
+            where.exe python3
+            if ($LASTEXITCODE -eq 0) { python3 --version }
+            $global:LASTEXITCODE = 0
+          }
+          function Find-Real($name) {
+            Get-Command $name -CommandType Application -ErrorAction SilentlyContinue |
+              Select-Object -First 1 |
+              Where-Object { $_.Source -notlike '*\Microsoft\WindowsApps\*' }
+          }
+          Show-Python3
+          if (Find-Real 'python3') { exit 0 }
+          $py = Find-Real 'python'
+          if (-not $py) { throw "No python3 and no python outside the WindowsApps alias on PATH." }
+          $target = Join-Path (Split-Path $py.Source) 'python3.exe'
+          Copy-Item -LiteralPath $py.Source -Destination $target -ErrorAction Stop
+          Write-Output "Copied $($py.Source) to $target"
+          Show-Python3
+          $now = Find-Real 'python3'
+          if (-not $now -or $now.Source -ne $target) {
+            throw "python3 still does not resolve to $target."
+          }
+          python3 --version
+          if ($LASTEXITCODE -ne 0) { throw "python3 --version failed." }
       - run: cargo run --locked -- check verify
       - run: cargo run --locked -- runs
 

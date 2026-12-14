@@ -428,11 +428,14 @@ jobs:
           ok=0
           if [ "${CONCLUSION:-}" != success ] || ! grep -q '[^[:space:]]' "$body"; then
             if [ -z "${OAUTH_TOKEN:-}" ]; then
-              cause="no CLAUDE_CODE_OAUTH_TOKEN reached this run"
+              msg="did not complete (no CLAUDE_CODE_OAUTH_TOKEN reached this run); nothing was reviewed. A pull request from a fork gets no Claude review. See the run."
+            elif [ -z "${CONCLUSION:-}" ] && [ "${OUTCOME:-}" = success ]; then
+              # The action ended cleanly without starting Claude: it skips a
+              # pull request from a fork (allow_fork_prs is unset).
+              msg="did not run: the action skipped this run; a pull request from a fork gets no Claude review. Nothing was reviewed. See the run."
             else
-              cause="conclusion: \`${CONCLUSION:-${OUTCOME:-unknown}}\`"
+              msg="did not complete (conclusion: \`${CONCLUSION:-${OUTCOME:-unknown}}\`); nothing was reviewed. A pull request from a fork gets no Claude review. See the run."
             fi
-            msg="did not complete (${cause}); nothing was reviewed. A pull request from a fork gets no Claude review. See the run."
           elif { [ -n "${OAUTH_TOKEN:-}" ] && grep -qF -- "$OAUTH_TOKEN" "$body"; } ||
                grep -qE 'gh[opsur]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{8,}|sk-ant-[A-Za-z0-9_-]{8,}' "$body"; then
             # A review that quotes a credential is an injection that worked.

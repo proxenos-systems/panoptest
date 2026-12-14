@@ -53,7 +53,7 @@
 #                    with a stub `gh` and a stand-in secret: it withholds the
 #                    secret and each credential shape, posts each bare prefix
 #                    and an ordinary review, and names why a run did not
-#                    complete.
+#                    complete, or that the action skipped it (a fork's PR).
 #   CFG-PIN-*        the workflow's own "Pin the agent instructions" step, run
 #                    on a planted fixture and on local remotes: it removes
 #                    every instruction file the PR planted, writes nothing
@@ -593,7 +593,8 @@ def backstop_rows():
     rows.append(("fail", "no conclusion", "", {"CONCLUSION": "", "OUTCOME": "failure"}, "conclusion: `failure`"))
     rows.append(("fail", "failed", "partial", {"CONCLUSION": "failure", "OUTCOME": "failure"},
                  "conclusion: `failure`"))
-    rows.append(("fail", "skipped", "", {"CONCLUSION": "", "OUTCOME": "success"}, "from a fork gets no Claude review"))
+    rows.append(("skip", "skipped by the action", "", {"CONCLUSION": "", "OUTCOME": "success"},
+                 "the action skipped this run; a pull request from a fork gets no Claude review"))
     return rows
 
 
@@ -632,8 +633,13 @@ def backstop(script):
         elif expect == "post":
             ok = r.returncode == 0 and got is not None and text in got
             why = "posted whole"
+        elif expect == "skip":
+            # A skip is named as one, not as a run that failed.
+            ok = r.returncode != 0 and got is not None and phrase in got and "did not complete" not in got
+            why = f"says the action skipped it ({phrase})"
         else:
-            ok = r.returncode != 0 and got is not None and phrase in got and "did not complete" in got
+            ok = r.returncode != 0 and got is not None and phrase in got and "did not complete" in got \
+                and "skipped" not in got
             why = f"says it did not complete ({phrase})"
         if not ok:
             why += f" (rc={r.returncode}; posted: {'nothing' if got is None else repr(got[-160:])})"

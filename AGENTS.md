@@ -9,7 +9,10 @@ the code compiles.
 
 - Rust 1.88 or newer (`rust-version` in `Cargo.toml`).
 - **python3**, for the mutation-attribution check and its table
-  (`scripts/mutants-attribution.py`, `self-attribution-table`).
+  (`scripts/mutants-attribution.py`, `self-attribution-table`). It must
+  resolve by that name: on Windows the python.org installer provides
+  `python` and `py` but not `python3`. CI's Windows leg adds a
+  `python3.exe` beside `python.exe` when it is missing.
 - **cargo-nextest 0.9.137** and **cargo-mutants 27.1.0** — the versions CI
   pins (`.github/workflows/ci.yml`). Install them; the e2e tests panic
   without them. `PANOPTEST_ALLOW_MISSING_TOOLS=1` skips them *loudly* on a
@@ -38,12 +41,19 @@ runs `python3 -I scripts/review-probe.py` (needs `gh` and a Claude login).
 CI (`.github/workflows/ci.yml`) runs every command in the block above on
 Linux, macOS and Windows with `CARGO_TERM_COLOR=always`, then
 `cargo run --locked -- runs`; if a change reads tool output, run its tests
-with that set too. On Linux it also runs `cargo check --locked
---all-targets` on the `rust-version` toolchain, the cargo-deny check
-above, `check integrity` on `src/verdict.rs`, and the review probe when
-the review's posture changed. The required check is `ci-gate`, which
-passes only when every other job succeeded. RustSec advisories run
-nightly (`advisories.yml`) and never block a PR.
+with that set too. On Windows it first makes sure `python3` resolves (see
+Toolchain). On Linux it also runs:
+
+- `cargo check --locked --all-targets` on the `rust-version` toolchain;
+- the cargo-deny check above;
+- `check integrity` on `src/verdict.rs`;
+- the review probe's static checks on every PR, and its live run when the
+  review's posture changed.
+
+`ci-gate` passes only when every other job succeeded, so it is the job to
+require. It is the required check only once a branch ruleset requires
+it. RustSec advisories run nightly (`advisories.yml`) and never block a
+PR.
 
 The `cargo package` line is CI's `package` check, which runs on Linux.
 Commit first: cargo refuses to list while a file it would package is

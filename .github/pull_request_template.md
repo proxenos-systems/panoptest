@@ -12,5 +12,6 @@ before the fix. -->
 
 - [ ] fmt, clippy, nextest, doctests and `cargo doc` are green
 - [ ] `cargo run -- check verify` reads MET
+- [ ] files added, moved or removed: `cargo package --locked --list | diff -u .github/package-list.txt -` prints nothing. It lists committed work, so commit first.
 - [ ] `src/` changes: the diff mutation sweep reads met (or there is nothing to sweep)
 - [ ] user-visible changes have a CHANGELOG line under `[Unreleased]`
