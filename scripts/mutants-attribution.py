@@ -28,7 +28,8 @@ repo whose `.cargo/mutants.toml` sets `examine_re` widens every re-run
 
 Exits 0 when nothing is flagged, 1 when something is, and 2 when there is
 nothing to attribute (no caught mutant: a wrong directory reads like a
-clean check otherwise) or the input is unreadable; stderr says which.
+clean check otherwise), the input is unreadable or a regex given to an
+option does not compile; stderr says which.
 Standard library only.
 """
 
@@ -203,8 +204,16 @@ def main():
     parser.add_argument("--aimed", help="regex naming the tests aimed at the changed code")
     parser.add_argument("--timing", default=DEFAULT_TIMING, help="regex naming timing-sensitive tests")
     args = parser.parse_args()
-    timing = re.compile(args.timing, re.I)
-    aimed = re.compile(args.aimed, re.I) if args.aimed else None
+    try:
+        timing = re.compile(args.timing, re.I)
+    except re.error as e:
+        print(f"bad --timing regex: {e}", file=sys.stderr)
+        return 2
+    try:
+        aimed = re.compile(args.aimed, re.I) if args.aimed else None
+    except re.error as e:
+        print(f"bad --aimed regex: {e}", file=sys.stderr)
+        return 2
 
     try:
         with open(os.path.join(args.mutants_out, "outcomes.json")) as f:

@@ -929,6 +929,10 @@ impl Gaps {
             open.tree = sweep.tree.clone();
             open.places = sweep.missed_at.get(gap).cloned().unwrap_or_default();
             open.generated = missed_now + sweep.caught.get(gap).copied().unwrap_or(0);
+        } else if let Some(caught) = sweep.caught_at.get(gap) {
+            // A partial close: what it caught is spent. A later catch at one
+            // of those places says nothing of the occurrences still open.
+            open.places.retain(|place| !caught.contains(place));
         }
     }
 }
@@ -2661,6 +2665,33 @@ mod tests {
         assert_eq!(
             kinds_and_counts(&applied),
             [(ClosureKind::Closed, 1), (ClosureKind::CaughtElsewhere, 1)]
+        );
+    }
+
+    /// A partial close spends the places it caught. Discriminates against
+    /// keeping every last-miss place: a later catch at a place already
+    /// spent would count as strict for the occurrence still open, which may
+    /// have moved.
+    #[test]
+    fn a_partial_close_spends_the_places_it_caught() {
+        let mut gaps = Gaps::default();
+        let mut miss = observe(sweep(1, "s"), Some("a"), &[("x", 2)], &[]);
+        miss.mutants.as_mut().unwrap().missed_at = placed(&[("x", &["1:1", "2:1"])]);
+        gaps.apply(&miss);
+        let mut first = observe(sweep(2, "s"), Some("b"), &[], &[("x", 1)]);
+        first.mutants.as_mut().unwrap().caught_at = placed(&[("x", &["1:1"])]);
+        let applied = gaps.apply(&first);
+        assert_eq!(
+            kinds_and_counts(&applied),
+            [(ClosureKind::CaughtElsewhere, 1)]
+        );
+        assert_eq!(gaps.open_count("x"), 1);
+        let mut second = observe(sweep(3, "s"), Some("c"), &[], &[("x", 2)]);
+        second.mutants.as_mut().unwrap().caught_at = placed(&[("x", &["1:1", "3:1"])]);
+        let applied = gaps.apply(&second);
+        assert_eq!(
+            kinds_and_counts(&applied),
+            [(ClosureKind::CaughtElsewhere, 1)]
         );
     }
 

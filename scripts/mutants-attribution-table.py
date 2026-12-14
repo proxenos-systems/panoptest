@@ -364,6 +364,13 @@ class Main(unittest.TestCase):
         self.meta(["CARGO.EXE", "mutants", "-p", "x"])  # case-insensitive filesystems
         self.assertIn("      re-run alone: CARGO.EXE mutants -p x --re ", self.run_main()[1])
 
+    def test_a_bad_regex_exits_2(self):
+        # A bad option is bad input, never a traceback's exit 1 ("flagged").
+        self.all_three()
+        for option in ("--aimed", "--timing"):
+            self.assertEqual(self.run_main(option, "config::("), (2, ""), option)
+            self.assertIn(option, self.err)
+
     def test_unreadable_input_exits_2(self):
         self.assertEqual(self.run_main()[0], 2)  # no outcomes.json
         self.sweep([(AIMED, "aimed-kill.log")])

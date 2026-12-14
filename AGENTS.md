@@ -23,7 +23,7 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo nextest run --locked
 cargo test --doc --locked
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
-cargo run --locked -- check verify          # self-tests + self-e2e, through panoptest
+cargo run --locked -- check verify          # self-tests, self-e2e and the attribution table
 ```
 
 …plus mutation testing of the lines you changed under `src/` (next
@@ -97,11 +97,12 @@ failure panoptest exists to catch.
   `--shard`, `--sharding`, `--iterate`, `--output` or any `--re`, plus a
   `--re` matching only that mutant (escaped and anchored: a bare name can
   match no mutant and still exit 0) and a fresh scratch `--output`, so the
-  sweep's own output is never overwritten. Run it as printed, with the
-  suite's `env` set as the script's note says: it must report exactly
-  one mutant tested, and caught. A flagged mutant that fails its re-run
-  gets a test aimed at it. Quote the script's summary line, and each
-  re-run's, next to the sweep's. A change to the script runs its table:
+  sweep's own output is never overwritten. Run it as printed, in a POSIX
+  shell (Git Bash on Windows), with the suite's `env` set as the script's
+  note says: it must report exactly one mutant tested, and caught. A
+  flagged mutant that fails its re-run gets a test aimed at it. Quote the
+  script's summary line, and each re-run's, next to the sweep's. A change
+  to the script runs its table:
   `cargo run --locked -- run self-attribution-table`.
 - **Moving code counts as changing it.** Moved lines are in the diff, so
   they are mutated again in their new place, and any gap they carried comes

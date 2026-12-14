@@ -49,6 +49,10 @@ First-run fixes ahead of the first public release. Records stay
   one line on stderr.
 - New dependency: `flate2` (pure-Rust backend), for the metrics files.
 
+- Reading a tree's state (its `dirty` flag, before every run and for
+  `panoptest metrics`) no longer refreshes git's index: the `git status`
+  behind it runs with `GIT_OPTIONAL_LOCKS=0`, so it never takes
+  `index.lock` beside another git command.
 - A suite whose cargo subcommand is not installed reads `instrument_error`
   with the new reason `tool_missing`. cargo exits 101 when it cannot find
   `cargo-nextest` or `cargo-mutants` — the code nextest uses for a failed
