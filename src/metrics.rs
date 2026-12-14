@@ -131,26 +131,32 @@ fn default_dir(context: &RunContext) -> PathBuf {
     }
 }
 
-/// [`provenance::resolve`] for a path that may not exist yet: resolve its
-/// nearest existing ancestor and re-append the rest, so the in-tree check
-/// compares spellings the way provenance records them.
+/// [`provenance::resolve`] for a path that may not exist yet, one component
+/// at a time: a name that exists is resolved (links followed), one that
+/// does not is appended as it is, and a `..` drops the last resolved
+/// component. A missing name is no link, so the `..` after it is exact, and
+/// a name reached again after that is resolved anew. The in-tree check
+/// then judges where the path lands, not how it is spelled.
 fn resolve_partial(path: &Path) -> PathBuf {
-    let mut rest = Vec::new();
-    let mut cursor = path;
-    loop {
-        if cursor.exists() {
-            let mut resolved = provenance::resolve(cursor);
-            resolved.extend(rest.iter().rev());
-            return resolved;
-        }
-        match (cursor.parent(), cursor.file_name()) {
-            (Some(parent), Some(name)) => {
-                rest.push(name.to_os_string());
-                cursor = parent;
+    let mut resolved = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                resolved.pop();
             }
-            _ => return path.to_path_buf(),
+            name @ std::path::Component::Normal(_) => {
+                resolved.push(name);
+                if resolved.exists() {
+                    resolved = provenance::resolve(&resolved);
+                }
+            }
+            // Never resolved alone: on Windows a bare `C:` canonicalizes to
+            // that drive's current directory, not its root.
+            root => resolved.push(root),
         }
     }
+    resolved
 }
 
 /// An environment value as text: `Ok(None)` when unset, and an error
@@ -448,6 +454,20 @@ fn run_bounded(cmd: &mut Command, stdin: Option<Vec<u8>>, deadline: Instant) -> 
     status.success().then_some(out)
 }
 
+/// A symbolic link's text, as bytes: on Unix the OS's own, unconverted.
+fn link_text(path: &Path) -> Option<Vec<u8>> {
+    let target = std::fs::read_link(path).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        Some(target.as_os_str().as_bytes().to_vec())
+    }
+    #[cfg(not(unix))]
+    {
+        Some(target.to_string_lossy().into_owned().into_bytes())
+    }
+}
+
 /// NUL-separated output as UTF-8 strings; `None` if any is not UTF-8.
 fn nul_split(bytes: &[u8]) -> Option<Vec<String>> {
     bytes
@@ -470,7 +490,11 @@ const SCOPE: [&str; 3] = ["--", ".", ":(exclude).panoptest"];
 /// that caches content — git-lfs, for a changed LFS file — may write to
 /// its own store. Every query ends by `deadline`.
 /// `None` when any step fails — the closure it would have judged then
-/// reads `unverified`, never a guess.
+/// reads `unverified`, never a guess. A symbolic link counts as its text,
+/// the blob git itself stores for one, so a dangling link or one to a
+/// directory is no failure. On Windows that text can differ from git's
+/// (`\` where git keeps `/`): a stated limit, under which committing such
+/// a link changes the fingerprint.
 pub fn fingerprint(root: &Path, deadline: Instant) -> Option<String> {
     let mut ids: BTreeMap<String, String> = BTreeMap::new();
     let staged = git_raw(
@@ -512,6 +536,13 @@ pub fn fingerprint(root: &Path, deadline: Instant) -> Option<String> {
         match std::fs::symlink_metadata(root.join(&path)) {
             Err(_) => {
                 ids.insert(path, "deleted".to_string());
+            }
+            // `hash-object` on the path would follow the link, and die on a
+            // dangling one or one to a directory.
+            Ok(meta) if meta.file_type().is_symlink() => {
+                let text = link_text(&root.join(&path))?;
+                let id = git_raw(root, &["hash-object", "--stdin"], Some(text), deadline)?;
+                ids.insert(path, String::from_utf8(id).ok()?.trim_end().to_string());
             }
             // A nested repository or submodule: its content is its own.
             Ok(meta) if meta.is_dir() => {
@@ -898,6 +929,10 @@ impl Gaps {
             open.tree = sweep.tree.clone();
             open.places = sweep.missed_at.get(gap).cloned().unwrap_or_default();
             open.generated = missed_now + sweep.caught.get(gap).copied().unwrap_or(0);
+        } else if let Some(caught) = sweep.caught_at.get(gap) {
+            // A partial close: what it caught is spent. A later catch at one
+            // of those places says nothing of the occurrences still open.
+            open.places.retain(|place| !caught.contains(place));
         }
     }
 }
@@ -994,8 +1029,9 @@ pub fn ever_missed(entries: &[Entry], owner: &Owner) -> BTreeSet<String> {
 // Every file is `YYYY-MM-DD.jsonl.gz`, one format throughout, so `zgrep`,
 // `zcat` and `jq` read any of them. The live day grows one gzip member per
 // entry (concatenated members are valid gzip); a closed day is
-// recompressed in place as one stream, about 9x smaller, and marked
-// [`CLOSED_DAY_COMMENT`] in its gzip header so no later pass redoes it.
+// recompressed in place as one stream, about 12x smaller than plain JSON,
+// and marked [`CLOSED_DAY_COMMENT`] in its gzip header so no later pass
+// redoes it. A day holding damage is left as written.
 
 /// The gzip header comment that marks a recompressed, closed day.
 const CLOSED_DAY_COMMENT: &[u8] = b"panoptest metrics: closed day";
@@ -1180,7 +1216,12 @@ pub fn recompress_closed_days(dir: &Path, today: Date) -> std::io::Result<()> {
         let Ok(bytes) = std::fs::read(item.path()) else {
             continue;
         };
-        let (text, _) = decode_members(&bytes);
+        // A damaged day keeps its bytes: what does not decode is evidence,
+        // and re-encoding only what does would lose it and its count.
+        let (text, damaged) = decode_members(&bytes);
+        if damaged > 0 {
+            continue;
+        }
         let tmp = dir.join(format!("{name}.tmp-{}", std::process::id()));
         let mut encoder = flate2::GzBuilder::new()
             .comment(CLOSED_DAY_COMMENT)
@@ -2061,6 +2102,43 @@ mod tests {
         assert!(why.contains("relative"), "{why}");
     }
 
+    /// The in-tree check judges where a dir lands, `..` and links included:
+    /// one that starts under `.panoptest/` but climbs into the tree is
+    /// refused, one that climbs out of the worktree is not, and one that
+    /// comes back in through a link is judged where the link leads.
+    #[test]
+    fn a_dir_is_judged_where_it_lands_not_by_its_spelling() {
+        let scratch = Scratch::outside_repo("metrics-dot-dot");
+        let base = resolved_base(&scratch);
+        let tree = base.join("w");
+        std::fs::create_dir_all(tree.join(".panoptest")).unwrap();
+        let ctx = git_context(&text(&tree), &text(&tree.join(".git")));
+        let dir = |d: &str| MetricsConfig {
+            enabled: Some(true),
+            dir: Some(PathBuf::from(d)),
+        };
+        let Resolved::Refused(why) =
+            resolve_dir(&dir(".panoptest/new/../../src/m"), None, None, &ctx)
+        else {
+            panic!("a dir that climbs from `.panoptest/` into the tree must be refused");
+        };
+        assert!(why.contains("outside `.panoptest/`"), "{why}");
+        assert_eq!(
+            resolve_dir(&dir("../elsewhere/m"), None, None, &ctx),
+            Resolved::Dir(under(&base, &["elsewhere", "m"]))
+        );
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&tree, base.join("into-tree")).unwrap();
+            let through = text(&under(&base, &["missing", "..", "into-tree", "m"]));
+            let Resolved::Refused(why) = resolve_dir(&on_default(), None, Some(&through), &ctx)
+            else {
+                panic!("a dir that reaches the tree through a link must be refused");
+            };
+            assert!(why.contains("outside `.panoptest/`"), "{why}");
+        }
+    }
+
     #[test]
     fn an_in_tree_dir_must_live_under_the_run_store() {
         let scratch = Scratch::outside_repo("metrics-in-tree");
@@ -2593,6 +2671,33 @@ mod tests {
         assert_eq!(
             kinds_and_counts(&applied),
             [(ClosureKind::Closed, 1), (ClosureKind::CaughtElsewhere, 1)]
+        );
+    }
+
+    /// A partial close spends the places it caught. Discriminates against
+    /// keeping every last-miss place: a later catch at a place already
+    /// spent would count as strict for the occurrence still open, which may
+    /// have moved.
+    #[test]
+    fn a_partial_close_spends_the_places_it_caught() {
+        let mut gaps = Gaps::default();
+        let mut miss = observe(sweep(1, "s"), Some("a"), &[("x", 2)], &[]);
+        miss.mutants.as_mut().unwrap().missed_at = placed(&[("x", &["1:1", "2:1"])]);
+        gaps.apply(&miss);
+        let mut first = observe(sweep(2, "s"), Some("b"), &[], &[("x", 1)]);
+        first.mutants.as_mut().unwrap().caught_at = placed(&[("x", &["1:1"])]);
+        let applied = gaps.apply(&first);
+        assert_eq!(
+            kinds_and_counts(&applied),
+            [(ClosureKind::CaughtElsewhere, 1)]
+        );
+        assert_eq!(gaps.open_count("x"), 1);
+        let mut second = observe(sweep(3, "s"), Some("c"), &[], &[("x", 2)]);
+        second.mutants.as_mut().unwrap().caught_at = placed(&[("x", &["1:1", "3:1"])]);
+        let applied = gaps.apply(&second);
+        assert_eq!(
+            kinds_and_counts(&applied),
+            [(ClosureKind::CaughtElsewhere, 1)]
         );
     }
 
@@ -3358,20 +3463,33 @@ mod tests {
         assert_eq!((read.entries.len(), read.damaged_segments), (1, 1));
     }
 
+    /// A day with damage is left exactly as written: recompressing it would
+    /// keep only what decodes, losing the damaged bytes and their count.
     #[test]
-    fn a_closed_day_is_not_rewritten_and_drops_its_damage_once() {
-        let scratch = Scratch::outside_repo("metrics-closed");
+    fn a_damaged_day_is_left_as_written() {
+        let scratch = Scratch::outside_repo("metrics-damaged");
         let dir = scratch.path();
         let path = dir.join("2026-11-01.jsonl.gz");
         let torn = member(&line(&sweep(2, "s")));
         let mut bytes = member(&line(&sweep(1, "s")));
         bytes.extend_from_slice(&torn[..torn.len() / 2]);
-        std::fs::write(&path, bytes).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
         recompress_closed_days(dir, day("2026-11-03")).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
         let read = read_dir(dir).unwrap();
-        assert_eq!((read.entries.len(), read.damaged_segments), (1, 0));
-        // A member appended to a closed day (it cannot happen in use) stays
-        // as it is: the pass skips a day already marked closed.
+        assert_eq!((read.entries.len(), read.damaged_segments), (1, 1));
+    }
+
+    /// A member appended to a closed day (it cannot happen in use) stays as
+    /// it is: the pass skips a day already marked closed.
+    #[test]
+    fn a_closed_day_is_not_rewritten() {
+        let scratch = Scratch::outside_repo("metrics-closed");
+        let dir = scratch.path();
+        let path = dir.join("2026-11-01.jsonl.gz");
+        std::fs::write(&path, member(&line(&sweep(1, "s")))).unwrap();
+        recompress_closed_days(dir, day("2026-11-03")).unwrap();
+        assert!(is_closed_day(&path).unwrap());
         let mut grown = std::fs::read(&path).unwrap();
         grown.extend(member(&line(&sweep(3, "s"))));
         std::fs::write(&path, &grown).unwrap();
@@ -3455,6 +3573,56 @@ mod tests {
             fingerprint(root, far()).unwrap(),
             clean,
             "reverting restores it"
+        );
+    }
+
+    /// A symbolic link counts as its text, as git stores it: a dangling
+    /// link and a link to a directory still fingerprint, a new target text
+    /// is a change, and committing a link changes nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_fingerprinted_by_its_text() {
+        use std::os::unix::fs::symlink;
+        let scratch = repo_with(&[("a.txt", "a\n"), ("sub/b.txt", "b\n")]);
+        let root = scratch.path();
+        let commit = |message: &str| {
+            fixture_git::run(root, &["add", "-A"]);
+            fixture_git::run(
+                root,
+                &[
+                    "-c",
+                    "user.email=t@panoptest.invalid",
+                    "-c",
+                    "user.name=t",
+                    "commit",
+                    "-q",
+                    "-m",
+                    message,
+                ],
+            );
+        };
+        let clean = fingerprint(root, far()).unwrap();
+        symlink("nowhere", root.join("dangling")).unwrap();
+        let dangling = fingerprint(root, far()).expect("a dangling link fingerprints");
+        assert_ne!(dangling, clean);
+        symlink("sub", root.join("to-dir")).unwrap();
+        let linked = fingerprint(root, far()).expect("a link to a directory fingerprints");
+        assert_ne!(linked, dangling);
+        commit("links");
+        assert_eq!(
+            fingerprint(root, far()).unwrap(),
+            linked,
+            "committing new links changes nothing"
+        );
+        std::fs::remove_file(root.join("to-dir")).unwrap();
+        symlink("a.txt", root.join("to-dir")).unwrap();
+        let retargeted = fingerprint(root, far()).unwrap();
+        assert_ne!(retargeted, linked, "a new target text is a change");
+        commit("retarget");
+        assert_eq!(
+            fingerprint(root, far()).unwrap(),
+            retargeted,
+            "committing a changed link changes nothing"
         );
     }
 

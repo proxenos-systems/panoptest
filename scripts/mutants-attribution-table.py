@@ -30,6 +30,8 @@ attribution = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(attribution)
 
 TIMEOUT = "src/metrics.rs:980:43: replace + with - in decode_members"
+# Every re-run writes to a fresh scratch directory, never the sweep's own.
+OUT = ' --output "$(mktemp -d)"'
 TIMING = (
     "src/metrics.rs:400:20: replace match guard deadline "
     ".saturating_duration_since(std::time::Instant::now()) .is_zero() with false in run_bounded"
@@ -128,13 +130,13 @@ class Rerun(unittest.TestCase):
     def test_the_name_is_escaped_for_rust_regex_and_anchored(self):
         self.assertEqual(
             attribution.rerun_command(TIMEOUT),
-            r"cargo mutants --re '^src/metrics\.rs:980:43: replace \+ with \- in decode_members$'",
+            r"cargo mutants --re '^src/metrics\.rs:980:43: replace \+ with \- in decode_members$'" + OUT,
         )
 
     def test_quotes_survive_the_shell(self):
         self.assertEqual(
             attribution.rerun_command("src/a.rs:1:2: replace f -> &'a str with \"\""),
-            "cargo mutants --re '^src/a\\.rs:1:2: replace f \\-> \\&'\"'\"'a str with \"\"$'",
+            "cargo mutants --re '^src/a\\.rs:1:2: replace f \\-> \\&'\"'\"'a str with \"\"$'" + OUT,
         )
 
     def test_the_sweeps_own_options_are_kept(self):
@@ -143,14 +145,15 @@ class Rerun(unittest.TestCase):
         argv = ["cargo", "mutants", "-p", "pkg", "--test-tool=nextest", "--jobs", "4", "--", "-E", "binary(x)"]
         self.assertEqual(
             attribution.rerun_command("src/a.rs:1:2: m", argv),
-            r"cargo mutants -p pkg --test-tool=nextest --re '^src/a\.rs:1:2: m$' -- -E 'binary(x)'",
+            r"cargo mutants -p pkg --test-tool=nextest --re '^src/a\.rs:1:2: m$'" + OUT + " -- -E 'binary(x)'",
         )
 
-    def test_jobs_diff_and_name_filters_are_dropped_in_every_spelling(self):
+    def test_jobs_diff_name_filters_and_output_are_dropped_in_every_spelling(self):
         # A sweep's own --re would widen the re-run: cargo-mutants ORs them.
         # A shard other than 0 would hold no mutant; --iterate would skip one
-        # an earlier re-run caught. cargo-mutants 27.1.0 accepts each spelling
-        # (`--regex` and `--examine-re` are hidden aliases of --re).
+        # an earlier re-run caught; the sweep's output directory would have
+        # its evidence rotated away. cargo-mutants 27.1.0 accepts each
+        # spelling (`--regex` and `--examine-re` are hidden aliases of --re).
         for dropped in (
             ["--jobs", "8"], ["--jobs=8"], ["-j", "8"], ["-j8"],
             ["--in-diff", "d.diff"], ["--in-diff=d.diff"], ["-D", "d.diff"], ["-Dd.diff"],
@@ -158,6 +161,7 @@ class Rerun(unittest.TestCase):
             ["--regex", "x"], ["--regex=x"], ["--examine-re", "x"], ["--examine-re=x"],
             ["--examine-regex", "x"], ["--examine-regex=x"],
             ["--shard", "1/4"], ["--shard=1/4"], ["--iterate"],
+            ["--output", "out"], ["--output=out"], ["-o", "out"], ["-oout"],
             ["--shard", "1/4", "--sharding", "round-robin"],  # --sharding alone is refused
             ["-vF", "x"],  # a short-flag cluster: -v stays, below
         ):
@@ -165,19 +169,19 @@ class Rerun(unittest.TestCase):
                 argv = ["cargo", "mutants", "--file", "f.rs", *dropped, "--test-workspace=true"]
                 self.assertEqual(
                     attribution.rerun_command("m", argv),
-                    "cargo mutants --file f.rs -v --test-workspace=true --re '^m$'",
+                    "cargo mutants --file f.rs -v --test-workspace=true --re '^m$'" + OUT,
                 )
                 continue
             argv = ["cargo", "mutants", "--file", "f.rs", *dropped, "--test-workspace=true"]
             self.assertEqual(
                 attribution.rerun_command("m", argv),
-                "cargo mutants --file f.rs --test-workspace=true --re '^m$'",
+                "cargo mutants --file f.rs --test-workspace=true --re '^m$'" + OUT,
                 dropped,
             )
 
     def test_a_tool_argument_after_the_separator_is_never_dropped(self):
         argv = ["cargo", "mutants", "--", "-j", "2", "--re", "y"]
-        self.assertEqual(attribution.rerun_command("m", argv), "cargo mutants --re '^m$' -- -j 2 --re y")
+        self.assertEqual(attribution.rerun_command("m", argv), "cargo mutants --re '^m$'" + OUT + " -- -j 2 --re y")
 
     def test_an_options_value_is_never_read_as_an_option(self):
         # -C and --cargo-test-arg pass their value on to cargo, dashes and all.
@@ -192,18 +196,18 @@ class Rerun(unittest.TestCase):
         ]
         for options, rerun in cases:
             argv = ["cargo", "mutants", *options]
-            self.assertEqual(attribution.rerun_command("m", argv), "cargo mutants " + rerun, options)
+            self.assertEqual(attribution.rerun_command("m", argv), "cargo mutants " + rerun + OUT, options)
 
     def test_every_valued_short_option_takes_the_rest_of_its_cluster(self):
         # cargo-mutants 27.1.0's valued short options (every letter tried by
         # hand); -h, -v and -V are its only short flags. Unless the letter is
         # known to take a value, `-vfjF` splits into -v -f -j F and loses -j.
-        for letter in "defoptCEL":
+        for letter in "defptCEL":
             argv = ["cargo", "mutants", f"-v{letter}jF"]
-            self.assertEqual(attribution.rerun_command("m", argv), f"cargo mutants -v{letter}jF --re '^m$'", letter)
-        for letter in "jFD":  # dropped, value and all
+            self.assertEqual(attribution.rerun_command("m", argv), f"cargo mutants -v{letter}jF --re '^m$'" + OUT, letter)
+        for letter in "jFDo":  # dropped, value and all
             argv = ["cargo", "mutants", f"-v{letter}x"]
-            self.assertEqual(attribution.rerun_command("m", argv), "cargo mutants -v --re '^m$'", letter)
+            self.assertEqual(attribution.rerun_command("m", argv), "cargo mutants -v --re '^m$'" + OUT, letter)
 
 
 class Main(unittest.TestCase):
@@ -294,7 +298,7 @@ class Main(unittest.TestCase):
     def test_a_panoptest_run_reruns_its_own_command(self):
         self.sweep([(TIMEOUT, "timeout-kill.log")])
         self.meta(["cargo", "mutants", "--in-diff", "d.diff", "--test-tool=nextest", "--jobs", "8"])
-        rerun = r"cargo mutants --test-tool=nextest --re '^src/metrics\.rs:980:43: replace \+ with \- in decode_members$'"
+        rerun = r"cargo mutants --test-tool=nextest --re '^src/metrics\.rs:980:43: replace \+ with \- in decode_members$'" + OUT
         code, out = self.run_main()
         self.assertEqual(code, 1)
         self.assertIn(f"      re-run alone: {rerun}\n", out)
@@ -360,6 +364,13 @@ class Main(unittest.TestCase):
         self.meta(["CARGO.EXE", "mutants", "-p", "x"])  # case-insensitive filesystems
         self.assertIn("      re-run alone: CARGO.EXE mutants -p x --re ", self.run_main()[1])
 
+    def test_a_bad_regex_exits_2(self):
+        # A bad option is bad input, never a traceback's exit 1 ("flagged").
+        self.all_three()
+        for option in ("--aimed", "--timing"):
+            self.assertEqual(self.run_main(option, "config::("), (2, ""), option)
+            self.assertIn(option, self.err)
+
     def test_unreadable_input_exits_2(self):
         self.assertEqual(self.run_main()[0], 2)  # no outcomes.json
         self.sweep([(AIMED, "aimed-kill.log")])
@@ -375,4 +386,7 @@ class Main(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    result = unittest.main(exit=False).result
+    # A table that loads no test must not pass: before 3.12, "Ran 0 tests"
+    # exits 0, and the suite reading it would say met.
+    sys.exit(0 if result.wasSuccessful() and result.testsRun else 1)

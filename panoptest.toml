@@ -52,7 +52,7 @@ timeout = "2m"
 description = "the table for scripts/mutants-attribution.py, on real per-mutant logs (tests/fixtures/attribution); run it when the script changes"
 
 [gate.verify]
-suites = ["self-tests", "self-e2e"]
+suites = ["self-tests", "self-e2e", "self-attribution-table"]
 description = "the complete non-mutation verification battery"
 
 [gate.integrity]

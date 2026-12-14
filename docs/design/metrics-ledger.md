@@ -74,7 +74,9 @@ check whether panoptest's gates covered the code).
 A closure needs evidence that the content changed. So before each
 mutation sweep, panoptest digests the *content* of the config root's
 subtree, minus `.panoptest`. Committing a dirty change leaves the digest
-unchanged.
+unchanged. A submodule or nested repository whose checkout differs from
+the index counts by its path alone, so moving it to another commit
+without staging the move leaves the digest unchanged too.
 
 **How:**
 - `ls-files -s` for index ids
@@ -105,7 +107,8 @@ warning printed earlier would read as a refusal.
     write.
   - At the first write of a new day, days two or more old are
     recompressed in place as one stream, marked by a gzip header comment,
-    written to a temp file and renamed.
+    written to a temp file and renamed. A day holding damage is left as
+    written, so its damaged bytes and their count survive.
   - Readers decode member by member and resync past a torn write.
 - **Why every file is gzip.** A plain live file beside gzipped closed days
   would make plain `grep` silently see only the last two days. Per-entry
