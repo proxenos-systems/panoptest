@@ -1087,7 +1087,8 @@ fn day_file(name: &str) -> Option<Date> {
 
 /// `YYYY-MM-DD`, exactly, and a real date.
 fn parse_date(text: &str) -> Option<Date> {
-    let format = time::format_description::parse("[year]-[month]-[day]").ok()?;
+    // Version 1, which the deprecated `parse` was: the same syntax, unchanged.
+    let format = time::format_description::parse_borrowed::<1>("[year]-[month]-[day]").ok()?;
     Date::parse(text, &format).ok()
 }
 

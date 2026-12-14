@@ -59,3 +59,26 @@ jobs:
       # than an occasional ad-hoc command. Keep the scope focused enough for
       # PR latency while exercising the verdict decision engine itself.
       - run: cargo run --locked -- check integrity --param file=src/verdict.rs
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # What the .crate would ship. Cargo.toml's `include` decides it; this
+      # makes any change to it (a new src/ file, a widened pattern) show up
+      # in review as a change to .github/package-list.txt. Commit first
+      # (cargo refuses to list while a file it would package is
+      # uncommitted), then regenerate with
+      # `cargo package --locked --list > .github/package-list.txt`.
+      # The snapshot is of a clean git checkout, so it lists the
+      # .cargo_vcs_info.json that cargo adds only there.
+      - name: Packaged files match .github/package-list.txt
+        run: |
+          cargo package --locked --list > "$RUNNER_TEMP/package-list.txt"
+          diff -u .github/package-list.txt "$RUNNER_TEMP/package-list.txt"
+      # Packages the crate and builds it from the unpacked .crate (cargo's
+      # verify step; test targets are not built). A dry run uploads nothing
+      # and needs no token.
+      - run: cargo publish --dry-run --locked

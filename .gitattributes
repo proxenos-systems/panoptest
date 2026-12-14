@@ -2,3 +2,7 @@
 # Windows runners set core.autocrlf=true, which would rewrite them on
 # checkout and break byte-precise parser tests).
 tests/fixtures/** -text
+# The package snapshot is compared byte for byte with cargo's LF output
+# (the CI `package` job and the pre-push lists in AGENTS.md and
+# CONTRIBUTING.md).
+.github/package-list.txt -text

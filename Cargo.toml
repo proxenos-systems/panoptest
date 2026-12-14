@@ -9,9 +9,29 @@ repository = "https://github.com/proxenos-systems/panoptest"
 license = "MIT OR Apache-2.0"
 keywords = ["testing", "mcp", "mutation-testing", "agents", "nextest"]
 categories = ["development-tools::testing"]
-# Publishing to crates.io is a deliberate, separate go/no-go at the first
-# public release (crates.io names are permanent). Flip this only then.
-publish = false
+# Allowed, not done: this flag only lets `cargo publish` run. Publishing to
+# crates.io stays a deliberate, separate go/no-go by the maintainer (a
+# published version can be yanked but never deleted or replaced), and
+# nothing in this repository or its CI publishes.
+publish = true
+# What the .crate ships: the source, the docs crates.io renders or links,
+# the licences and the lockfile `cargo install --locked` builds from. No
+# tests/ (its fixtures are real captures, with paths from the machine that
+# made them), docs/, scripts/ or .github/. CI compares `cargo package
+# --list` against .github/package-list.txt, so a change here is reviewed.
+# So the .crate's own tests do not build: the unit tests share
+# tests/common and read tests/fixtures. Run the tests from a checkout of
+# the repository.
+# The leading `/` anchors each pattern at the root: these are gitignore
+# patterns, and a bare `README.md` also matches every tests/fixtures/*/
+# README.md.
+include = [
+    "/src/**",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/LICENSE-*",
+    "/Cargo.lock",
+]
 
 [dependencies]
 # The M2 dep shortlist is frozen in docs/design/kickoff-v0.md; anything
@@ -32,13 +52,16 @@ roxmltree = "0.21"
 # JsonSchema derives on the MCP tool param/response types (rmcp uses 1.x).
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# 1.0.157 fixes RUSTSEC-2026-0649 and -0650 (and 1.0.156, -0659).
+serde_json = "1.0.157"
 thiserror = "2"
 # The async boundary is the mcp module ONLY (frozen rule): a hand-built
 # runtime, the supervised child table, piped-stderr reads, and deadlines.
 # No `macros` (no #[tokio::main] — the CLI entry stays synchronous).
 tokio = { version = "1", features = ["rt-multi-thread", "process", "io-util", "time"] }
-time = { version = "0.3", features = ["formatting", "parsing"] }
+# 0.3.18 is the first release with `format_description::parse_borrowed`
+# (src/metrics.rs).
+time = { version = "0.3.18", features = ["formatting", "parsing"] }
 toml = "1.1"
 
 [target.'cfg(unix)'.dependencies]

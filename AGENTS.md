@@ -24,12 +24,21 @@ cargo nextest run --locked
 cargo test --doc --locked
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
 cargo run --locked -- check verify          # self-tests, self-e2e and the attribution table
+cargo package --locked --list | diff -u .github/package-list.txt -   # the files the .crate ships
 ```
 
 …plus mutation testing of the lines you changed under `src/` (next
 section). CI runs the same on Linux, macOS and Windows with
 `CARGO_TERM_COLOR=always`; if a change reads tool output, run its tests
 with that set too.
+
+The `cargo package` line is CI's `package` check, which runs on Linux.
+Commit first: cargo refuses to list while a file it would package is
+uncommitted. When a change adds, removes or renames a file under `src/`,
+or changes `include` in `Cargo.toml`, commit it, then regenerate the
+snapshot with `cargo package --locked --list > .github/package-list.txt`
+and commit that too. The snapshot is of a clean git checkout, so it lists
+the `.cargo_vcs_info.json` that cargo adds only there.
 
 ## Reporting results
 
