@@ -60,9 +60,27 @@ class Failures(unittest.TestCase):
             [("FAIL", "metrics::tests::resolve_dir_precedence_is_environment_then_registry_then_default")],
         )
 
+    def test_a_cargo_test_failure_names_its_test(self):
+        # A sweep run with --test-tool=cargo: libtest's `... FAILED` line and
+        # no nextest Summary. Its `... ok` lines and closing `failures:` list
+        # add nothing.
+        self.assertEqual(
+            attribution.failures(fixture("cargo-test-kill.log")),
+            [("FAIL", "metrics::tests::resolve_dir_precedence_is_environment_then_registry_then_default")],
+        )
+
     def test_without_a_summary_every_failure_line_counts(self):
-        text = "test a::b ... FAILED\ntest a::c ... ok\n        FAIL [   0.1s] (1/2) crate a::d\n"
-        self.assertEqual(attribution.failures(text), [("FAIL", "a::b"), ("FAIL", "a::d")])
+        # A nextest log cut off before its Summary (a killed sweep), then a
+        # cargo-test log: each runner's failure line counts.
+        nextest = fixture("timing-test-kill.log")
+        cut = nextest[: attribution.NEXTEST_SUMMARY.search(nextest).start()]
+        self.assertEqual(
+            attribution.failures(cut + fixture("cargo-test-kill.log")),
+            [
+                ("FAIL", "metrics::tests::a_bounded_query_that_hangs_is_abandoned"),
+                ("FAIL", "metrics::tests::resolve_dir_precedence_is_environment_then_registry_then_default"),
+            ],
+        )
 
     def test_colour_codes_are_ignored(self):
         text = "\x1b[1;32m     Summary\x1b[0m [   1.0s] 1 test run\n\x1b[1;31m        FAIL\x1b[0m [   0.1s] (1/1) crate a::b\n"
@@ -89,14 +107,14 @@ class Timing(unittest.TestCase):
             "sleep": "a::sleep_then_wake",
             "interval": "a::the_interval_elapses",
             # Words that also name deterministic state. Each keeps its place:
-            # these real Proxenos tests wait on sleeps, deadlines or timeouts,
-            # and only the word marks them (2026-11-03: 46 of the 147 tests
-            # these five alone name do).
-            "orphan": "reaper::tests::an_adopted_orphan_is_reaped_within_the_bound",
-            "budget": "inference::tests::refusal_arms_and_the_unbounded_budget",
-            "cancel": "streaming::client_cancel_balances_the_counter",
-            "liveness": "relay_liveness::a_relayed_connection_counts_received_datagrams_and_a_dead_one_stays_silent",
-            "stale": "supervisor::tests::client_refeeds_a_stale_coordinator_and_republishes_on_reconnect",
+            # in a real consumer's suite, tests of these shapes wait on
+            # sleeps, deadlines or timeouts, and only the word marks them
+            # (2026-11-03: about a third of the tests these five alone name).
+            "orphan": "a::an_orphan_is_reaped_within_the_bound",
+            "budget": "a::the_unbounded_budget_is_refused",
+            "cancel": "a::a_cancel_releases_the_counter",
+            "liveness": "a::liveness_counts_received_datagrams",
+            "stale": "a::a_stale_entry_is_republished",
         }
         fragments = attribution.DEFAULT_TIMING.split("|")
         self.assertEqual(sorted(fragments), sorted(samples))
@@ -120,7 +138,7 @@ class Rerun(unittest.TestCase):
         )
 
     def test_the_sweeps_own_options_are_kept(self):
-        # Proxenos's mutants-binary-parallel shape: scope options stay, the
+        # A per-binary parallel sweep's shape: scope options stay, the
         # tool's arguments stay after `--`, and the jobs go.
         argv = ["cargo", "mutants", "-p", "pkg", "--test-tool=nextest", "--jobs", "4", "--", "-E", "binary(x)"]
         self.assertEqual(

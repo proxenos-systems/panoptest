@@ -6,12 +6,12 @@
 ## Why
 
 A maintainer asked whether panoptest had really sped up development of a
-large consumer (Proxenos) with fewer regressions, or whether other process
+large consumer with fewer regressions, or whether other process
 changes were doing the work. Neither git history nor panoptest's own run
 store could answer that:
 
-- The consumer's main checkout held 41 stored runs, and none was a
-  mutation sweep. The sweeps had run in `.claude/worktrees/*`, and each
+- The consumer's main checkout held a few dozen stored runs, and none was
+  a mutation sweep. The sweeps had run in `.claude/worktrees/*`, and each
   worktree's `.panoptest/` store was deleted along with the worktree.
 - Retention pruning (`src/store.rs:722`) removes old runs by design.
 
@@ -288,10 +288,10 @@ with its script. Here is how each finding was resolved:
   - each new rule's test was shown failing with that rule disabled.
 - **The stdin feed is bounded** by the same deadline as stdout.
 
-## The Proxenos review (#797), folded in upstream
+## A consumer's review, folded in upstream
 
-Proxenos vendors the attribution script, and its review of that PR raised
-four points that belong here:
+A large consumer vendors the attribution script, and its review of it
+raised four points that belong here:
 
 - **Zero caught mutants read as a clean check.** A wrong or empty
   `mutants.out` printed `caught: 0 | flagged: 0` and exited 0. It now
@@ -311,9 +311,9 @@ four points that belong here:
   claimed it did not: each fragment matches anywhere in the test's path.
   The comment is fixed. Narrowing the list was decided (maintainer
   decision: drop orphan, budget, cancel, liveness and stale), then
-  reversed on measurement (maintainer decision). Of the 147 Proxenos
-  tests those five words alone name, 46 wait on sleeps, deadlines or
-  timeouts, e.g. `client_cancel_balances_the_counter` polls 300 × 10 ms.
+  reversed on measurement (maintainer decision). In the consumer's
+  suite, about a third of the tests those five words alone name wait on
+  sleeps, deadlines or timeouts; one cancellation test polls 300 × 10 ms.
   Dropping them would have let a load kill of such a test count (a few
   run on tokio's paused clock and cannot be), where keeping them costs a
   re-run per false flag. Only `wall_clock` is gone,
@@ -328,10 +328,10 @@ four points that belong here:
 
 ## Measurements (gate before release)
 
-**Setup:** a release build on an Apple-silicon Mac, measured against
-Proxenos read-only: plumbing and `locate-project` against the live
-checkouts. Real gap names came from `cargo mutants --list -p
-proxenos-mesh` (697 mutants, median line 97 bytes) in a `git archive`
+**Setup:** a release build on an Apple-silicon Mac, measured read-only
+against a large consumer's live checkouts (plumbing and
+`locate-project`). Real gap names came from `cargo mutants --list` on one
+of its crates (697 mutants, median line 97 bytes) in a `git archive`
 export.
 
 | | |

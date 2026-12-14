@@ -526,9 +526,9 @@ fn execute_suite(
     // supervisor reads, and would read as a refusal. A mutation sweep's
     // workspace prefix and tree fingerprint are taken before the tool
     // starts, so they describe the tree it measures.
-    let metrics_dir = metrics_dir_for(registry, record.context.as_ref());
-    let sweep_prep = match (&metrics_dir, suite.parser) {
-        (Some(_), config::ParserKind::Mutants) => {
+    let mut metrics_dir = metrics_dir_for(registry, record.context.as_ref());
+    let sweep_prep = match (metrics_dir.is_some(), suite.parser) {
+        (true, config::ParserKind::Mutants) => {
             let tree = record
                 .context
                 .as_ref()
@@ -537,10 +537,23 @@ fn execute_suite(
                     || registry.root.clone(),
                     |git| PathBuf::from(&git.worktree_root),
                 );
-            Some(metrics::SweepPrep {
-                prefix: metrics::workspace_prefix(&cwd, &argv, &env, &tree),
-                tree: metrics::fingerprint(&registry.root),
-            })
+            let prep = metrics::prepare_sweep(
+                &cwd,
+                &argv,
+                &env,
+                &tree,
+                &registry.root,
+                metrics::prep_budget(std::env::var(metrics::TEST_PREP_BUDGET_ENV).ok().as_deref()),
+            );
+            match prep {
+                Ok(prep) => Some(prep),
+                // The sweep runs as usual; only its metrics are dropped.
+                Err(why) => {
+                    eprintln!("panoptest: metrics not recorded: {why}");
+                    metrics_dir = None;
+                    None
+                }
+            }
         }
         _ => None,
     };
@@ -600,32 +613,17 @@ fn metrics_dir_for(registry: &config::Registry, context: Option<&RunContext>) ->
     let read = |name| metrics::env_text(name, std::env::var_os(name));
     // The switch first: metrics off means no other setting is read, and so
     // nothing about it is ever reported.
-    let switch = read(metrics::ENV_SWITCH).and_then(|switch| {
-        metrics::switched_on(&registry.metrics, switch.as_deref()).map(|on| (switch, on))
-    });
-    let (switch, dir) = match switch {
-        Ok((_, false)) => return None,
-        Ok((switch, true)) => match read(metrics::ENV_DIR) {
-            Ok(dir) => (switch, dir),
-            Err(why) => {
-                eprintln!("panoptest: metrics not recorded: {why}");
-                return None;
-            }
-        },
-        Err(why) => {
-            eprintln!("panoptest: metrics not recorded: {why}");
-            return None;
-        }
+    let on = read(metrics::ENV_SWITCH)
+        .and_then(|switch| metrics::switched_on(&registry.metrics, switch.as_deref()));
+    let located = match on {
+        Ok(false) => return None,
+        Ok(true) => read(metrics::ENV_DIR)
+            .and_then(|dir| metrics::locate_dir(&registry.metrics, dir.as_deref(), context)),
+        Err(why) => Err(why),
     };
-    match metrics::resolve_dir(
-        &registry.metrics,
-        switch.as_deref(),
-        dir.as_deref(),
-        context,
-    ) {
-        metrics::Resolved::Dir(dir) => Some(dir),
-        metrics::Resolved::Off => None,
-        metrics::Resolved::Refused(why) => {
+    match located {
+        Ok(dir) => Some(dir),
+        Err(why) => {
             eprintln!("panoptest: metrics not recorded: {why}");
             None
         }

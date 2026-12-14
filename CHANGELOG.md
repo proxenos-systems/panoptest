@@ -44,8 +44,9 @@ First-run fixes ahead of the first public release. Records stay
   fingerprint of the tree (git plumbing only: no index refresh and no git
   objects written; clean filters run as for `git status`, so git-lfs may
   cache a changed LFS file) and asks `cargo locate-project` for the
-  workspace root, about 70 ms on a large repository, each query bounded at
-  30 s.
+  workspace root, both at once: about 70 ms on a large repository, and
+  never more than 30 s together. Past that the sweep runs unrecorded, with
+  one line on stderr.
 - New dependency: `flate2` (pure-Rust backend), for the metrics files.
 
 - New parser `declared`, for a suite whose own script runs the tests: it

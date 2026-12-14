@@ -37,6 +37,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Instant;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -71,37 +72,6 @@ pub struct MetricsConfig {
     pub enabled: Option<bool>,
     /// Relative to the config root, or absolute.
     pub dir: Option<PathBuf>,
-}
-
-/// Where a tree's metrics go.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Resolved {
-    /// Switched off, by the registry or the environment.
-    Off,
-    Dir(PathBuf),
-    /// A setting that cannot be honoured; nothing is recorded, and the
-    /// message says why.
-    Refused(String),
-}
-
-/// Resolve where a run's metrics are recorded. The environment values are
-/// arguments, so callers read the environment once and tests never touch
-/// it. Precedence, key by key: environment, then registry, then default.
-pub fn resolve_dir(
-    config: &MetricsConfig,
-    env_switch: Option<&str>,
-    env_dir: Option<&str>,
-    context: &RunContext,
-) -> Resolved {
-    match switched_on(config, env_switch) {
-        Ok(true) => {}
-        Ok(false) => return Resolved::Off,
-        Err(why) => return Resolved::Refused(why),
-    }
-    match locate_dir(config, env_dir, context) {
-        Ok(dir) => Resolved::Dir(dir),
-        Err(why) => Resolved::Refused(why),
-    }
 }
 
 /// Whether runs are recorded. Off unless switched on: the environment's
@@ -325,6 +295,7 @@ pub fn workspace_prefix(
     argv: &[String],
     env: &BTreeMap<String, String>,
     tree: &Path,
+    deadline: Instant,
 ) -> Option<String> {
     let (dir, manifest) = locate_args(argv);
     let from = match dir {
@@ -337,7 +308,7 @@ pub fn workspace_prefix(
         cmd.arg("--manifest-path").arg(from.join(manifest));
     }
     cmd.current_dir(&from).envs(env);
-    let text = String::from_utf8(run_bounded(&mut cmd, None, QUERY_TIMEOUT)?).ok()?;
+    let text = String::from_utf8(run_bounded(&mut cmd, None, deadline)?).ok()?;
     let manifest_path = Path::new(text.trim_end());
     let root = provenance::resolve(manifest_path.parent()?);
     relative_prefix(&root, &provenance::resolve(tree))
@@ -348,28 +319,74 @@ pub fn workspace_prefix(
 /// Run `git --no-optional-locks -C <root> <args>` and return raw stdout;
 /// stderr is captured, never inherited (a stray `fatal:` must never reach
 /// the stderr an MCP supervisor reads a run id from).
-fn git_raw(root: &Path, args: &[&str], stdin: Option<Vec<u8>>) -> Option<Vec<u8>> {
+fn git_raw(
+    root: &Path,
+    args: &[&str],
+    stdin: Option<Vec<u8>>,
+    deadline: Instant,
+) -> Option<Vec<u8>> {
     let mut cmd = Command::new("git");
     cmd.arg("--no-optional-locks")
         .arg("-C")
         .arg(root)
         .args(args);
-    run_bounded(&mut cmd, stdin, QUERY_TIMEOUT)
+    run_bounded(&mut cmd, stdin, deadline)
 }
 
-/// How long one git or cargo query may take. These run before the tool,
-/// outside the suite's own timeout, so they must not be able to hang a run.
-const QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// How long the git and cargo queries before a mutation sweep may take, all
+/// of them together. They run outside the suite's own timeout, so they must
+/// not be able to hold a run back by more than this.
+pub const PREP_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Test-only: milliseconds to cut [`PREP_BUDGET`] to, so a test can see the
+/// budget run out without waiting for it. Not a contract surface and
+/// documented nowhere: it can only shorten the budget, and a value that is
+/// not a whole number of milliseconds is ignored.
+pub const TEST_PREP_BUDGET_ENV: &str = "PANOPTEST_TEST_PREP_BUDGET_MS";
+
+/// [`PREP_BUDGET`], or less when [`TEST_PREP_BUDGET_ENV`] asks for less.
+pub fn prep_budget(test_ms: Option<&str>) -> std::time::Duration {
+    test_ms
+        .and_then(|ms| ms.parse::<u64>().ok())
+        .map(std::time::Duration::from_millis)
+        .map_or(PREP_BUDGET, |shorter| shorter.min(PREP_BUDGET))
+}
+
+/// A mutation sweep's workspace prefix and tree fingerprint, asked of cargo
+/// and git at once, under one `budget`. `Err` when the budget ran out: the
+/// sweep is then not recorded at all, rather than recorded from a partial
+/// answer.
+pub fn prepare_sweep(
+    cwd: &Path,
+    argv: &[String],
+    env: &BTreeMap<String, String>,
+    tree: &Path,
+    root: &Path,
+    budget: std::time::Duration,
+) -> Result<SweepPrep, String> {
+    let deadline = Instant::now() + budget;
+    let (prefix, tree_id) = std::thread::scope(|scope| {
+        let prefix = scope.spawn(|| workspace_prefix(cwd, argv, env, tree, deadline));
+        let tree_id = fingerprint(root, deadline);
+        (prefix.join().unwrap_or(None), tree_id)
+    });
+    if deadline.saturating_duration_since(Instant::now()).is_zero() {
+        return Err(format!(
+            "the cargo and git queries before the sweep took {} s or more",
+            budget.as_secs()
+        ));
+    }
+    Ok(SweepPrep {
+        prefix,
+        tree: tree_id,
+    })
+}
 
 /// Run `cmd`, feeding it `stdin`, and return its stdout if it exits 0
-/// within `limit`; otherwise kill it and return `None`. stderr is captured
+/// by `deadline`; otherwise kill it and return `None`. stderr is captured
 /// and dropped. Pipes are fed and drained from threads, so a large input
 /// and a large output cannot deadlock.
-fn run_bounded(
-    cmd: &mut Command,
-    stdin: Option<Vec<u8>>,
-    limit: std::time::Duration,
-) -> Option<Vec<u8>> {
+fn run_bounded(cmd: &mut Command, stdin: Option<Vec<u8>>, deadline: Instant) -> Option<Vec<u8>> {
     let mut child = cmd
         .stdin(if stdin.is_some() {
             Stdio::piped()
@@ -401,7 +418,6 @@ fn run_bounded(
         let _ = sender.send(stdout.read_to_end(&mut out).map(|_| out));
     });
     std::thread::spawn(move || std::io::copy(&mut stderr, &mut std::io::sink()));
-    let deadline = std::time::Instant::now() + limit;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -452,15 +468,16 @@ const SCOPE: [&str; 3] = ["--", ".", ":(exclude).panoptest"];
 /// locked, and no git object is written. Clean filters run as they do for
 /// `git status` (which panoptest already runs for `dirty`), so a filter
 /// that caches content — git-lfs, for a changed LFS file — may write to
-/// its own store. Every query is bounded (`QUERY_TIMEOUT`, 30 s).
+/// its own store. Every query ends by `deadline`.
 /// `None` when any step fails — the closure it would have judged then
 /// reads `unverified`, never a guess.
-pub fn fingerprint(root: &Path) -> Option<String> {
+pub fn fingerprint(root: &Path, deadline: Instant) -> Option<String> {
     let mut ids: BTreeMap<String, String> = BTreeMap::new();
     let staged = git_raw(
         root,
         &[&["ls-files", "-s", "-z"][..], &SCOPE].concat(),
         None,
+        deadline,
     )?;
     for entry in nul_split(&staged)? {
         // `<mode> <id> <stage>\t<path>`
@@ -476,11 +493,13 @@ pub fn fingerprint(root: &Path) -> Option<String> {
         ]
         .concat(),
         None,
+        deadline,
     )?;
     let untracked = git_raw(
         root,
         &[&["ls-files", "-o", "-z", "--exclude-standard"][..], &SCOPE].concat(),
         None,
+        deadline,
     )?;
     let mut to_hash = Vec::new();
     for path in nul_split(&changed)?
@@ -506,7 +525,12 @@ pub fn fingerprint(root: &Path) -> Option<String> {
             .iter()
             .flat_map(|p| format!("{p}\n").into_bytes())
             .collect();
-        let out = git_raw(root, &["hash-object", "--stdin-paths"], Some(input))?;
+        let out = git_raw(
+            root,
+            &["hash-object", "--stdin-paths"],
+            Some(input),
+            deadline,
+        )?;
         let hashed = String::from_utf8(out).ok()?;
         let hashed: Vec<&str> = hashed.lines().collect();
         if hashed.len() != to_hash.len() {
@@ -520,7 +544,7 @@ pub fn fingerprint(root: &Path) -> Option<String> {
         .iter()
         .flat_map(|(path, id)| format!("{path}\0{id}\n").into_bytes())
         .collect();
-    let digest = git_raw(root, &["hash-object", "--stdin"], Some(listing))?;
+    let digest = git_raw(root, &["hash-object", "--stdin"], Some(listing), deadline)?;
     Some(String::from_utf8(digest).ok()?.trim_end().to_string())
 }
 
@@ -589,6 +613,10 @@ pub struct Sweep {
 
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 /// What a mutants run measured before its tool started.
@@ -691,7 +719,7 @@ pub fn entry_for(
         parser: parser.to_string(),
         started: record.started.clone(),
         finished,
-        verdict: kind_str(verdict.kind).to_string(),
+        verdict: serde_name(verdict.kind),
         reason: verdict.reason.map(|reason| reason.as_str().to_string()),
         git: context.git.as_ref().map(|git| EntryGit {
             head: git.head.clone(),
@@ -702,11 +730,12 @@ pub fn entry_for(
     })
 }
 
-fn kind_str(kind: VerdictKind) -> &'static str {
-    match kind {
-        VerdictKind::Met => "met",
-        VerdictKind::Violated => "violated",
-        VerdictKind::InstrumentError => "instrument_error",
+/// A unit variant's serde name: the one spelling the JSON, the ledger and
+/// the compact text share.
+fn serde_name(value: impl Serialize) -> String {
+    match serde_json::to_value(value) {
+        Ok(serde_json::Value::String(name)) => name,
+        _ => String::new(),
     }
 }
 
@@ -1006,7 +1035,8 @@ pub struct Ledger {
     /// Unparseable or later-version lines.
     pub skipped_lines: u64,
     /// Gzip members that would not decode — a write torn by a crash or a
-    /// full disk. The reader resyncs past each one.
+    /// full disk — and day files that could not be read at all. The reader
+    /// resyncs past each one.
     pub damaged_segments: u64,
 }
 
@@ -1057,7 +1087,13 @@ pub fn read_dir(dir: &Path) -> std::io::Result<Ledger> {
         }
     }
     for date in days {
-        let bytes = std::fs::read(day_path(dir, date))?;
+        // A day removed since the listing (pruned by hand, say) or one that
+        // cannot be read costs only itself, as a torn write does: failing
+        // the whole read would also stop every later sweep being recorded.
+        let Ok(bytes) = std::fs::read(day_path(dir, date)) else {
+            ledger.damaged_segments += 1;
+            continue;
+        };
         let (text, damaged) = decode_members(&bytes);
         ledger.damaged_segments += damaged;
         read_lines(&text, &mut ledger);
@@ -1136,10 +1172,15 @@ pub fn recompress_closed_days(dir: &Path, today: Date) -> std::io::Result<()> {
             continue;
         }
         let Some(date) = day_file(name) else { continue };
-        if date > cutoff || is_closed_day(&item.path())? {
+        // A day that cannot be read is left as it is: the reader counts it
+        // as damaged, and it must not stop the days after it.
+        if date > cutoff || is_closed_day(&item.path()).unwrap_or(true) {
             continue;
         }
-        let (text, _) = decode_members(&std::fs::read(item.path())?);
+        let Ok(bytes) = std::fs::read(item.path()) else {
+            continue;
+        };
+        let (text, _) = decode_members(&bytes);
         let tmp = dir.join(format!("{name}.tmp-{}", std::process::id()));
         let mut encoder = flate2::GzBuilder::new()
             .comment(CLOSED_DAY_COMMENT)
@@ -1221,16 +1262,24 @@ pub struct Tally {
     pub met: u64,
     pub violated: u64,
     pub instrument_error: u64,
+    /// Verdicts this build does not know (a later panoptest wrote them):
+    /// in `total` and here, never folded away unseen. `default` makes the
+    /// advertised output schema optional too, so an answer without it
+    /// still validates.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub other: u64,
 }
 
 impl Tally {
     fn add(&mut self, verdict: &str) {
         self.total += 1;
-        match verdict {
-            "met" => self.met += 1,
-            "violated" => self.violated += 1,
-            "instrument_error" => self.instrument_error += 1,
-            _ => {}
+        // Read by the serde names the ledger is written with, so a new
+        // verdict kind fails to compile here instead of going uncounted.
+        match serde_json::from_value(serde_json::Value::from(verdict)) {
+            Ok(VerdictKind::Met) => self.met += 1,
+            Ok(VerdictKind::Violated) => self.violated += 1,
+            Ok(VerdictKind::InstrumentError) => self.instrument_error += 1,
+            Err(_) => self.other += 1,
         }
     }
 }
@@ -1328,7 +1377,7 @@ pub fn summarize(
     let mut gap_summary = GapSummary::default();
     let mut found: BTreeSet<String> = BTreeSet::new();
     let mut closures = ClosureTally::default();
-    type Stamp<'a> = (Option<OffsetDateTime>, &'a str);
+    type Stamp<'a> = (OffsetDateTime, &'a str);
     let (mut first, mut last): (Option<Stamp>, Option<Stamp>) = (None, None);
     let other_repos = ledger
         .entries
@@ -1355,9 +1404,13 @@ pub fn summarize(
         for closure in applied.closures {
             closures.add(closure);
         }
-        let finished = (moment(&entry.finished), entry.finished.as_str());
-        first = Some(first.map_or(finished, |at| at.min(finished)));
-        last = last.max(Some(finished));
+        // A finish that is not a time still counts as a run, but never
+        // names an end of the window: `None` would sort before any time.
+        if let Some(at) = moment(&entry.finished) {
+            let finished = (at, entry.finished.as_str());
+            first = Some(first.map_or(finished, |at| at.min(finished)));
+            last = last.max(Some(finished));
+        }
     }
 
     gap_summary.found = found.len() as u64;
@@ -1528,21 +1581,47 @@ pub fn summary_for(
 pub fn render_compact(summary: &Summary) -> String {
     let mut out = String::new();
     out.push_str(&format!("metrics  {}\n", summary.metrics_dir));
-    let Some(first) = &summary.first else {
+    if summary.runs.total == 0 {
         out.push_str("no runs recorded");
         if let Some(since) = &summary.since {
             out.push_str(&format!(" since {since}"));
         }
         out.push('\n');
-        return out;
-    };
-    let last = summary.last.as_deref().unwrap_or(first);
-    out.push_str(&format!("window   {first} .. {last}\n"));
+    } else {
+        render_runs(summary, &mut out);
+    }
+    // Said even with no runs counted: they can be why there are none.
+    if summary.other_repos > 0 {
+        out.push_str(&format!(
+            "others   {} entries from other repository paths not counted (a shared dir)\n",
+            summary.other_repos
+        ));
+    }
+    if summary.skipped_lines > 0 || summary.damaged_segments > 0 {
+        out.push_str(&format!(
+            "skipped  {} unreadable lines, {} damaged segments\n",
+            summary.skipped_lines, summary.damaged_segments
+        ));
+    }
+    out
+}
+
+/// The window, run counts and gaps of a summary that counted runs.
+fn render_runs(summary: &Summary, out: &mut String) {
+    // No window when no counted run's finish was a time.
+    if let Some(first) = &summary.first {
+        let last = summary.last.as_deref().unwrap_or(first);
+        out.push_str(&format!("window   {first} .. {last}\n"));
+    }
     let runs = &summary.runs;
     out.push_str(&format!(
-        "runs     {}: {} met, {} violated, {} instrument_error\n",
+        "runs     {}: {} met, {} violated, {} instrument_error",
         runs.total, runs.met, runs.violated, runs.instrument_error
     ));
+    if runs.other > 0 {
+        out.push_str(&format!(", {} not known to this build", runs.other));
+    }
+    out.push('\n');
     if !summary.instrument_errors.is_empty() {
         let reasons: Vec<String> = summary
             .instrument_errors
@@ -1573,8 +1652,10 @@ pub fn render_compact(summary: &Summary) -> String {
             _ => String::new(),
         };
         out.push_str(&format!(
-            "  {} {:?} {}{heads}\n",
-            closure.closed, closure.kind, closure.gap
+            "  {} {} {}{heads}\n",
+            closure.closed,
+            serde_name(closure.kind),
+            closure.gap
         ));
     }
     if gaps.closures_total > 10 {
@@ -1583,19 +1664,6 @@ pub fn render_compact(summary: &Summary) -> String {
             gaps.closures_total - 10
         ));
     }
-    if summary.other_repos > 0 {
-        out.push_str(&format!(
-            "others   {} entries from other repository paths not counted (a shared dir)\n",
-            summary.other_repos
-        ));
-    }
-    if summary.skipped_lines > 0 || summary.damaged_segments > 0 {
-        out.push_str(&format!(
-            "skipped  {} unreadable lines, {} damaged segments\n",
-            summary.skipped_lines, summary.damaged_segments
-        ));
-    }
-    out
 }
 
 #[cfg(test)]
@@ -1814,6 +1882,11 @@ mod tests {
 
     /// cargo-mutants names files relative to the cargo *workspace* root, so
     /// the prefix is that root, whatever directory the suite runs in.
+    /// A deadline no test query comes near.
+    fn far() -> Instant {
+        Instant::now() + PREP_BUDGET
+    }
+
     #[test]
     fn workspace_prefix_is_the_cargo_workspace_relative_to_the_tree() {
         let scratch = Scratch::outside_repo("metrics-ws-prefix");
@@ -1831,16 +1904,22 @@ mod tests {
         let plain = argv(&["cargo", "mutants"]);
 
         assert_eq!(
-            workspace_prefix(&tree.join("solo"), &plain, &env, tree).as_deref(),
+            workspace_prefix(&tree.join("solo"), &plain, &env, tree, far()).as_deref(),
             Some("solo")
         );
         assert_eq!(
-            workspace_prefix(&tree.join("ws/m"), &plain, &env, tree).as_deref(),
+            workspace_prefix(&tree.join("ws/m"), &plain, &env, tree, far()).as_deref(),
             Some("ws")
         );
         assert_eq!(
-            workspace_prefix(tree, &argv(&["cargo", "mutants", "-d", "solo"]), &env, tree)
-                .as_deref(),
+            workspace_prefix(
+                tree,
+                &argv(&["cargo", "mutants", "-d", "solo"]),
+                &env,
+                tree,
+                far()
+            )
+            .as_deref(),
             Some("solo")
         );
         assert_eq!(
@@ -1848,14 +1927,15 @@ mod tests {
                 tree,
                 &argv(&["cargo", "mutants", "--manifest-path", "ws/m/Cargo.toml"]),
                 &env,
-                tree
+                tree,
+                far()
             )
             .as_deref(),
             Some("ws")
         );
         // A workspace outside the tree names nothing.
         assert_eq!(
-            workspace_prefix(&tree.join("solo"), &plain, &env, &tree.join("ws")),
+            workspace_prefix(&tree.join("solo"), &plain, &env, &tree.join("ws"), far()),
             None
         );
         // No manifest anywhere above: cargo cannot say, so neither can we.
@@ -1865,7 +1945,8 @@ mod tests {
                 tree,
                 &argv(&["cargo", "mutants", "-d", "bare/missing"]),
                 &env,
-                tree
+                tree,
+                far()
             ),
             None
         );
@@ -1896,6 +1977,37 @@ mod tests {
         parts
             .iter()
             .fold(base.to_path_buf(), |path, part| path.join(part))
+    }
+
+    /// Where a tree's metrics go: the switch, then the place, composed as
+    /// the CLI composes them. The environment values are arguments, so the
+    /// tests never touch the environment. Precedence, key by key:
+    /// environment, then registry, then default.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum Resolved {
+        /// Switched off, by the registry or the environment.
+        Off,
+        Dir(PathBuf),
+        /// A setting that cannot be honoured; nothing is recorded, and the
+        /// message says why.
+        Refused(String),
+    }
+
+    fn resolve_dir(
+        config: &MetricsConfig,
+        env_switch: Option<&str>,
+        env_dir: Option<&str>,
+        context: &RunContext,
+    ) -> Resolved {
+        match switched_on(config, env_switch) {
+            Ok(true) => {}
+            Ok(false) => return Resolved::Off,
+            Err(why) => return Resolved::Refused(why),
+        }
+        match locate_dir(config, env_dir, context) {
+            Ok(dir) => Resolved::Dir(dir),
+            Err(why) => Resolved::Refused(why),
+        }
     }
 
     #[test]
@@ -2676,8 +2788,26 @@ mod tests {
                 total: 3,
                 met: 1,
                 violated: 1,
-                instrument_error: 1
+                instrument_error: 1,
+                other: 0
             }
+        );
+        let json = serde_json::to_value(&summary.runs).unwrap();
+        assert!(json.get("other").is_none(), "{json}");
+        assert!(!render_compact(&summary).contains("not known"));
+        // A verdict this build does not know is counted, and said.
+        let mut later = sweep(4, "s");
+        later.verdict = "inconclusive".to_string();
+        let unknown = summarize(&ledger(vec![later]), Path::new("/m"), &shared(), None);
+        assert_eq!((unknown.runs.total, unknown.runs.other), (1, 1));
+        let json = serde_json::to_value(&unknown.runs).unwrap();
+        assert_eq!(json["other"], 1, "{json}");
+        let text = render_compact(&unknown);
+        assert!(
+            text.contains(
+                "runs     1: 0 met, 0 violated, 0 instrument_error, 1 not known to this build\n"
+            ),
+            "{text}"
         );
         assert_eq!(summary.instrument_errors, counts(&[("zero_selected", 1)]));
         assert_eq!(summary.gaps.sweeps, 1);
@@ -2697,6 +2827,20 @@ mod tests {
         let summary = summarize(&ledger(vec![long, short]), Path::new("/m"), &shared(), None);
         assert_eq!(summary.first.as_deref(), Some(at(2).as_str()));
         assert_eq!(summary.last.as_deref(), Some(at(9).as_str()));
+        let mut garbled = sweep(3, "s");
+        garbled.finished = "not a time".to_string();
+        let summary = summarize(
+            &ledger(vec![sweep(1, "s"), garbled.clone(), sweep(2, "s")]),
+            Path::new("/m"),
+            &shared(),
+            None,
+        );
+        assert_eq!(summary.runs.total, 3);
+        assert_eq!(summary.first.as_deref(), Some(at(1).as_str()));
+        assert_eq!(summary.last.as_deref(), Some(at(2).as_str()));
+        let summary = summarize(&ledger(vec![garbled]), Path::new("/m"), &shared(), None);
+        assert_eq!(summary.runs.total, 1);
+        assert_eq!((summary.first, summary.last), (None, None));
         assert_eq!(summary.repo, REPO);
         assert_eq!(summary.other_repos, 0);
         assert_eq!(summary.metrics_dir, "/m");
@@ -2904,6 +3048,16 @@ mod tests {
         let empty = summarize(&Ledger::default(), Path::new("/m"), &shared(), None);
         let text = render_compact(&empty);
         assert_eq!(text, "metrics  /m\nno runs recorded\n");
+        // Nothing counted, and what may be why is still said.
+        let mut why = empty.clone();
+        why.other_repos = 2;
+        why.damaged_segments = 1;
+        assert_eq!(
+            render_compact(&why),
+            "metrics  /m\nno runs recorded\n\
+             others   2 entries from other repository paths not counted (a shared dir)\n\
+             skipped  0 unreadable lines, 1 damaged segments\n"
+        );
         let entries = vec![
             observe(sweep(1, "s"), Some("a"), &[("x", 1)], &[]),
             observe(sweep(2, "s"), Some("b"), &[], &[("x", 1)]),
@@ -2919,7 +3073,7 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("median time to close: 1m00s"), "{text}");
-        assert!(text.contains("Closed x  head1..head2"), "{text}");
+        assert!(text.contains(" closed x  head1..head2"), "{text}");
         assert!(!text.contains("errors"), "{text}");
         assert!(!text.contains("more (--json"), "{text}");
         assert!(!text.contains("skipped"), "{text}");
@@ -2938,7 +3092,7 @@ mod tests {
         summary.gaps.closures[0].opened_head = Some("aéééé".to_string());
         summary.gaps.closures[0].closed_head = Some("0123456789".to_string());
         let text = render_compact(&summary);
-        assert!(text.contains("Closed x  aéééé..01234567"), "{text}");
+        assert!(text.contains(" closed x  aéééé..01234567"), "{text}");
     }
 
     /// Each optional line of the compact text appears exactly when its
@@ -2950,6 +3104,14 @@ mod tests {
             observe(sweep(2, "s"), Some("b"), &[], &[("x", 1)]),
         ];
         let base = summarize(&ledger(entries), Path::new("/m"), &shared(), None);
+        let window = format!("window   {} .. {}\n", at(1), at(2));
+        assert!(render_compact(&base).contains(&window));
+        // Runs counted, but no finish that was a time: no window line.
+        let mut unknown = base.clone();
+        (unknown.first, unknown.last) = (None, None);
+        let text = render_compact(&unknown);
+        assert!(!text.contains("window"), "{text}");
+        assert!(text.contains("runs     2: 0 met, 2 violated"), "{text}");
 
         let mut errors = base.clone();
         errors.instrument_errors = counts(&[("zero_selected", 2), ("zero_mutants", 1)]);
@@ -3107,6 +3269,22 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_day_costs_only_itself() {
+        let scratch = Scratch::outside_repo("metrics-unreadable-day");
+        let dir = scratch.path();
+        append(dir, &sweep(1, "s"), noon("2026-11-01")).unwrap();
+        append(dir, &sweep(2, "s"), noon("2026-11-03")).unwrap();
+        let read = read_dir(dir).unwrap();
+        assert_eq!((read.entries.len(), read.damaged_segments), (2, 0));
+        // A directory under a day file's name cannot be read as one on any
+        // OS; neither can a day removed after the listing.
+        std::fs::create_dir(dir.join("2026-11-02.jsonl.gz")).unwrap();
+        let read = read_dir(dir).unwrap();
+        assert_eq!(read.entries, [sweep(1, "s"), sweep(2, "s")]);
+        assert_eq!(read.damaged_segments, 1);
+    }
+
+    #[test]
     fn unreadable_lines_are_counted_and_blank_ones_ignored() {
         let scratch = Scratch::outside_repo("metrics-lines");
         let dir = scratch.path();
@@ -3142,6 +3320,42 @@ mod tests {
         single.read_to_string(&mut text).unwrap();
         assert_eq!(text.lines().count(), 2);
         assert_eq!(read_dir(dir).unwrap().entries.len(), 4);
+    }
+
+    #[test]
+    fn an_unreadable_closed_day_does_not_stop_the_others() {
+        let scratch = Scratch::outside_repo("metrics-recompress-unreadable");
+        let dir = scratch.path();
+        append(dir, &sweep(1, "s"), noon("2026-11-02")).unwrap();
+        std::fs::create_dir(dir.join("2026-11-01.jsonl.gz")).unwrap();
+        recompress_closed_days(dir, day("2026-11-05")).unwrap();
+        assert!(is_closed_day(&dir.join("2026-11-02.jsonl.gz")).unwrap());
+        let read = read_dir(dir).unwrap();
+        assert_eq!((read.entries.len(), read.damaged_segments), (1, 1));
+    }
+
+    /// A day file this user cannot open fails at the closed-day check, before
+    /// its bytes are read: on Unix a directory opens, so only this case
+    /// reaches that check's error there. Root opens any file, so the test
+    /// stops early when it can.
+    #[cfg(unix)]
+    #[test]
+    fn a_closed_day_that_cannot_be_opened_does_not_stop_the_others() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = Scratch::outside_repo("metrics-recompress-unopenable");
+        let dir = scratch.path();
+        append(dir, &sweep(1, "s"), noon("2026-11-02")).unwrap();
+        let locked = dir.join("2026-11-01.jsonl.gz");
+        std::fs::write(&locked, b"").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(&locked).is_ok() {
+            eprintln!("skipped: this user can open a file with no read permission");
+            return;
+        }
+        recompress_closed_days(dir, day("2026-11-05")).unwrap();
+        assert!(is_closed_day(&dir.join("2026-11-02.jsonl.gz")).unwrap());
+        let read = read_dir(dir).unwrap();
+        assert_eq!((read.entries.len(), read.damaged_segments), (1, 1));
     }
 
     #[test]
@@ -3189,7 +3403,11 @@ mod tests {
     // ---- fingerprint ----
 
     fn repo_with(files: &[(&str, &str)]) -> Scratch {
-        let scratch = Scratch::outside_repo(&format!("metrics-fp-{}", files.len()));
+        // A directory per call: under `cargo test` the tests are threads of
+        // one process, so the process id in the name is shared.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let scratch = Scratch::outside_repo(&format!("metrics-fp-{n}"));
         for (path, text) in files {
             let path = scratch.path().join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -3203,11 +3421,15 @@ mod tests {
     fn the_fingerprint_follows_content_not_commits() {
         let scratch = repo_with(&[("a.txt", "a\n"), (".gitignore", "ignored/\n")]);
         let root = scratch.path();
-        let clean = fingerprint(root).unwrap();
-        assert_eq!(fingerprint(root).unwrap(), clean, "stable across calls");
+        let clean = fingerprint(root, far()).unwrap();
+        assert_eq!(
+            fingerprint(root, far()).unwrap(),
+            clean,
+            "stable across calls"
+        );
 
         std::fs::write(root.join("a.txt"), "changed\n").unwrap();
-        let edited = fingerprint(root).unwrap();
+        let edited = fingerprint(root, far()).unwrap();
         assert_ne!(edited, clean);
         fixture_git::run(root, &["add", "-A"]);
         fixture_git::run(
@@ -3224,12 +3446,16 @@ mod tests {
             ],
         );
         assert_eq!(
-            fingerprint(root).unwrap(),
+            fingerprint(root, far()).unwrap(),
             edited,
             "committing changes nothing"
         );
         std::fs::write(root.join("a.txt"), "a\n").unwrap();
-        assert_eq!(fingerprint(root).unwrap(), clean, "reverting restores it");
+        assert_eq!(
+            fingerprint(root, far()).unwrap(),
+            clean,
+            "reverting restores it"
+        );
     }
 
     #[test]
@@ -3240,22 +3466,22 @@ mod tests {
             (".gitignore", "ignored/\n"),
         ]);
         let root = scratch.path();
-        let clean = fingerprint(root).unwrap();
+        let clean = fingerprint(root, far()).unwrap();
         std::fs::create_dir_all(root.join("ignored")).unwrap();
         std::fs::write(root.join("ignored/x"), "x").unwrap();
         std::fs::create_dir_all(root.join(".panoptest/runs")).unwrap();
         std::fs::write(root.join(".panoptest/runs/meta.json"), "{}").unwrap();
         assert_eq!(
-            fingerprint(root).unwrap(),
+            fingerprint(root, far()).unwrap(),
             clean,
             "ignored files and the store don't count"
         );
         std::fs::write(root.join("new.txt"), "n\n").unwrap();
-        let added = fingerprint(root).unwrap();
+        let added = fingerprint(root, far()).unwrap();
         assert_ne!(added, clean);
         std::fs::remove_file(root.join("new.txt")).unwrap();
         std::fs::remove_file(root.join("b.txt")).unwrap();
-        let deleted = fingerprint(root).unwrap();
+        let deleted = fingerprint(root, far()).unwrap();
         assert_ne!(deleted, clean);
         assert_ne!(deleted, added);
     }
@@ -3270,12 +3496,12 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(1100));
         std::fs::write(root.join("a.txt"), "a\n").unwrap();
         let before = std::fs::metadata(&index).unwrap().modified().unwrap();
-        let first = fingerprint(root).unwrap();
+        let first = fingerprint(root, far()).unwrap();
         assert_eq!(
             std::fs::metadata(&index).unwrap().modified().unwrap(),
             before
         );
-        assert_eq!(fingerprint(root).unwrap(), first);
+        assert_eq!(fingerprint(root, far()).unwrap(), first);
     }
 
     /// An untracked nested repository is listed as a directory: its
@@ -3284,28 +3510,28 @@ mod tests {
     fn a_nested_repository_does_not_break_the_fingerprint() {
         let scratch = repo_with(&[("a.txt", "a\n")]);
         let root = scratch.path();
-        let clean = fingerprint(root).unwrap();
+        let clean = fingerprint(root, far()).unwrap();
         let nested = root.join("nested");
         std::fs::create_dir_all(&nested).unwrap();
         std::fs::write(nested.join("n.txt"), "n\n").unwrap();
         fixture_git::init_committed(&nested);
-        let with_nested = fingerprint(root).expect("a nested repository still fingerprints");
+        let with_nested = fingerprint(root, far()).expect("a nested repository still fingerprints");
         assert_ne!(with_nested, clean);
         std::fs::write(nested.join("n.txt"), "changed\n").unwrap();
-        assert_eq!(fingerprint(root).unwrap(), with_nested);
+        assert_eq!(fingerprint(root, far()).unwrap(), with_nested);
     }
 
     #[test]
     fn a_bounded_query_returns_stdout_only_on_success() {
         let mut ok = Command::new("git");
         ok.arg("--version");
-        let out = run_bounded(&mut ok, None, QUERY_TIMEOUT).unwrap();
+        let out = run_bounded(&mut ok, None, far()).unwrap();
         assert!(String::from_utf8(out).unwrap().starts_with("git version"));
         let mut bad = Command::new("git");
         bad.arg("--no-such-option");
-        assert_eq!(run_bounded(&mut bad, None, QUERY_TIMEOUT), None);
+        assert_eq!(run_bounded(&mut bad, None, far()), None);
         let mut missing = Command::new("panoptest-no-such-program");
-        assert_eq!(run_bounded(&mut missing, None, QUERY_TIMEOUT), None);
+        assert_eq!(run_bounded(&mut missing, None, far()), None);
     }
 
     /// A query that outlives its limit is killed and reads as no answer —
@@ -3317,23 +3543,63 @@ mod tests {
         slow.args(["-c", "sleep 5"]);
         let started = std::time::Instant::now();
         let limit = std::time::Duration::from_millis(200);
-        assert_eq!(run_bounded(&mut slow, None, limit), None);
+        assert_eq!(run_bounded(&mut slow, None, Instant::now() + limit), None);
         assert!(started.elapsed() < std::time::Duration::from_secs(3));
         // A grandchild that inherits the output pipe and outlives a child
         // that exited 0 must not hold the read past the limit either.
         let mut forks = Command::new("sh");
         forks.args(["-c", "sleep 5 &"]);
         let started = std::time::Instant::now();
-        assert_eq!(run_bounded(&mut forks, None, limit), None);
+        assert_eq!(run_bounded(&mut forks, None, Instant::now() + limit), None);
         assert!(started.elapsed() < std::time::Duration::from_secs(3));
         let mut echo = Command::new("cat");
-        let out = run_bounded(&mut echo, Some(b"fed".to_vec()), QUERY_TIMEOUT);
+        let out = run_bounded(&mut echo, Some(b"fed".to_vec()), far());
         assert_eq!(out.as_deref(), Some(&b"fed"[..]));
+    }
+
+    /// cargo and git are asked under one budget: within it a sweep is
+    /// prepared in full, and a spent budget is an error, so the sweep goes
+    /// unrecorded rather than recorded from half an answer.
+    #[test]
+    fn the_sweep_queries_share_one_budget() {
+        let scratch = repo_with(&[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            ("src/lib.rs", ""),
+        ]);
+        let root = scratch.path();
+        let argv = vec!["cargo".to_string(), "mutants".to_string()];
+        let env = BTreeMap::new();
+        let prep = prepare_sweep(root, &argv, &env, root, root, PREP_BUDGET).unwrap();
+        assert_eq!(prep.prefix.as_deref(), Some(""));
+        assert!(prep.tree.is_some());
+        assert_eq!(prep.tree, fingerprint(root, far()));
+        let spent = std::time::Duration::ZERO;
+        let why = prepare_sweep(root, &argv, &env, root, root, spent).unwrap_err();
+        assert_eq!(
+            why,
+            "the cargo and git queries before the sweep took 0 s or more"
+        );
+    }
+
+    #[test]
+    fn the_test_budget_can_only_shorten_the_real_one() {
+        let ms = std::time::Duration::from_millis;
+        assert_eq!(prep_budget(None), PREP_BUDGET);
+        assert_eq!(prep_budget(Some("250")), ms(250));
+        assert_eq!(prep_budget(Some("0")), ms(0));
+        assert_eq!(prep_budget(Some("30000")), PREP_BUDGET);
+        assert_eq!(prep_budget(Some("30001")), PREP_BUDGET);
+        for ignored in ["", "-5", "1.5", "soon", "250ms"] {
+            assert_eq!(prep_budget(Some(ignored)), PREP_BUDGET, "{ignored:?}");
+        }
     }
 
     #[test]
     fn no_repository_means_no_fingerprint() {
         let scratch = Scratch::outside_repo("metrics-fp-none");
-        assert_eq!(fingerprint(scratch.path()), None);
+        assert_eq!(fingerprint(scratch.path(), far()), None);
     }
 }

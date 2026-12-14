@@ -1386,7 +1386,9 @@ impl PanoptestMcp {
                 .map_err(|e| {
                     ErrorData::internal_error(format!("the metrics read task failed: {e}"), None)
                 })?
-                .map_err(invalid)?;
+                // The request was valid by now: what fails here is the
+                // environment, the registry or the files, never the call.
+                .map_err(|e| ErrorData::internal_error(e, None))?;
         crate::metrics::fit(&mut summary, MCP_HARD_CAP_BYTES);
         Ok(Json(summary))
     }
