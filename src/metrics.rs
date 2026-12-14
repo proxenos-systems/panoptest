@@ -338,6 +338,20 @@ fn git_raw(
 /// not be able to hold a run back by more than this.
 pub const PREP_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Test-only: milliseconds to cut [`PREP_BUDGET`] to, so a test can see the
+/// budget run out without waiting for it. Not a contract surface and
+/// documented nowhere: it can only shorten the budget, and a value that is
+/// not a whole number of milliseconds is ignored.
+pub const TEST_PREP_BUDGET_ENV: &str = "PANOPTEST_TEST_PREP_BUDGET_MS";
+
+/// [`PREP_BUDGET`], or less when [`TEST_PREP_BUDGET_ENV`] asks for less.
+pub fn prep_budget(test_ms: Option<&str>) -> std::time::Duration {
+    test_ms
+        .and_then(|ms| ms.parse::<u64>().ok())
+        .map(std::time::Duration::from_millis)
+        .map_or(PREP_BUDGET, |shorter| shorter.min(PREP_BUDGET))
+}
+
 /// A mutation sweep's workspace prefix and tree fingerprint, asked of cargo
 /// and git at once, under one `budget`. `Err` when the budget ran out: the
 /// sweep is then not recorded at all, rather than recorded from a partial
@@ -3544,6 +3558,19 @@ mod tests {
             why,
             "the cargo and git queries before the sweep took 0 s or more"
         );
+    }
+
+    #[test]
+    fn the_test_budget_can_only_shorten_the_real_one() {
+        let ms = std::time::Duration::from_millis;
+        assert_eq!(prep_budget(None), PREP_BUDGET);
+        assert_eq!(prep_budget(Some("250")), ms(250));
+        assert_eq!(prep_budget(Some("0")), ms(0));
+        assert_eq!(prep_budget(Some("30000")), PREP_BUDGET);
+        assert_eq!(prep_budget(Some("30001")), PREP_BUDGET);
+        for ignored in ["", "-5", "1.5", "soon", "250ms"] {
+            assert_eq!(prep_budget(Some(ignored)), PREP_BUDGET, "{ignored:?}");
+        }
     }
 
     #[test]

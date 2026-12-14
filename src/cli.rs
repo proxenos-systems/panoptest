@@ -543,7 +543,7 @@ fn execute_suite(
                 &env,
                 &tree,
                 &registry.root,
-                metrics::PREP_BUDGET,
+                metrics::prep_budget(std::env::var(metrics::TEST_PREP_BUDGET_ENV).ok().as_deref()),
             );
             match prep {
                 Ok(prep) => Some(prep),

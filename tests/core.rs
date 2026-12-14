@@ -1173,6 +1173,54 @@ fn a_metrics_failure_never_changes_a_verdict() {
     );
 }
 
+/// A mutation sweep whose pre-run queries run out of their budget runs as
+/// usual, but is not recorded, and says so in one stderr line. A test-only
+/// variable cuts the budget to nothing; the control, with the real budget,
+/// records the same run.
+#[test]
+fn a_sweep_whose_queries_run_out_of_time_is_not_recorded() {
+    let scratch = Scratch::new("core-metrics-prep-budget");
+    std::fs::write(
+        scratch.path().join("panoptest.toml"),
+        "schema = 1\n[suite.sweep]\ncmd = [\"cargo\", \"--version\"]\nparser = \"mutants\"\nexpect = \"all-caught\"\n",
+    )
+    .unwrap();
+    git::init_committed(scratch.path());
+    let dir = Scratch::new("core-metrics-prep-budget-dir");
+    let run = |budget_ms: Option<&str>| {
+        let mut cmd = bin();
+        cmd.env("PANOPTEST_METRICS", "on")
+            .env("PANOPTEST_METRICS_DIR", dir.path())
+            .env_remove("PANOPTEST_TEST_PREP_BUDGET_MS")
+            .args(["run", "sweep"])
+            .current_dir(scratch.path());
+        if let Some(ms) = budget_ms {
+            cmd.env("PANOPTEST_TEST_PREP_BUDGET_MS", ms);
+        }
+        let out = cmd.output().unwrap();
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let days = || std::fs::read_dir(dir.path()).unwrap().count();
+
+    let stderr = run(Some("0"));
+    let notes: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.contains("metrics"))
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            "panoptest: metrics not recorded: the cargo and git queries before the sweep took 0 s or more"
+        ],
+        "{stderr}"
+    );
+    assert_eq!(days(), 0, "a sweep out of time is not recorded");
+
+    let stderr = run(None);
+    assert!(!stderr.contains("metrics"), "{stderr}");
+    assert_eq!(days(), 1, "the same sweep in time is recorded");
+}
+
 /// `panoptest metrics` on a repository with no history says so, and its
 /// JSON is the experimental summary.
 #[test]
