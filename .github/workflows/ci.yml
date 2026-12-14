@@ -160,9 +160,14 @@ jobs:
   package:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the stable toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # What the .crate would ship. Cargo.toml's `include` decides it; this
       # makes any change to it (a new src/ file, a widened pattern) show up
       # in review as a change to .github/package-list.txt. Commit first
@@ -272,6 +277,7 @@ jobs:
       - deny
       - mutation-gate
       - review-probe
+      - package
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
