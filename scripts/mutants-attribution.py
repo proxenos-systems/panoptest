@@ -111,12 +111,15 @@ VALUED = {
 # Options a one-mutant re-run drops: the parallelism; the diff filter (the
 # diff may be gone); the sweep's own name filters (cargo-mutants ORs every
 # --re, so one would widen the re-run); a shard (the one mutant lands in
-# shard 0) and its --sharding (refused without --shard); and --iterate (it
-# would skip a mutant an earlier re-run caught).
+# shard 0) and its --sharding (refused without --shard); --iterate (it
+# would skip a mutant an earlier re-run caught); and the output directory
+# (a re-run there would rotate the sweep's own evidence away), replaced by
+# a fresh scratch one (RERUN_OUTPUT).
 DROPPED = {
     "-j", "--jobs", "-D", "--in-diff", "-F", "--re", "--regex", "--examine-re",
-    "--examine-regex", "--shard", "--sharding", "--iterate",
+    "--examine-regex", "--shard", "--sharding", "--iterate", "-o", "--output",
 }
+RERUN_OUTPUT = '--output "$(mktemp -d)"'
 
 
 def option_name(arg):
@@ -145,9 +148,9 @@ def short_options(arg):
 
 def rerun_command(name, argv=None):
     """A shell command that re-runs mutant `name` alone: `argv` (a sweep's
-    `cargo mutants ...`) less DROPPED, plus an escaped and anchored --re
-    before the test tool's own arguments; without `argv`, a bare
-    `cargo mutants --re`."""
+    `cargo mutants ...`) less DROPPED, plus an escaped and anchored --re and
+    RERUN_OUTPUT before the test tool's own arguments; without `argv`, a
+    bare `cargo mutants --re`."""
     escaped = "".join("\\" + c if c in RUST_REGEX_META else c for c in name)
     argv = argv or ["cargo", "mutants"]
     kept, i = [], 0
@@ -166,7 +169,8 @@ def rerun_command(name, argv=None):
                 out += [part] + value
         # A cluster stays whole unless one of its options was dropped.
         kept += [arg] + values if len(out) == len(parts) + len(values) else out
-    return shlex.join(kept + ["--re", "^" + escaped + "$"] + argv[i:])
+    tool_args = " " + shlex.join(argv[i:]) if argv[i:] else ""
+    return shlex.join(kept + ["--re", "^" + escaped + "$"]) + " " + RERUN_OUTPUT + tool_args
 
 
 def sweep_command(mutants_out):

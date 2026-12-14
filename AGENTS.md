@@ -8,6 +8,8 @@ the code compiles.
 ## Toolchain
 
 - Rust 1.88 or newer (`rust-version` in `Cargo.toml`).
+- **python3**, for the mutation-attribution check and its table
+  (`scripts/mutants-attribution.py`, `self-attribution-table`).
 - **cargo-nextest 0.9.137** and **cargo-mutants 27.1.0** — the versions CI
   pins (`.github/workflows/ci.yml`). Install them; the e2e tests panic
   without them. `PANOPTEST_ALLOW_MISSING_TOOLS=1` skips them *loudly* on a
@@ -92,9 +94,11 @@ failure panoptest exists to catch.
   otherwise a sign of the wrong directory; stderr says which. For each
   mutant it flags, it prints a command that re-runs that one mutant: the
   run's own command from its `meta.json`, without `--jobs`, `--in-diff`,
-  `--shard`, `--sharding`, `--iterate` or any `--re`, plus a `--re`
-  matching only that mutant (escaped and anchored: a bare name can match
-  no mutant and still exit 0). Run it as printed: it must report exactly
+  `--shard`, `--sharding`, `--iterate`, `--output` or any `--re`, plus a
+  `--re` matching only that mutant (escaped and anchored: a bare name can
+  match no mutant and still exit 0) and a fresh scratch `--output`, so the
+  sweep's own output is never overwritten. Run it as printed, with the
+  suite's `env` set as the script's note says: it must report exactly
   one mutant tested, and caught. A flagged mutant that fails its re-run
   gets a test aimed at it. Quote the script's summary line, and each
   re-run's, next to the sweep's. A change to the script runs its table:
