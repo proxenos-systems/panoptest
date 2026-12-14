@@ -780,7 +780,12 @@ cwd = "crate"
         .current_dir(scratch.path())
         .output()
         .unwrap();
-    assert_eq!(id, String::from_utf8_lossy(&head_id.stdout).trim());
+    let head_id = String::from_utf8_lossy(&head_id.stdout);
+    assert_eq!(
+        id,
+        &head_id.trim()[..panoptest::metrics::FILE_ID_HEX],
+        "the blob's id, cut short"
+    );
     let timing = &full["timing"];
     assert_eq!(timing["complete"], true, "{full}");
     assert_eq!(timing["tested"], counts["generated"], "{full}");
@@ -801,6 +806,18 @@ cwd = "crate"
     );
     assert!(timing["wall_secs"].as_f64().unwrap() > 0.0, "{full}");
     assert!(timing["baseline_secs"].as_f64().unwrap() > 0.0, "{full}");
+    // Every seconds value is stored to the millisecond.
+    let mut seconds = vec![&timing["wall_secs"], &timing["baseline_secs"]];
+    for group in ["outcomes", "packages"] {
+        let times = timing[group].as_object().unwrap();
+        assert!(!times.is_empty(), "{group}: {full}");
+        seconds.extend(times.values().map(|time| &time["secs"]));
+    }
+    for secs in seconds {
+        let text = secs.to_string();
+        let decimals = text.split_once('.').map_or(0, |(_, d)| d.len());
+        assert!(decimals <= 3, "{text}: {full}");
+    }
 
     // One named function: partial, and it says why. Run twice, the second
     // time with two jobs inherited.

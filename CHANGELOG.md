@@ -47,17 +47,18 @@ First-run fixes ahead of the first public release. Records stay
   workspace root, about 70 ms on a large repository, each query bounded at
   30 s.
 - New dependency: `flate2` (pure-Rust backend), for the metrics files.
-- Metrics entries for mutation sweeps also record each tested file's
-  counts and content id, whether the sweep was complete or partial (and
+- Metrics entries for mutation sweeps also record each tested file's counts
+  and a 12-hex content id, whether the sweep was complete or partial (and
   why), the cargo-mutants version and the mutants config's content id; every
   mutants run, one killed by its timeout included, records what it ran
   (arguments, directory, config ids, packages) and its wall time, jobs
-  setting and seconds per outcome. Before the sweep panoptest reads the
-  mutants config and `.config/nextest.toml` (regular files only, at most
-  1 MiB each) and hashes them with `git hash-object` (bounded at 30 s);
-  after it, it reads `outcomes.json` (at most 256 MiB). Additive to the
-  experimental file format; older entries read as before. Groundwork for
-  `panoptest assess` (`docs/design/assess.md`).
+  setting and seconds per outcome, to the millisecond. `panoptest metrics`
+  and `get_metrics` skip these fields when reading. Before the sweep
+  panoptest reads the mutants config and `.config/nextest.toml` (regular
+  files only, at most 1 MiB each) and hashes them with `git hash-object`
+  (bounded at 30 s); after it, it reads `outcomes.json` (at most 256 MiB).
+  Additive to the experimental file format; older entries read as before.
+  Groundwork for `panoptest assess` (`docs/design/assess.md`).
 
 - New parser `declared`, for a suite whose own script runs the tests: it
   was limited to `generic`, which records no counts and grades `weak`.

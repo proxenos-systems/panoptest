@@ -398,18 +398,18 @@ The counts show tests getting stronger, not bugs prevented: a gap is a
 place a bug could hide, not one that did.
 
 **Per file.** A mutation sweep's entry also names each file it tested,
-with that file's caught, missed, unviable and timed-out counts and its
-content id when the sweep started. It records whether the sweep was
-complete — it tested every mutant its suite generates in those files — or
-partial, and why (`--in-diff`, `--re`, `examine_re` in
-`.cargo/mutants.toml`, or an option panoptest does not know), plus the
-cargo-mutants version and the mutants config's content id. Every mutants
-run, one killed by its timeout included, also records what it ran (its
-arguments, directory and config files' content ids) and what it cost:
-wall seconds, the jobs setting, and seconds per outcome from
-`outcomes.json`.
-Nothing reports these yet; they accumulate for a planned per-file report
-([design](docs/design/assess.md)).
+with that file's caught, missed, unviable and timed-out counts and a short
+content id (12 hex digits) for it when the sweep started. It records
+whether the sweep was complete — it tested every mutant its suite
+generates in those files — or partial, and why (`--in-diff`, `--re`,
+`examine_re` in `.cargo/mutants.toml`, or an option panoptest does not
+know), plus the cargo-mutants version and the mutants config's content id.
+Every mutants run, one killed by its timeout included, also records what
+it ran (its arguments, directory and config files' content ids) and what
+it cost: wall seconds, the jobs setting, and seconds per outcome from
+`outcomes.json`, to the millisecond. `panoptest metrics` skips these
+fields when it reads. Nothing reports these yet; they accumulate for a
+planned per-file report ([design](docs/design/assess.md)).
 
 **Where.** By default in the repository's shared git directory,
 `<git common dir>/panoptest/metrics/`, so every worktree feeds one history

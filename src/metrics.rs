@@ -695,16 +695,52 @@ enum Outcome {
 pub struct FileResult {
     #[serde(flatten)]
     pub counts: FileCounts,
-    /// The file's content id when the sweep started (the fingerprint's id
-    /// for it). `None` when there is none to give: the file is outside the
-    /// config root or ignored by git, or the fingerprint failed (no git, a
-    /// path git cannot name) — never read it as "unchanged".
+    /// The file's content id when the sweep started: the fingerprint's id
+    /// for it, cut to [`short_id`]. `None` when there is none to give: the
+    /// file is outside the config root or ignored by git, or the
+    /// fingerprint failed (no git, a path git cannot name) — never read it
+    /// as "unchanged".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
 }
 
+/// How many characters of a file's content id the ledger keeps: 48 bits,
+/// compared only within that file's own history, where a false "unchanged"
+/// is a 2^-48 chance. Full ids were two fifths of what the per-file results
+/// and timing added to the ledger (gate M2, `docs/design/assess.md`).
+pub const FILE_ID_HEX: usize = 12;
+
+/// A content id as the ledger stores it: its first [`FILE_ID_HEX`]
+/// characters, or the whole id when it is shorter (or would be cut inside
+/// a character). A reader compares `short_id` of both sides, so an id
+/// stored whole still matches.
+pub fn short_id(id: &str) -> &str {
+    id.get(..FILE_ID_HEX).unwrap_or(id)
+}
+
+/// Seconds as the ledger stores them: to the millisecond, rounded half away
+/// from zero. Timing is for estimates; full-precision sums were a sixth of
+/// the new fields' growth of the ledger (gate M2).
+pub fn millis(secs: f64) -> f64 {
+    (secs * 1000.0).round() / 1000.0
+}
+
+/// Each time's seconds to the millisecond ([`millis`]).
+fn to_millis(times: &BTreeMap<String, OutcomeTime>) -> BTreeMap<String, OutcomeTime> {
+    times
+        .iter()
+        .map(|(name, time)| {
+            let time = OutcomeTime {
+                count: time.count,
+                secs: millis(time.secs),
+            };
+            (name.clone(), time)
+        })
+        .collect()
+}
+
 /// What a mutants run cost, for estimating the next one. Never evidence:
-/// no verdict reads it.
+/// no verdict reads it. Seconds are kept to the millisecond ([`millis`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Timing {
     /// The templated argv, as the run record has it. What the run tested,
@@ -993,11 +1029,15 @@ pub fn entry_for(
             config: prep.config.clone(),
             nextest_config: prep.nextest_config.clone(),
             jobs: prep.jobs,
-            wall_secs: record.duration_secs?,
-            baseline_secs: outcomes.and_then(|o| o.baseline_secs),
+            wall_secs: millis(record.duration_secs?),
+            baseline_secs: outcomes.and_then(|o| o.baseline_secs).map(millis),
             tested: outcomes.map(|o| o.tested),
-            outcomes: outcomes.map(|o| o.by_summary.clone()).unwrap_or_default(),
-            packages: outcomes.map(|o| o.by_package.clone()).unwrap_or_default(),
+            outcomes: outcomes
+                .map(|o| to_millis(&o.by_summary))
+                .unwrap_or_default(),
+            packages: outcomes
+                .map(|o| to_millis(&o.by_package))
+                .unwrap_or_default(),
             complete: counts,
         })
     });
@@ -1044,7 +1084,7 @@ fn per_file(
         }
     }
     for (path, result) in &mut files {
-        result.id = prep.content_id(path);
+        result.id = prep.content_id(path).map(|id| short_id(&id).to_string());
     }
     (files, unplaced)
 }
@@ -1492,9 +1532,26 @@ fn decode_members(mut bytes: &[u8]) -> (Vec<u8>, u64) {
     (text, damaged)
 }
 
-/// Read every day file in `dir`, oldest first. A missing directory is an
-/// empty ledger.
+/// Which fields a read of the ledger keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fields {
+    /// Every field.
+    All,
+    /// What [`summarize`] and [`ever_missed`] read: no `timing`, and no
+    /// sweep `files`, `unplaced`, `completeness`, `cargo_mutants` or
+    /// `config`. Those keys are skipped without being built, so per-file
+    /// results and timing cost a summary little (gate M2).
+    Summary,
+}
+
+/// Read every day file in `dir`, oldest first, with every field. A missing
+/// directory is an empty ledger.
 pub fn read_dir(dir: &Path) -> std::io::Result<Ledger> {
+    read_dir_fields(dir, Fields::All)
+}
+
+/// [`read_dir`], keeping only `fields`.
+pub fn read_dir_fields(dir: &Path, fields: Fields) -> std::io::Result<Ledger> {
     let mut ledger = Ledger::default();
     let listing = match std::fs::read_dir(dir) {
         Ok(listing) => listing,
@@ -1511,7 +1568,7 @@ pub fn read_dir(dir: &Path) -> std::io::Result<Ledger> {
         let bytes = std::fs::read(day_path(dir, date))?;
         let (text, damaged) = decode_members(&bytes);
         ledger.damaged_segments += damaged;
-        read_lines(&text, &mut ledger);
+        read_lines(&text, fields, &mut ledger);
     }
     // Replay order: a long sweep that started on an old tree and finished
     // late must not overrule a newer one. By time, not text (`time` trims
@@ -1522,14 +1579,101 @@ pub fn read_dir(dir: &Path) -> std::io::Result<Ledger> {
     Ok(ledger)
 }
 
-fn read_lines(text: &[u8], ledger: &mut Ledger) {
+fn read_lines(text: &[u8], fields: Fields, ledger: &mut Ledger) {
     for line in text.split(|b| *b == b'\n') {
         if line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
-        match serde_json::from_slice::<Entry>(line) {
-            Ok(entry) if entry.v == ENTRY_VERSION => ledger.entries.push(entry),
+        let entry = match fields {
+            Fields::All => serde_json::from_slice::<Entry>(line).ok(),
+            Fields::Summary => serde_json::from_slice::<SummaryEntry>(line)
+                .ok()
+                .map(Entry::from),
+        };
+        match entry {
+            Some(entry) if entry.v == ENTRY_VERSION => ledger.entries.push(entry),
             _ => ledger.skipped_lines += 1,
+        }
+    }
+}
+
+/// An [`Entry`] as [`Fields::Summary`] reads it. Each field reads as the
+/// entry's does; the ones left out are skipped unbuilt.
+#[derive(Deserialize)]
+struct SummaryEntry {
+    v: u32,
+    repo: String,
+    run_id: String,
+    #[serde(default)]
+    parent_run_id: Option<String>,
+    suite: String,
+    parser: String,
+    started: String,
+    finished: String,
+    verdict: String,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    git: Option<EntryGit>,
+    #[serde(default)]
+    mutants: Option<SummarySweep>,
+}
+
+/// A [`Sweep`] as [`Fields::Summary`] reads it.
+#[derive(Deserialize)]
+struct SummarySweep {
+    argv: Vec<String>,
+    #[serde(default)]
+    tree: Option<String>,
+    #[serde(default)]
+    baseline_skipped: bool,
+    #[serde(default)]
+    missed: BTreeMap<String, u64>,
+    #[serde(default)]
+    caught: BTreeMap<String, u64>,
+    #[serde(default)]
+    missed_at: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    caught_at: BTreeMap<String, Vec<String>>,
+}
+
+// Whole struct literals, no `..`: a field added to `Entry` or `Sweep`
+// does not compile until the summary read decides whether it keeps it.
+impl From<SummaryEntry> for Entry {
+    fn from(read: SummaryEntry) -> Self {
+        Entry {
+            v: read.v,
+            repo: read.repo,
+            run_id: read.run_id,
+            parent_run_id: read.parent_run_id,
+            suite: read.suite,
+            parser: read.parser,
+            started: read.started,
+            finished: read.finished,
+            verdict: read.verdict,
+            reason: read.reason,
+            git: read.git,
+            mutants: read.mutants.map(Sweep::from),
+            timing: None,
+        }
+    }
+}
+
+impl From<SummarySweep> for Sweep {
+    fn from(read: SummarySweep) -> Self {
+        Sweep {
+            argv: read.argv,
+            tree: read.tree,
+            baseline_skipped: read.baseline_skipped,
+            missed: read.missed,
+            caught: read.caught,
+            missed_at: read.missed_at,
+            caught_at: read.caught_at,
+            files: BTreeMap::new(),
+            unplaced: FileCounts::default(),
+            completeness: None,
+            cargo_mutants: None,
+            config: None,
         }
     }
 }
@@ -1618,7 +1762,7 @@ pub fn record(
 ) -> Result<(), String> {
     let ever = match (outcome, record.context.as_ref()) {
         (ParseOutcome::Mutants { .. }, Some(context)) => {
-            let ledger = read_dir(dir)
+            let ledger = read_dir_fields(dir, Fields::Summary)
                 .map_err(|e| not_recorded(format!("cannot read `{}`: {e}", dir.display())))?;
             ever_missed(&ledger.entries, &owner_for(dir, context))
         }
@@ -1974,7 +2118,8 @@ pub fn summary_for(
     let context = provenance::capture(&registry.root, registry.root_source);
     let env_dir = env_text(ENV_DIR, std::env::var_os(ENV_DIR))?;
     let dir = locate_dir(&registry.metrics, env_dir.as_deref(), &context)?;
-    let ledger = read_dir(&dir).map_err(|e| format!("cannot read `{}`: {e}", dir.display()))?;
+    let ledger = read_dir_fields(&dir, Fields::Summary)
+        .map_err(|e| format!("cannot read `{}`: {e}", dir.display()))?;
     Ok(summarize(&ledger, &dir, &owner_for(&dir, &context), since))
 }
 
@@ -2717,7 +2862,27 @@ mod tests {
         ] {
             assert!(!json.contains(name), "{name}: {json}");
         }
-        let mut full = entry;
+        let full = with_every_field(entry);
+        let json = serde_json::to_string(&full).unwrap();
+        assert!(
+            json.contains(
+                "\"src/a.rs\":{\"generated\":3,\"caught\":2,\"missed\":1,\"id\":\"blob\"}"
+            ),
+            "zero counts are left out of a file's record: {json}"
+        );
+        assert!(
+            json.contains("\"completeness\":{\"partial\":\"--in-diff\"}"),
+            "{json}"
+        );
+        assert_eq!(serde_json::from_str::<Entry>(&json).unwrap(), full);
+        let mut full = full;
+        full.mutants.as_mut().unwrap().completeness = Some(Completeness::Complete);
+        let json = serde_json::to_string(&full).unwrap();
+        assert!(json.contains("\"completeness\":\"complete\""), "{json}");
+    }
+
+    /// `entry`, a sweep, with every Phase 1 field set.
+    fn with_every_field(mut full: Entry) -> Entry {
         let sweep = full.mutants.as_mut().unwrap();
         sweep.files = BTreeMap::from([(
             "src/a.rs".to_string(),
@@ -2764,21 +2929,167 @@ mod tests {
             )]),
             complete: true,
         });
-        let json = serde_json::to_string(&full).unwrap();
-        assert!(
-            json.contains(
-                "\"src/a.rs\":{\"generated\":3,\"caught\":2,\"missed\":1,\"id\":\"blob\"}"
-            ),
-            "zero counts are left out of a file's record: {json}"
+        full
+    }
+
+    #[test]
+    fn file_ids_are_the_fingerprint_s_first_12_hex() {
+        assert_eq!(
+            short_id("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"),
+            "e69de29bb2d1"
         );
-        assert!(
-            json.contains("\"completeness\":{\"partial\":\"--in-diff\"}"),
-            "{json}"
+        assert_eq!(short_id("0123456789ab"), "0123456789ab", "exactly 12: kept");
+        assert_eq!(short_id("0123456789abc"), "0123456789ab", "13: cut");
+        assert_eq!(short_id("id-a"), "id-a", "shorter: kept whole");
+        assert_eq!(
+            short_id("0123456789a\u{e9}0"),
+            "0123456789a\u{e9}0",
+            "never cut inside a character"
         );
-        assert_eq!(serde_json::from_str::<Entry>(&json).unwrap(), full);
-        full.mutants.as_mut().unwrap().completeness = Some(Completeness::Complete);
-        let json = serde_json::to_string(&full).unwrap();
-        assert!(json.contains("\"completeness\":\"complete\""), "{json}");
+        let outcome = outcome_lists(&["src/a.rs:1:1: c"], &[], &[], &[]);
+        let prep = SweepPrep {
+            prefix: Some(String::new()),
+            root_offset: Some(String::new()),
+            ids: BTreeMap::from([(
+                "src/a.rs".to_string(),
+                "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391".to_string(),
+            )]),
+            ..SweepPrep::default()
+        };
+        let entry = entry_for(
+            &finished_record(&outcome, 0),
+            "mutants",
+            &outcome,
+            Some(&prep),
+            None,
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            entry.mutants.unwrap().files["src/a.rs"].id.as_deref(),
+            Some("e69de29bb2d1")
+        );
+    }
+
+    #[test]
+    fn timing_seconds_are_kept_to_the_millisecond() {
+        assert_eq!(millis(2.0625), 2.063, "half rounds away from zero");
+        assert_eq!(millis(2.0624), 2.062);
+        assert_eq!(millis(1724.3648298780004), 1724.365);
+        let outcome = outcome_lists(&["src/a.rs:1:1: c"], &[], &[], &[]);
+        let mut record = finished_record(&outcome, 0);
+        record.duration_secs = Some(61.23456);
+        let time = |secs| OutcomeTime { count: 1, secs };
+        let read = Outcomes {
+            version: None,
+            baseline_secs: Some(20.261825709),
+            tested: 1,
+            by_summary: BTreeMap::from([("CaughtMutant".to_string(), time(1724.3648298780004))]),
+            by_package: BTreeMap::from([("core".to_string(), time(1738.3754994610001))]),
+        };
+        let prep = SweepPrep {
+            prefix: Some(String::new()),
+            ..SweepPrep::default()
+        };
+        let entry = entry_for(
+            &record,
+            "mutants",
+            &outcome,
+            Some(&prep),
+            Some(&read),
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        let timing = entry.timing.unwrap();
+        assert_eq!(timing.wall_secs, 61.235);
+        assert_eq!(timing.baseline_secs, Some(20.262));
+        assert_eq!(timing.outcomes["CaughtMutant"], time(1724.365));
+        assert_eq!(timing.packages["core"], time(1738.375));
+        let json = serde_json::to_string(&timing).unwrap();
+        for stored in [
+            "\"wall_secs\":61.235,",
+            "\"baseline_secs\":20.262,",
+            "\"secs\":1724.365}",
+            "\"secs\":1738.375}",
+        ] {
+            assert!(json.contains(stored), "{stored} in {json}");
+        }
+    }
+
+    /// `entry` as a summary read gives it back.
+    fn summary_view(mut entry: Entry) -> Entry {
+        entry.timing = None;
+        if let Some(sweep) = entry.mutants.as_mut() {
+            sweep.files.clear();
+            sweep.unplaced = FileCounts::default();
+            sweep.completeness = None;
+            sweep.cargo_mutants = None;
+            sweep.config = None;
+        }
+        entry
+    }
+
+    #[test]
+    fn a_summary_read_keeps_every_field_a_summary_uses() {
+        let scratch = Scratch::outside_repo("metrics-summary-read");
+        let dir = scratch.path();
+        let full = with_every_field(observe(sweep(1, "s"), Some("a"), &[("g", 1)], &[("h", 2)]));
+        let plain = observe(sweep(2, "s"), Some("b"), &[], &[("g", 1)]);
+        let mut odd = serde_json::to_value(with_every_field(sweep(3, "s"))).unwrap();
+        odd["timing"] = serde_json::json!([1, "x"]);
+        odd["mutants"]["files"] = serde_json::json!("lots");
+        let text = format!("{}{}{odd}\n", line(&full), line(&plain));
+        std::fs::write(dir.join("2026-11-01.jsonl.gz"), member(&text)).unwrap();
+
+        let all = read_dir_fields(dir, Fields::All).unwrap();
+        assert_eq!(all.entries, read_dir(dir).unwrap().entries);
+        assert_eq!(
+            all.entries[..2],
+            [full.clone(), plain.clone()],
+            "All keeps every field"
+        );
+        let summary = read_dir_fields(dir, Fields::Summary).unwrap();
+        let expected: Vec<Entry> = all.entries.iter().cloned().map(summary_view).collect();
+        assert_eq!(summary.entries, expected);
+        assert_ne!(
+            summary.entries, all.entries,
+            "a summary read skips the rest"
+        );
+        assert_eq!(
+            summary.entries.len(),
+            3,
+            "any value in a skipped field reads"
+        );
+        assert_eq!(
+            summarize(&summary, dir, &shared(), None),
+            summarize(&all, dir, &shared(), None)
+        );
+    }
+
+    #[test]
+    fn ever_missed_reads_the_same_from_a_summary() {
+        let scratch = Scratch::outside_repo("metrics-summary-ever");
+        let dir = scratch.path();
+        let history = [
+            with_every_field(observe(
+                sweep(1, "s"),
+                Some("a"),
+                &[("g", 1), ("k", 1)],
+                &[],
+            )),
+            with_every_field(observe(sweep(2, "s"), Some("b"), &[("m", 1)], &[("g", 1)])),
+        ];
+        for entry in &history {
+            append(dir, entry, noon("2026-11-01")).unwrap();
+        }
+        let ever = |fields| ever_missed(&read_dir_fields(dir, fields).unwrap().entries, &shared());
+        assert_eq!(
+            ever(Fields::All),
+            counts(&[("g", 1), ("k", 1), ("m", 1)])
+                .into_keys()
+                .collect()
+        );
+        assert_eq!(ever(Fields::Summary), ever(Fields::All));
     }
 
     fn outcome_lists(
@@ -4045,9 +4356,11 @@ mod tests {
         // Neither a plain day file nor anything else is read.
         std::fs::write(dir.join("2026-11-02.jsonl"), line(&sweep(3, "s"))).unwrap();
         std::fs::write(dir.join("notes.txt"), "x").unwrap();
-        let read = read_dir(dir).unwrap();
-        assert_eq!(read.entries, [sweep(1, "s")]);
-        assert_eq!(read.skipped_lines, 2);
+        for fields in [Fields::All, Fields::Summary] {
+            let read = read_dir_fields(dir, fields).unwrap();
+            assert_eq!(read.entries, [sweep(1, "s")], "{fields:?}");
+            assert_eq!(read.skipped_lines, 2, "{fields:?}");
+        }
     }
 
     #[test]

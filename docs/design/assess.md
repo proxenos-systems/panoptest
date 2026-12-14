@@ -245,10 +245,13 @@ same reason the ledger exists (`docs/design/metrics-ledger.md`, "Why").
 Each ledger `Sweep` entry (`src/metrics.rs:565`) gains, additively:
 
 - `files`: per file, `{generated, caught, missed, unviable, timeout}` and
-  its content id at sweep time. Counts come from the four `*.txt` files,
-  the same source as the verdict: `ParseOutcome::Mutants` gains the
-  unviable lines it drops today (`src/parsers/mutants.rs:78-83`). Not from
-  `outcomes.json`, so the per-file counts always sum to the verdict's.
+  the first 12 hex digits of its content id at sweep time (`short_id`; 48
+  bits within one file's history). `assess` applies `short_id` to both
+  sides of the compare, so an id stored whole still matches. Counts come
+  from the four `*.txt` files, the same source as the verdict:
+  `ParseOutcome::Mutants` gains the unviable lines it drops today
+  (`src/parsers/mutants.rs:78-83`). Not from `outcomes.json`, so the
+  per-file counts always sum to the verdict's.
 - `completeness`: `complete`, or `partial` with the flag that made it so
   (D6).
 - Content ids: `fingerprint` (`src/metrics.rs:458`) returns its merged id
@@ -263,20 +266,21 @@ Each ledger `Sweep` entry (`src/metrics.rs:565`) gains, additively:
 Each `Sweep` also records the cargo-mutants version and the effective
 config's content id (Freshness).
 
-Timing goes on `Entry`, not `Sweep`, so it is kept for runs that write no
-`Sweep`: the raw inputs a pool is derived from — the run's argv and
-working directory, the content ids of the mutants config and of nextest's
-`.config/nextest.toml`, the jobs setting, and per package a count and a
-sum of seconds (by default cargo-mutants runs the mutated package's
-tests, so this says whose tests ran when an `--in-diff` or `--re` argv
-cannot) — so a timeout-killed sweep, which has no `Sweep`, still lands in
-its pool, and a later pool definition loses nothing that was recorded;
-then baseline seconds, wall seconds, mutants tested, and per outcome
-class a count and a sum of seconds (sums pool across sweeps; quartiles
-do not). A sweep killed by the suite timeout records its timing
-with `complete: false`: such sweeps are the longest, and dropping them
-biases the estimate low. `missed`/`caught` lists are still never written
-for a run `observations_count` rejects (`src/metrics.rs:662-684`).
+Timing goes on `Entry`, not `Sweep`, so it is kept for runs that write
+no `Sweep`: the raw inputs a pool is derived from — the run's argv and
+working directory, the content ids of the mutants config and of
+nextest's `.config/nextest.toml`, the jobs setting, and per package a
+count and a sum of seconds (by default cargo-mutants runs the mutated
+package's tests, so this says whose tests ran when an `--in-diff` or
+`--re` argv cannot) — so a timeout-killed sweep, which has no `Sweep`,
+still lands in its pool, and a later pool definition loses nothing that
+was recorded; then baseline seconds, wall seconds, mutants tested, and
+per outcome class a count and a sum of seconds (sums pool across sweeps;
+quartiles do not). Seconds are stored to the millisecond. A sweep killed
+by the suite timeout records its timing with `complete: false`: such
+sweeps are the longest, and dropping them biases the estimate low.
+`missed`/`caught` lists are still never written for a run
+`observations_count` rejects (`src/metrics.rs:662-684`).
 `outcomes.json` is read only for timing, after the verdict is decided; a
 missing one (the zero-mutants case, `src/parsers/mutants.rs:12`) leaves
 timing out, never an error.
@@ -476,6 +480,13 @@ this file under a dated "Measurements" section.
   20 bytes each compressed), so the result hinges on N. *Threshold:* ≤
   +25% for the year, and `panoptest metrics` still answers in ≤ 0.5 s.
   *Above it:* store ids only for complete sweeps, or truncate them.
+  **Measured (2026-12-13):** +76.3%, so the size leg failed; the time leg
+  was inconclusive (0.50 s against 0.5 s, on a machine at load 6). The
+  maintainer's decision: keep 12 hex digits of each file id and seconds to
+  the millisecond; give `panoptest metrics` a read that skips the per-file
+  results and timing; and **reset the size limit to the trimmed ratio**,
+  measured again by the same method once those land. Both legs are
+  recorded apart under "Phase 1 review".
 - **M3. `--list` cost on a large workspace.** Plain `--list` on a large
   consumer workspace (about 1 s by the review's measurement). *Threshold:* ≤ 5 s; above
   it, cache the list by tree fingerprint.
@@ -725,3 +736,24 @@ The maintainer decided:
 
 A third, narrow round, which the maintainer allowed past AGENTS.md's two,
 reads only what changed after round 2.
+
+### Gate M2, first measurement (2026-12-13)
+
+One synthetic year (365 days of 200 other runs and 50 sweeps, 52 of them
+whole-workspace; 91,250 entries), written twice through the ledger's own
+`append` and day recompression: once with the Phase 1 fields and once
+without.
+
+- **Size: failed.** Without, 8,268,391 bytes; with, 14,577,519: +76.3%
+  against ≤ +25%. File content ids were 2.5 MB of the 6.3 MB added,
+  per-package timing 1.2 MB, full-precision seconds about 1 MB. No trim
+  alone or together reached +25%: 12-hex ids and millisecond seconds gave
+  +46%.
+- **Time: inconclusive.** `panoptest metrics --json`, median of five
+  after a warm-up: 0.35 s without, 0.50 s with, against ≤ 0.5 s, at a
+  load average of about 6.
+- **Decided:** 12-hex file ids, millisecond seconds, and a summary read
+  (`Fields::Summary`) for `panoptest metrics`, `get_metrics` and the
+  ever-missed read each sweep's write makes; the size limit is reset to
+  the trimmed ratio. The second measurement, at the commit that holds
+  these changes, is recorded below with each leg apart.
