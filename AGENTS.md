@@ -36,7 +36,7 @@ cargo package --locked --list | diff -u .github/package-list.txt -   # the files
 section). A change to `Cargo.toml` or `Cargo.lock` also runs
 `cargo deny check licenses bans sources` (`deny.toml`); a change to
 `.github/workflows/claude-review.yml` or `scripts/review-probe.py` also
-runs `python3 -I scripts/review-probe.py` (needs `gh` and a Claude login).
+runs `python3 -I scripts/review-probe.py` (needs `gh`).
 
 CI (`.github/workflows/ci.yml`) runs every command in the block above on
 Linux, macOS and Windows with `CARGO_TERM_COLOR=always`, then
@@ -47,13 +47,7 @@ Toolchain). On Linux it also runs:
 - `cargo check --locked --all-targets` on the `rust-version` toolchain;
 - the cargo-deny check above;
 - `check integrity` on `src/verdict.rs`;
-- the review probe's static checks on every PR, and its live run on every
-  PR that touches a workflow, the probe, AGENTS.md, CLAUDE.md or another
-  root config path the action restores. The live run needs
-  `CLAUDE_CODE_OAUTH_TOKEN`, which a pull request from Dependabot or a
-  fork does not get, so such a PR fails closed there and at `ci-gate`
-  (each weekly action bump touches a workflow). A maintainer reviews the
-  change, then pushes onto the PR or carries it in their own.
+- the review probe on every PR (no secret needed).
 
 `ci-gate` passes only when every other job succeeded, so it is the job to
 require. It is the required check only once a branch ruleset requires

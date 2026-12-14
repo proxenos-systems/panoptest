@@ -58,14 +58,10 @@ sure `python3` resolves (see Toolchain). On Linux, CI also:
 - runs `cargo deny check licenses bans sources` ([deny.toml](deny.toml)):
   run that too if you change a dependency;
 - runs `check integrity` on `src/verdict.rs`;
-- runs the Claude review's probe (`scripts/review-probe.py`): its static
-  checks on every PR, and its live run on every PR that touches a
-  workflow, the probe, AGENTS.md, CLAUDE.md or another root config path
-  the review restores from main (`.claude/`, `.mcp.json` and the rest).
-  The live run needs the review's token, which GitHub does not give a
-  pull request from a fork or from Dependabot, so such a PR fails it, and
-  `ci-gate` with it. A maintainer reviews the change, then pushes onto
-  the PR or carries it in a pull request of their own.
+- runs the Claude review's probe (`scripts/review-probe.py`) on every PR.
+  It checks the managed policy the review writes, the review's action
+  step, and every workflow's triggers, permissions, checkouts and pins. It
+  needs no secret.
 
 `ci-gate` passes only when every other CI job succeeded, so it is the job
 to require. It is the required check only once a branch ruleset requires

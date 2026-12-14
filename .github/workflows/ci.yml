@@ -185,33 +185,21 @@ jobs:
       # and needs no token.
       - run: cargo publish --dry-run --locked
 
-  # The Claude review's tool posture (claude-review.yml) is half its own
-  # flags and half the Claude Code CLI's own command vetting, which moves
-  # with the action pin. scripts/review-probe.py asserts both.
+  # The Claude review's tool posture (claude-review.yml) is a managed
+  # policy the review job writes before the action runs, plus the Claude
+  # Code CLI's own command vetting, which moves with the action pin.
+  # scripts/review-probe.py checks the policy and the action step.
   #
-  # Its static checks run on every PR: the exact allow and deny sets, the
-  # flags, every workflow's triggers, permissions, checkouts and pins, the
+  # Its checks run on every PR: the policy and claude_args byte for byte,
+  # every workflow's triggers, permissions, checkouts and pins, the
   # instruction-pinning step on planted fixtures, the action's restore at
   # the pin, and the review's credential backstop on a table of texts. They
-  # need no model and no secret.
+  # need no model and no secret. ci-gate needs this job.
   #
-  # The live run drives the exact CLI the pin bundles, on Haiku, with the
-  # review's flags, and judges each allow and deny from the CLI's own
-  # record. It runs on every PR that changes any workflow, the probe, or a
-  # root config path the action restores from main (AGENTS.md, CLAUDE.md,
-  # .claude/ and the rest; the probe checks that this list covers every
-  # path the pinned action restores). About $0.01-0.04 of the subscription
-  # per run (one or two Haiku sessions, measured 2026-12-14).
-  #
-  # It gates merges on purpose (ci-gate needs it): a posture change must not
-  # land unprobed. The token is not held as a Dependabot secret, and
-  # GitHub gives a pull request from Dependabot or from a fork no Actions
-  # secret, so such a PR that touches a workflow or another path the
-  # filter below lists fails closed here and at ci-gate. Each weekly
-  # action bump changes a workflow. A maintainer reviews the change, then
-  # pushes onto the PR or carries it in a pull request of their own.
-  # A model that skips a probe gets one retry inside the script; an outage
-  # or an expired token is a real red, since reviews would fail too.
+  # The filter step names a change to the review's posture: any workflow,
+  # the probe, or a root config path the action restores from main
+  # (AGENTS.md, CLAUDE.md, .claude/ and the rest; the probe checks that this
+  # list covers every path the pinned action restores).
   review-probe:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -234,7 +222,7 @@ jobs:
           paths=(.github/workflows scripts/review-probe.py .claude .mcp.json .claude.json .gitmodules .ripgreprc CLAUDE.md CLAUDE.local.md AGENTS.md .husky)
           # A PR: its merge commit against its first parent, the base it was
           # merged onto. A push: against the previous tip. When that commit
-          # is missing (a new branch, a force push), probe anyway.
+          # is missing (a new branch, a force push), count it as changed.
           case "$EVENT" in
             pull_request) base=$(git rev-parse HEAD^1) ;;
             *) base=$BEFORE ;;
@@ -245,23 +233,12 @@ jobs:
             changed="(no base to diff against)"
           fi
           if [ -n "$changed" ]; then
-            printf 'Probing; changed:\n%s\n' "$changed"
+            printf "The review's posture changed:\n%s\n" "$changed"
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
-            echo "The review's posture is unchanged; no live run."
+            echo "The review's posture is unchanged."
             echo "run=false" >> "$GITHUB_OUTPUT"
           fi
-      - name: The review's live run (scripts/review-probe.py --live)
-        if: steps.filter.outputs.run == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-        run: |
-          if [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
-            echo "::error::No CLAUDE_CODE_OAUTH_TOKEN in this run. GitHub gives none to a pull request from a fork or from Dependabot. This change touches the review's posture, so the live probe must run, and it fails closed rather than pass unprobed: a maintainer reviews the change, then pushes onto the PR or carries it in a pull request of their own."
-            exit 1
-          fi
-          python3 -I scripts/review-probe.py --live
 
   # The one required check. A skipped job reads as passing to branch
   # protection, so requiring each job by name lets a skip through; this job

@@ -135,14 +135,19 @@ First-run fixes ahead of the first public release. Records stay
   - Each OS runs `check verify`, as CONTRIBUTING.md lists. The Windows leg
     makes sure `python3` resolves by that name. nextest never retries a
     test.
-  - `scripts/review-probe.py` checks the Claude review's posture: its
-    static checks on every PR, and a live run against the CLI the pinned
-    action bundles when the posture changes.
+  - `scripts/review-probe.py` checks the Claude review's posture on every
+    PR.
 - Claude review (contributors):
-  - claude-code-action moves to 1.0.296. That release starts the session
-    in auto mode, so the workflow pins `--permission-mode default`. It also
-    adds `--strict-mcp-config` and `--tools`, so that the session has no
-    MCP server and only the built-in tools it needs.
+  - claude-code-action moves to 1.0.298, which bundles Claude Code
+    2.1.345.
+  - The review's tool posture is now a managed policy that the job writes
+    to `/etc/claude-code` before the action runs. No workspace file,
+    action input or command-line flag can widen it. It keeps the
+    session out of auto mode, which the action asks for from 1.0.296. It
+    also turns off every hook, MCP server and connector, and leaves the
+    session only the built-in tools it needs. `claude_args` carries only
+    the model, so the instructions it appended to the system prompt are
+    now part of the review's prompt.
   - Fetching main's AGENTS.md now fails the review if the fetch fails or
     the file is not a regular file.
   - The prompt says the working-tree AGENTS.md is main's copy, so a
