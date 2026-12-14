@@ -1158,10 +1158,15 @@ pub fn recompress_closed_days(dir: &Path, today: Date) -> std::io::Result<()> {
             continue;
         }
         let Some(date) = day_file(name) else { continue };
-        if date > cutoff || is_closed_day(&item.path())? {
+        // A day that cannot be read is left as it is: the reader counts it
+        // as damaged, and it must not stop the days after it.
+        if date > cutoff || is_closed_day(&item.path()).unwrap_or(true) {
             continue;
         }
-        let (text, _) = decode_members(&std::fs::read(item.path())?);
+        let Ok(bytes) = std::fs::read(item.path()) else {
+            continue;
+        };
+        let (text, _) = decode_members(&bytes);
         let tmp = dir.join(format!("{name}.tmp-{}", std::process::id()));
         let mut encoder = flate2::GzBuilder::new()
             .comment(CLOSED_DAY_COMMENT)
@@ -3301,6 +3306,18 @@ mod tests {
         single.read_to_string(&mut text).unwrap();
         assert_eq!(text.lines().count(), 2);
         assert_eq!(read_dir(dir).unwrap().entries.len(), 4);
+    }
+
+    #[test]
+    fn an_unreadable_closed_day_does_not_stop_the_others() {
+        let scratch = Scratch::outside_repo("metrics-recompress-unreadable");
+        let dir = scratch.path();
+        append(dir, &sweep(1, "s"), noon("2026-11-02")).unwrap();
+        std::fs::create_dir(dir.join("2026-11-01.jsonl.gz")).unwrap();
+        recompress_closed_days(dir, day("2026-11-05")).unwrap();
+        assert!(is_closed_day(&dir.join("2026-11-02.jsonl.gz")).unwrap());
+        let read = read_dir(dir).unwrap();
+        assert_eq!((read.entries.len(), read.damaged_segments), (1, 1));
     }
 
     #[test]
