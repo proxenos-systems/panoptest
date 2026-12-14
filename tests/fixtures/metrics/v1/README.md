@@ -15,7 +15,10 @@ branch `feat/metrics-ledger` up to `2c4c2e4`.
 - **Commands and exit codes:** each run was one of these three commands,
   run from this repository with `[metrics] enabled = true`. Their exit
   codes were not recorded either; the table derives them from the verdicts
-  the entries record (0 met, 2 violated, 4 instrument error).
+  the entries record (0 met, 2 violated, 4 instrument error). This falls
+  short of the fixture rule in AGENTS.md (the exact command and exit code),
+  and is accepted as a stated deviation: a live day cannot be captured
+  again.
 
   | Command | Runs | Exit codes |
   |---|---|---|

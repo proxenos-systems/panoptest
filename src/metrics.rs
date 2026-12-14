@@ -3334,6 +3334,30 @@ mod tests {
         assert_eq!((read.entries.len(), read.damaged_segments), (1, 1));
     }
 
+    /// A day file this user cannot open fails at the closed-day check, before
+    /// its bytes are read: on Unix a directory opens, so only this case
+    /// reaches that check's error there. Root opens any file, so the test
+    /// stops early when it can.
+    #[cfg(unix)]
+    #[test]
+    fn a_closed_day_that_cannot_be_opened_does_not_stop_the_others() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = Scratch::outside_repo("metrics-recompress-unopenable");
+        let dir = scratch.path();
+        append(dir, &sweep(1, "s"), noon("2026-11-02")).unwrap();
+        let locked = dir.join("2026-11-01.jsonl.gz");
+        std::fs::write(&locked, b"").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(&locked).is_ok() {
+            eprintln!("skipped: this user can open a file with no read permission");
+            return;
+        }
+        recompress_closed_days(dir, day("2026-11-05")).unwrap();
+        assert!(is_closed_day(&dir.join("2026-11-02.jsonl.gz")).unwrap());
+        let read = read_dir(dir).unwrap();
+        assert_eq!((read.entries.len(), read.damaged_segments), (1, 1));
+    }
+
     #[test]
     fn a_closed_day_is_not_rewritten_and_drops_its_damage_once() {
         let scratch = Scratch::outside_repo("metrics-closed");

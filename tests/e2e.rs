@@ -23,7 +23,8 @@ fn bin() -> Command {
     // inside this repository, whose real ledger they must never touch.
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_panoptest"));
     cmd.env("PANOPTEST_METRICS", "off")
-        .env_remove("PANOPTEST_METRICS_DIR");
+        .env_remove("PANOPTEST_METRICS_DIR")
+        .env_remove(panoptest::metrics::TEST_PREP_BUDGET_ENV);
     cmd
 }
 

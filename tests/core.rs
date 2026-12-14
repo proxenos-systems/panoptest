@@ -19,7 +19,8 @@ fn bin() -> Command {
     // inside this repository, whose real ledger they must never touch.
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_panoptest"));
     cmd.env("PANOPTEST_METRICS", "off")
-        .env_remove("PANOPTEST_METRICS_DIR");
+        .env_remove("PANOPTEST_METRICS_DIR")
+        .env_remove(panoptest::metrics::TEST_PREP_BUDGET_ENV);
     cmd
 }
 
@@ -1174,9 +1175,10 @@ fn a_metrics_failure_never_changes_a_verdict() {
 }
 
 /// A mutation sweep whose pre-run queries run out of their budget runs as
-/// usual, but is not recorded, and says so in one stderr line. A test-only
-/// variable cuts the budget to nothing; the control, with the real budget,
-/// records the same run.
+/// usual (the same exit code and verdict as the control), but is not
+/// recorded, and says so in one stderr line. A test-only variable cuts the
+/// budget to nothing; the control, with the real budget, records the same
+/// run.
 #[test]
 fn a_sweep_whose_queries_run_out_of_time_is_not_recorded() {
     let scratch = Scratch::new("core-metrics-prep-budget");
@@ -1191,18 +1193,22 @@ fn a_sweep_whose_queries_run_out_of_time_is_not_recorded() {
         let mut cmd = bin();
         cmd.env("PANOPTEST_METRICS", "on")
             .env("PANOPTEST_METRICS_DIR", dir.path())
-            .env_remove("PANOPTEST_TEST_PREP_BUDGET_MS")
-            .args(["run", "sweep"])
+            .args(["run", "sweep", "--json"])
             .current_dir(scratch.path());
         if let Some(ms) = budget_ms {
-            cmd.env("PANOPTEST_TEST_PREP_BUDGET_MS", ms);
+            cmd.env(panoptest::metrics::TEST_PREP_BUDGET_ENV, ms);
         }
         let out = cmd.output().unwrap();
-        String::from_utf8_lossy(&out.stderr).into_owned()
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+        (
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+            out.status.code(),
+            json["verdict"].clone(),
+        )
     };
     let days = || std::fs::read_dir(dir.path()).unwrap().count();
 
-    let stderr = run(Some("0"));
+    let (stderr, late_exit, late_verdict) = run(Some("0"));
     let notes: Vec<&str> = stderr
         .lines()
         .filter(|line| line.contains("metrics"))
@@ -1216,9 +1222,15 @@ fn a_sweep_whose_queries_run_out_of_time_is_not_recorded() {
     );
     assert_eq!(days(), 0, "a sweep out of time is not recorded");
 
-    let stderr = run(None);
+    let (stderr, exit, verdict) = run(None);
     assert!(!stderr.contains("metrics"), "{stderr}");
     assert_eq!(days(), 1, "the same sweep in time is recorded");
+    assert!(verdict["kind"].is_string(), "{verdict}");
+    assert_eq!(
+        (late_exit, &late_verdict),
+        (exit, &verdict),
+        "a sweep out of time still runs as usual"
+    );
 }
 
 /// `panoptest metrics` on a repository with no history says so, and its
