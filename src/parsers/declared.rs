@@ -120,15 +120,17 @@ fn read_counts(path: &Path) -> Option<TestCounts> {
     if bytes.len() as u64 > MAX_BYTES {
         return None;
     }
+    // PowerShell 5.1's `-Encoding UTF8` writes a byte-order mark first.
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
     // A derived struct also accepts a JSON array as its fields in order, so
     // `[1, 0]` would read as counts; the file must be an object.
-    if !serde_json::from_slice::<serde_json::Value>(&bytes)
+    if !serde_json::from_slice::<serde_json::Value>(bytes)
         .ok()?
         .is_object()
     {
         return None;
     }
-    let declared: Declared = serde_json::from_slice(&bytes).ok()?;
+    let declared: Declared = serde_json::from_slice(bytes).ok()?;
     let passed = declared.run.checked_sub(declared.failed)?;
     Some(TestCounts {
         run: declared.run,
@@ -182,6 +184,16 @@ mod tests {
                 counts(3, 0),
             ),
             ("at the size limit", &at_limit, counts(1, 0)),
+            (
+                "a byte-order mark",
+                "\u{FEFF}{\"run\": 1, \"failed\": 0}",
+                counts(1, 0),
+            ),
+            (
+                "two byte-order marks",
+                "\u{FEFF}\u{FEFF}{\"run\": 1, \"failed\": 0}",
+                None,
+            ),
             ("empty", "", None),
             ("not json", "selected 3, failed 0", None),
             ("trailing garbage", r#"{"run": 1, "failed": 0} x"#, None),

@@ -219,7 +219,7 @@ panoptest sets `PANOPTEST_COUNTS_FILE` itself, over any value in the
 suite's `env` table or the inherited environment. Only the file's own name
 is checked for a link: a script that replaces `artifacts/` with a link is
 not refused. The file must be UTF-8
-(or plain ASCII) JSON. On Windows, PowerShell 5.1's `>` and `Out-File`
+(or plain ASCII) JSON; one leading byte-order mark is ignored. On Windows, PowerShell 5.1's `>` and `Out-File`
 write UTF-16, which reads `unparseable_output`; use
 `Set-Content -LiteralPath $env:PANOPTEST_COUNTS_FILE -Value ...` instead.
 
