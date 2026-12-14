@@ -207,7 +207,7 @@ closed, as `instrument_error`, never as evidence:
 | What happened | Reason |
 |---|---|
 | no file, something other than a regular file (a directory, a named pipe, a symbolic link), or one that is not exactly `{"run": <n>, "failed": <n>}` with `failed <= run` (extra keys, a missing key, negative or non-integer numbers, more than 4 KiB) | `unparseable_output` |
-| the exit disagrees with the counts: 0 with a failure, non-zero with tests run and none failed, or killed by a signal | `tool_error` |
+| the exit disagrees with the counts: 0 with a failure, non-zero with tests run and none failed, or killed by a signal (on Unix; on Windows a crash's exit code cannot be told from the script's own) | `tool_error` |
 
 So a script that hits a fault of its own — a missing simulator, a build that
 did not finish — should exit without writing the file. The file stays in

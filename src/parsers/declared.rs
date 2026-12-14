@@ -47,20 +47,25 @@ pub struct Prep {
 /// run's verdict may read is its own.
 pub fn prepare(run_dir: &Path, env: &mut BTreeMap<String, String>) -> Result<Prep, String> {
     let artifacts = run_dir.join("artifacts");
-    std::fs::create_dir_all(&artifacts)
-        .map_err(|e| format!("failed to create `{}`: {e}", artifacts.display()))?;
     let path = std::path::absolute(artifacts.join(COUNTS_FILE_NAME))
         .map_err(|e| format!("failed to resolve the counts file path: {e}"))?;
+    // The child is handed the path as text: one that is not UTF-8 would
+    // reach it changed, and its counts would land where this run never reads.
+    let Some(text) = path.to_str().map(str::to_string) else {
+        return Err(format!(
+            "the counts file path `{}` is not valid UTF-8",
+            path.display()
+        ));
+    };
+    std::fs::create_dir_all(&artifacts)
+        .map_err(|e| format!("failed to create `{}`: {e}", artifacts.display()))?;
     // Freshness must not rest on the run directory being new.
     match std::fs::remove_file(&path) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("failed to remove `{}`: {e}", path.display())),
     }
-    env.insert(
-        COUNTS_FILE_ENV.to_string(),
-        path.to_string_lossy().into_owned(),
-    );
+    env.insert(COUNTS_FILE_ENV.to_string(), text);
     Ok(Prep { path })
 }
 
@@ -317,6 +322,22 @@ mod tests {
         let mut env = BTreeMap::new();
         let err = prepare(scratch.path(), &mut env).map(|_| ()).unwrap_err();
         assert!(err.starts_with("failed to remove `"), "{err}");
+        assert!(env.is_empty());
+    }
+
+    /// The child is handed the path as text, so one that is not UTF-8 would
+    /// reach it changed, and the counts would land where this run never
+    /// reads. Refused before anything is created: macOS refuses such a name
+    /// itself, so the message is what shows this check made the refusal.
+    #[cfg(unix)]
+    #[test]
+    fn a_run_dir_that_is_not_utf8_is_refused() {
+        use std::os::unix::ffi::OsStrExt;
+        let scratch = Scratch::outside_repo("declared-not-utf8");
+        let run_dir = scratch.path().join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+        let mut env = BTreeMap::new();
+        let err = prepare(&run_dir, &mut env).map(|_| ()).unwrap_err();
+        assert!(err.contains("is not valid UTF-8"), "{err}");
         assert!(env.is_empty());
     }
 
