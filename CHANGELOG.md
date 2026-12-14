@@ -113,8 +113,10 @@ First-run fixes ahead of the first public release. Records stay
   as the README's Stability section already said): the crate is published
   for its binary, and the library may change in any 0.x release.
 - Dependency updates in `Cargo.lock`: time 0.3.55, tokio 1.54.1,
-  serde_json 1.0.154, toml 1.2.1 and chacha20 0.10.2. toml 1.2.1 changes
-  only performance; registries parse as before.
+  serde_json 1.0.157 (RUSTSEC-2026-0649, -0650 and -0659), toml 1.2.3,
+  regex 1.13.2 and chacha20 0.10.2; serde 1.0.230, off the yanked 1.0.229;
+  and pin-project-lite 0.2.19, off the yanked 0.2.17. A valid registry
+  parses as before.
 
 ## [0.5.0] — 2026-10-04
 
