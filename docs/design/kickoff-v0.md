@@ -5,6 +5,16 @@
 > Sections marked **FROZEN** are contract; changing one is a deliberate
 > decision recorded in this file, not a refactor.
 
+## v0.6 packaging amendment — 2026-12-14
+
+Not a contract change. It supersedes the clause of the "After v0.1.0"
+milestone below that says `publish = false` comes off only at the public
+flip:
+
+- **`publish = true` lands ahead of the public-flip go/no-go**, so that CI
+  can dry-run the package (`cargo publish --dry-run`). The flag publishes
+  nothing by itself; the crates.io publish is still that go/no-go.
+
 ## v0.6 contract amendments — 2026-10-28
 
 Records stay `schema = 1`; the addition is additive. It supersedes
@@ -585,10 +595,8 @@ with the rmcp SDK. Pin rmcp to an exact version at M3 start (it is pre-1.0).
 - **After v0.1.0** (each its own go/no-go): first consumer adoption;
   public flip + crates.io publish (`publish = false` comes off only then —
   crates.io names are permanent; `panoptest` verified free on crates.io and
-  npm 2026-08-16. *Edited 2026-11-18:* `publish = true` landed ahead of
-  that go/no-go so CI can dry-run the package; the flag publishes nothing,
-  and the publish itself is still this go/no-go); post-v0: LLM summarizer
-  (OFF by default, OpenAI-compatible endpoint via `PANOPTEST_SUMMARY_BASE_URL/_MODEL/_API_KEY`,
+  npm 2026-08-16); post-v0: LLM summarizer (OFF by default,
+  OpenAI-compatible endpoint via `PANOPTEST_SUMMARY_BASE_URL/_MODEL/_API_KEY`,
   deterministic pre-trim before any request, API key read from env at call
   time and never stored or logged), fuzz parsers.
 
