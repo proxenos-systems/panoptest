@@ -10,11 +10,12 @@ branch `feat/metrics-ledger` up to `2c4c2e4`.
 - **OS:** macOS (Darwin 27.2.0), arm64
 - **Date:** 2026-11-03
 - **Capture:** a byte-for-byte copy of the live day file. It is not one
-  command's output: it holds every run recorded that day.
+  command's output: it holds every run recorded that day. The command
+  that copied it was not recorded.
 - **Commands and exit codes:** each run was one of these three commands,
-  run from this repository with `[metrics] enabled = true`. The exit codes
-  follow from the verdicts the entries record (0 met, 2 violated, 4
-  instrument error).
+  run from this repository with `[metrics] enabled = true`. Their exit
+  codes were not recorded either; the table derives them from the verdicts
+  the entries record (0 met, 2 violated, 4 instrument error).
 
   | Command | Runs | Exit codes |
   |---|---|---|
