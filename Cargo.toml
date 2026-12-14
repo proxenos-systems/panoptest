@@ -52,13 +52,16 @@ roxmltree = "0.21"
 # JsonSchema derives on the MCP tool param/response types (rmcp uses 1.x).
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# 1.0.157 fixes RUSTSEC-2026-0649 and -0650 (and 1.0.156, -0659).
+serde_json = "1.0.157"
 thiserror = "2"
 # The async boundary is the mcp module ONLY (frozen rule): a hand-built
 # runtime, the supervised child table, piped-stderr reads, and deadlines.
 # No `macros` (no #[tokio::main] — the CLI entry stays synchronous).
 tokio = { version = "1", features = ["rt-multi-thread", "process", "io-util", "time"] }
-time = { version = "0.3", features = ["formatting", "parsing"] }
+# 0.3.18 is the first release with `format_description::parse_borrowed`
+# (src/metrics.rs).
+time = { version = "0.3.18", features = ["formatting", "parsing"] }
 toml = "1.1"
 
 [target.'cfg(unix)'.dependencies]

@@ -7,7 +7,9 @@
 //! (`Met | Violated | InstrumentError`) backed by structural evidence; "the
 //! instrument did not actually measure anything" is a first-class outcome
 //! that can never masquerade as success — or as failure. The frozen design
-//! lives in `docs/design/kickoff-v0.md`.
+//! lives in the repository's [`docs/design/kickoff-v0.md`].
+//!
+//! [`docs/design/kickoff-v0.md`]: https://github.com/proxenos-systems/panoptest/blob/main/docs/design/kickoff-v0.md
 //!
 //! # This library is internal
 //!

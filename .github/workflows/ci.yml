@@ -72,6 +72,8 @@ jobs:
       # (cargo refuses to list while a file it would package is
       # uncommitted), then regenerate with
       # `cargo package --locked --list > .github/package-list.txt`.
+      # The snapshot is of a clean git checkout, so it lists the
+      # .cargo_vcs_info.json that cargo adds only there.
       - name: Packaged files match .github/package-list.txt
         run: |
           cargo package --locked --list > "$RUNNER_TEMP/package-list.txt"

@@ -37,7 +37,8 @@ Commit first: cargo refuses to list while a file it would package is
 uncommitted. When a change adds, removes or renames a file under `src/`,
 or changes `include` in `Cargo.toml`, commit it, then regenerate the
 snapshot with `cargo package --locked --list > .github/package-list.txt`
-and commit that too.
+and commit that too. The snapshot is of a clean git checkout, so it lists
+the `.cargo_vcs_info.json` that cargo adds only there.
 
 ## Reporting results
 
