@@ -537,10 +537,17 @@ fn execute_suite(
                     || registry.root.clone(),
                     |git| PathBuf::from(&git.worktree_root),
                 );
-            Some(metrics::SweepPrep {
-                prefix: metrics::workspace_prefix(&cwd, &argv, &env, &tree),
-                tree: metrics::fingerprint(&registry.root),
-            })
+            let inherited_jobs = std::env::var_os(crate::mutants_args::JOBS_ENV);
+            Some(metrics::sweep_prep(
+                &cwd,
+                &argv,
+                &env,
+                &tree,
+                &registry.root,
+                inherited_jobs
+                    .as_ref()
+                    .map(|jobs| jobs.to_str().unwrap_or("")),
+            ))
         }
         _ => None,
     };
@@ -586,7 +593,14 @@ fn execute_suite(
     store.write_record(&record).map_err(|e| e.to_string())?;
     if let Some(dir) = &metrics_dir {
         let parser = suite.parser.as_str();
-        if let Err(e) = metrics::record(dir, &record, parser, &outcome, sweep_prep.as_ref()) {
+        if let Err(e) = metrics::record(
+            dir,
+            &record,
+            parser,
+            &outcome,
+            sweep_prep.as_ref(),
+            &run_dir,
+        ) {
             eprintln!("panoptest: {e}");
         }
     }

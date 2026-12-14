@@ -397,6 +397,20 @@ test, so check such sweeps with `scripts/mutants-attribution.py`.
 The counts show tests getting stronger, not bugs prevented: a gap is a
 place a bug could hide, not one that did.
 
+**Per file.** A mutation sweep's entry also names each file it tested,
+with that file's caught, missed, unviable and timed-out counts and its
+content id when the sweep started. It records whether the sweep was
+complete — it tested every mutant its suite generates in those files — or
+partial, and why (`--in-diff`, `--re`, `examine_re` in
+`.cargo/mutants.toml`, or an option panoptest does not know), plus the
+cargo-mutants version and the mutants config's content id. Every mutants
+run, one killed by its timeout included, also records what it ran (its
+arguments, directory and config files' content ids) and what it cost:
+wall seconds, the jobs setting, and seconds per outcome from
+`outcomes.json`.
+Nothing reports these yet; they accumulate for a planned per-file report
+([design](docs/design/assess.md)).
+
 **Where.** By default in the repository's shared git directory,
 `<git common dir>/panoptest/metrics/`, so every worktree feeds one history
 that outlives the worktree (outside git, `.panoptest/metrics/`). Override
@@ -434,7 +448,12 @@ can turn a flaky catch into `closed`.
 fingerprint of the tree with git plumbing — no index refresh, no git
 objects written; clean filters run as for `git status`, so git-lfs may
 cache a changed LFS file — and asks cargo for the workspace root, about
-70 ms on a large repository, each query bounded at 30 s. In a year of 50 sweeps and 200 other runs a day,
+70 ms on a large repository, each query bounded at 30 s. It also reads
+the mutants config and nextest's `.config/nextest.toml` (regular files
+only, at most 1 MiB each) and hashes them with `git hash-object`, also
+bounded; after the sweep it reads cargo-mutants' `outcomes.json` (at most
+256 MiB) for the run's timing. A file that cannot be read that way is
+left out, never waited on. In a year of 50 sweeps and 200 other runs a day,
 the ledger is about 4 MB and `panoptest metrics` answers in about 0.2 s.
 
 ## Stability

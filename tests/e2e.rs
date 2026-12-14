@@ -568,3 +568,260 @@ env = { PANOPTEST_FIXTURE_WEAKEN = "1" }
     assert_eq!(gaps["not_closed"], missed, "{summary}");
     assert_eq!(gaps["closures"][0]["tree_changed"], false, "{summary}");
 }
+
+/// The option and config-key tables that decide whether a sweep was
+/// complete (`src/mutants_args.rs`) must match the installed, pinned
+/// cargo-mutants: the options listed are exactly those its `--help` lists,
+/// and it accepts each hidden option and alias listed. A new option in a
+/// later release would otherwise be read as unknown and mark every sweep
+/// using it partial — or, worse, a renamed narrowing option would go
+/// unseen. A bump of the cargo-mutants pin fails here until the tables are
+/// classified again. (A hidden option a release adds shows in neither
+/// `--help` nor the schema: only reading its source finds it.)
+#[test]
+fn e2e_mutants_option_tables_cover_the_pinned_tool() {
+    use panoptest::mutants_args::{ALIASES, CONFIG_KEYS, OPTIONS};
+    use std::collections::BTreeSet;
+
+    if !require_tool("cargo-mutants", &["cargo", "mutants", "--version"]) {
+        return;
+    }
+    let help = Command::new("cargo")
+        .args(["mutants", "--help"])
+        .env("CARGO_TERM_COLOR", "never")
+        .output()
+        .unwrap();
+    assert!(help.status.success(), "{help:?}");
+    let help = String::from_utf8(help.stdout).unwrap();
+    // Option lines are indented 2 (with a short name) or 6 spaces;
+    // descriptions sit deeper.
+    let listed: BTreeSet<(String, Option<char>, bool)> = help
+        .lines()
+        .filter(|line| {
+            let indent = line.len() - line.trim_start().len();
+            indent <= 6 && line.trim_start().starts_with('-')
+        })
+        .map(|line| {
+            let mut words = line.split_whitespace();
+            let mut first = words.next().unwrap();
+            let short = first.strip_suffix(',').map(|short| {
+                first = words.next().unwrap();
+                short.strip_prefix('-').unwrap().chars().next().unwrap()
+            });
+            let takes_value = words.next().is_some_and(|w| w.starts_with('<'));
+            (first.to_string(), short, takes_value)
+        })
+        .collect();
+    let table: BTreeSet<(String, Option<char>, bool)> = OPTIONS
+        .iter()
+        .filter(|o| !o.hidden)
+        .map(|o| (o.long.to_string(), o.short, o.takes_value))
+        .collect();
+    assert_eq!(table, listed, "`cargo mutants --help` and OPTIONS differ");
+
+    // clap reads every argument before `--version` acts, so the tool
+    // exits 0 only when it accepts each one. `true` serves as a value for
+    // every option probed here.
+    let accepts = |words: &[&str]| {
+        Command::new("cargo")
+            .arg("mutants")
+            .args(words)
+            .arg("--version")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    assert!(!accepts(&["--not-an-option"]), "the probe can refuse");
+    let hidden = OPTIONS
+        .iter()
+        .filter(|o| o.hidden)
+        .map(|o| (o.long, o.takes_value));
+    let aliases = ALIASES.iter().map(|(alias, long)| {
+        let opt = OPTIONS.iter().find(|o| o.long == *long).unwrap();
+        (*alias, opt.takes_value)
+    });
+    // `--help` shows a visible alias as `[aliases: name]`, without dashes,
+    // in the help block of the option it names: each must be in ALIASES,
+    // naming that option.
+    let mut option = None;
+    let mut visible_aliases = BTreeSet::new();
+    for line in help.lines() {
+        let indent = line.len() - line.trim_start().len();
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if indent <= 6 && line.trim_start().starts_with('-') {
+            option = words.iter().find(|w| w.starts_with("--")).copied();
+        }
+        if let Some(names) = line.trim().strip_prefix("[aliases: ") {
+            for name in names.trim_end_matches(']').split(", ") {
+                let alias = format!("--{name}");
+                let named = ALIASES
+                    .iter()
+                    .find(|(a, _)| *a == alias)
+                    .map(|(_, long)| *long);
+                assert_eq!(named, option, "{alias} under {option:?}");
+                visible_aliases.insert(alias);
+            }
+        }
+    }
+    assert!(!visible_aliases.is_empty(), "no `[aliases: …]` line found");
+    for (name, takes_value) in hidden.chain(aliases) {
+        assert!(
+            !listed.iter().any(|(long, _, _)| long == name),
+            "{name} is listed by --help"
+        );
+        let words: &[&str] = if takes_value {
+            &[name, "true"]
+        } else {
+            &[name]
+        };
+        assert!(accepts(words), "cargo mutants refuses {name}");
+    }
+
+    let schema = Command::new("cargo")
+        .args(["mutants", "--emit-schema", "config"])
+        .output()
+        .unwrap();
+    assert!(schema.status.success(), "{schema:?}");
+    let schema: serde_json::Value = serde_json::from_slice(&schema.stdout).unwrap();
+    let keys: BTreeSet<&str> = schema["properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let table: BTreeSet<&str> = CONFIG_KEYS.iter().map(|(key, _)| *key).collect();
+    assert_eq!(table, keys, "the config schema and CONFIG_KEYS differ");
+}
+
+/// Every entry in a metrics directory, decoded (one gzip member per run).
+fn ledger_entries(dir: &Scratch) -> Vec<serde_json::Value> {
+    use std::io::Read;
+    let mut entries = Vec::new();
+    for item in std::fs::read_dir(dir.path()).unwrap() {
+        let path = item.unwrap().path();
+        if !path.to_string_lossy().ends_with(".jsonl.gz") {
+            continue;
+        }
+        let mut text = String::new();
+        flate2::read::MultiGzDecoder::new(std::fs::File::open(&path).unwrap())
+            .read_to_string(&mut text)
+            .unwrap();
+        entries.extend(text.lines().map(|l| serde_json::from_str(l).unwrap()));
+    }
+    entries
+}
+
+/// Phase 1 of `assess`, end to end: a real sweep's ledger entry names
+/// each file it tested, with counts that sum to the verdict's, the file's
+/// content id, whether the sweep was complete, the tool's version, and
+/// what the run cost.
+#[test]
+fn e2e_metrics_record_per_file_results_and_timing() {
+    if !require_tool("cargo-mutants", &["cargo", "mutants", "--version"]) {
+        return;
+    }
+    let (scratch, metrics) = metrics_repo(
+        "e2e-metrics-per-file",
+        r#"[suite.mutants-sweep]
+cmd = ["cargo", "mutants"]
+parser = "mutants"
+expect = "all-caught"
+cwd = "crate"
+
+[suite.mutants-one]
+cmd = ["cargo", "mutants", "--re", "is_even"]
+parser = "mutants"
+expect = "all-caught"
+cwd = "crate"
+"#,
+    );
+    git::init_committed(scratch.path());
+    let env = metrics_env(&metrics);
+    let (code, json) = run_json_with(&scratch, &["run", "mutants-sweep", "--json"], &env);
+    assert_eq!(code, Some(0), "{json}");
+    let counts = json["verdict"]["counts"]["mutants"].clone();
+    let (code, json) = run_json_with(&scratch, &["run", "mutants-one", "--json"], &env);
+    assert_eq!(code, Some(0), "{json}");
+    // The jobs setting panoptest inherited reaches the entry.
+    let [metrics_on, metrics_dir] = env;
+    let two_jobs = [
+        metrics_on,
+        metrics_dir,
+        ("CARGO_MUTANTS_JOBS", std::ffi::OsStr::new("2")),
+    ];
+    let (code, json) = run_json_with(&scratch, &["run", "mutants-one", "--json"], &two_jobs);
+    assert_eq!(code, Some(0), "{json}");
+
+    let entries = ledger_entries(&metrics);
+    assert_eq!(entries.len(), 3, "{entries:?}");
+    let full = entries
+        .iter()
+        .find(|e| e["suite"] == "mutants-sweep")
+        .unwrap();
+    let sweep = &full["mutants"];
+    assert_eq!(sweep["completeness"], "complete", "{full}");
+    assert_eq!(sweep["cargo_mutants"], "27.1.0", "{full}");
+    assert_eq!(sweep["config"], "none", "the fixture has no mutants config");
+    let files = sweep["files"].as_object().unwrap();
+    assert_eq!(
+        files.keys().collect::<Vec<_>>(),
+        ["crate/src/lib.rs"],
+        "{full}"
+    );
+    let lib = &files["crate/src/lib.rs"];
+    for class in ["generated", "caught"] {
+        assert_eq!(lib[class], counts[class], "{class}: {full}");
+    }
+    assert!(sweep.get("unplaced").is_none(), "{full}");
+    let id = lib["id"].as_str().unwrap();
+    let head_id = Command::new("git")
+        .args(["rev-parse", "HEAD:crate/src/lib.rs"])
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    assert_eq!(id, String::from_utf8_lossy(&head_id.stdout).trim());
+    let timing = &full["timing"];
+    assert_eq!(timing["complete"], true, "{full}");
+    assert_eq!(timing["tested"], counts["generated"], "{full}");
+    // The jobs setting in force: the inherited environment's, else 1.
+    let jobs = std::env::var("CARGO_MUTANTS_JOBS")
+        .ok()
+        .and_then(|jobs| jobs.parse::<u64>().ok())
+        .unwrap_or(1);
+    assert_eq!(timing["jobs"], jobs, "{full}");
+    // What ran, so its cost can be pooled when read.
+    assert_eq!(timing["argv"], sweep["argv"], "{full}");
+    assert_eq!(timing["cwd"], "crate", "{full}");
+    assert_eq!(timing["config"], "none", "{full}");
+    assert_eq!(timing["nextest_config"], "none", "{full}");
+    assert_eq!(
+        timing["packages"]["both-colours"]["count"], counts["generated"],
+        "whose tests ran: {full}"
+    );
+    assert!(timing["wall_secs"].as_f64().unwrap() > 0.0, "{full}");
+    assert!(timing["baseline_secs"].as_f64().unwrap() > 0.0, "{full}");
+
+    // One named function: partial, and it says why. Run twice, the second
+    // time with two jobs inherited.
+    let ones: Vec<_> = entries
+        .iter()
+        .filter(|e| e["suite"] == "mutants-one")
+        .collect();
+    assert_eq!(ones.len(), 2, "{ones:?}");
+    for one in &ones {
+        assert_eq!(
+            one["mutants"]["completeness"],
+            serde_json::json!({ "partial": "--re" }),
+            "{one}"
+        );
+    }
+    let mut seen: Vec<u64> = ones
+        .iter()
+        .map(|e| e["timing"]["jobs"].as_u64().unwrap())
+        .collect();
+    seen.sort_unstable();
+    let mut expected = vec![jobs, 2];
+    expected.sort_unstable();
+    assert_eq!(seen, expected, "{ones:?}");
+}

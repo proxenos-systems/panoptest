@@ -45,6 +45,7 @@ use serde::{Deserialize, Serialize};
 use time::format_description::well_known::Rfc3339;
 use time::{Date, Duration, OffsetDateTime};
 
+use crate::mutants_args::{self, Completeness};
 use crate::parsers::ParseOutcome;
 use crate::provenance::{self, RunContext};
 use crate::store::{RunRecord, RunTarget};
@@ -269,40 +270,30 @@ fn digits_then_colon(bytes: &[u8], from: usize) -> Option<usize> {
 /// or column. A line in no recognised shape is kept verbatim.
 pub fn gap_id(prefix: &str, line: &str) -> String {
     match split_mutant(line) {
-        Some((file, _, description)) => {
-            let file = file.replace('\\', "/");
-            if prefix.is_empty() {
-                format!("{file}: {description}")
-            } else {
-                format!("{prefix}/{file}: {description}")
-            }
-        }
+        Some((file, _, description)) => format!("{}: {description}", mutant_path(prefix, file)),
         None => line.to_string(),
+    }
+}
+
+/// A mutant's file relative to the worktree: the workspace `prefix` joined
+/// to the path cargo-mutants printed, forward-slashed. Gap names and a
+/// sweep's per-file results both name files this way.
+fn mutant_path(prefix: &str, file: &str) -> String {
+    let file = file.replace('\\', "/");
+    if prefix.is_empty() {
+        file
+    } else {
+        format!("{prefix}/{file}")
     }
 }
 
 /// Where cargo-mutants will look for the workspace: its `-d`/`--dir` and
 /// `--manifest-path` options, up to the `--` that starts the test tool's
 /// own arguments.
-fn locate_args(argv: &[String]) -> (Option<&str>, Option<&str>) {
-    let mut dir = None;
-    let mut manifest = None;
-    let mut args = argv.iter().map(String::as_str);
-    while let Some(arg) = args.next() {
-        match arg {
-            "--" => break,
-            "-d" | "--dir" => dir = args.next(),
-            "--manifest-path" => manifest = args.next(),
-            _ => {
-                if let Some(value) = arg.strip_prefix("--dir=") {
-                    dir = Some(value);
-                } else if let Some(value) = arg.strip_prefix("--manifest-path=") {
-                    manifest = Some(value);
-                }
-            }
-        }
-    }
-    (dir, manifest)
+fn locate_args(argv: &[String]) -> (Option<String>, Option<String>) {
+    let args = mutants_args::parse(argv);
+    let value = |long: &str| args.value(long).map(str::to_string);
+    (value("--dir"), value("--manifest-path"))
 }
 
 /// `root` relative to `tree`, forward-slashed; `""` when they are the
@@ -326,6 +317,17 @@ pub fn workspace_prefix(
     env: &BTreeMap<String, String>,
     tree: &Path,
 ) -> Option<String> {
+    relative_prefix(&workspace_root(cwd, argv, env)?, &provenance::resolve(tree))
+}
+
+/// The cargo workspace root a mutants sweep will use, resolved: the
+/// directory cargo-mutants reports paths against and reads its
+/// `.cargo/mutants.toml` from. `None` when cargo cannot say.
+pub fn workspace_root(
+    cwd: &Path,
+    argv: &[String],
+    env: &BTreeMap<String, String>,
+) -> Option<PathBuf> {
     let (dir, manifest) = locate_args(argv);
     let from = match dir {
         Some(dir) => cwd.join(dir),
@@ -339,8 +341,7 @@ pub fn workspace_prefix(
     cmd.current_dir(&from).envs(env);
     let text = String::from_utf8(run_bounded(&mut cmd, None, QUERY_TIMEOUT)?).ok()?;
     let manifest_path = Path::new(text.trim_end());
-    let root = provenance::resolve(manifest_path.parent()?);
-    relative_prefix(&root, &provenance::resolve(tree))
+    Some(provenance::resolve(manifest_path.parent()?))
 }
 
 // ---- tree fingerprint ------------------------------------------------------
@@ -456,6 +457,13 @@ const SCOPE: [&str; 3] = ["--", ".", ":(exclude).panoptest"];
 /// `None` when any step fails — the closure it would have judged then
 /// reads `unverified`, never a guess.
 pub fn fingerprint(root: &Path) -> Option<String> {
+    fingerprint_ids(root).map(|(digest, _)| digest)
+}
+
+/// [`fingerprint`] with the content ids it was built from, keyed by path
+/// relative to `root`: the index's id, or the working tree's for a file
+/// that is modified or untracked (`deleted` and `dir` mark the rest).
+pub fn fingerprint_ids(root: &Path) -> Option<(String, BTreeMap<String, String>)> {
     let mut ids: BTreeMap<String, String> = BTreeMap::new();
     let staged = git_raw(
         root,
@@ -521,7 +529,14 @@ pub fn fingerprint(root: &Path) -> Option<String> {
         .flat_map(|(path, id)| format!("{path}\0{id}\n").into_bytes())
         .collect();
     let digest = git_raw(root, &["hash-object", "--stdin"], Some(listing))?;
-    Some(String::from_utf8(digest).ok()?.trim_end().to_string())
+    let digest = String::from_utf8(digest).ok()?.trim_end().to_string();
+    Some((digest, ids))
+}
+
+/// The content id git gives `bytes` (no filters, nothing written).
+fn bytes_id(root: &Path, bytes: Vec<u8>) -> Option<String> {
+    let out = git_raw(root, &["hash-object", "--stdin"], Some(bytes))?;
+    Some(String::from_utf8(out).ok()?.trim_end().to_string())
 }
 
 // ---- entries ---------------------------------------------------------------
@@ -551,6 +566,14 @@ pub struct Entry {
     /// (see [`observations_count`]) and its gaps could be named.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mutants: Option<Sweep>,
+    /// What a mutants run cost. On the entry, not the sweep, so a run
+    /// killed by its suite timeout — which has no sweep — still records it.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub timing: Option<Timing>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -561,7 +584,7 @@ pub struct EntryGit {
     pub dirty: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Sweep {
     /// The templated argv: with the suite name, the sweep's *scope*.
     pub argv: Vec<String>,
@@ -585,18 +608,274 @@ pub struct Sweep {
     /// catch where the gap was last missed (see [`ClosureKind::Closed`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub caught_at: BTreeMap<String, Vec<String>>,
+    /// Each file the sweep tested, named as gap names name it, with its
+    /// counts and its content id when the sweep started.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub files: BTreeMap<String, FileResult>,
+    /// Mutant lines in no recognised `path:line:col:` shape, counted so
+    /// the per-file counts always sum to the verdict's.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "FileCounts::is_zero"
+    )]
+    pub unplaced: FileCounts,
+    /// Whether the sweep tested every mutant its suite's definition
+    /// generates in each file it tested ([`mutants_args::completeness`]).
+    /// `None`: recorded before this was, or by a later release in a form
+    /// this one does not know — never read as complete.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub completeness: Option<Completeness>,
+    /// The cargo-mutants version that ran it (`outcomes.json`).
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cargo_mutants: Option<String>,
+    /// The effective mutants config file's content id, `none` when there
+    /// was none; it is part of the sweep's comparison key.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub config: Option<String>,
+}
+
+/// How many mutants had each outcome.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileCounts {
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub generated: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub caught: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub missed: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unviable: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub timeout: u64,
+}
+
+impl FileCounts {
+    pub fn is_zero(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn add(&mut self, outcome: Outcome) {
+        self.generated += 1;
+        *match outcome {
+            Outcome::Caught => &mut self.caught,
+            Outcome::Missed => &mut self.missed,
+            Outcome::Unviable => &mut self.unviable,
+            Outcome::Timeout => &mut self.timeout,
+        } += 1;
+    }
+}
+
+#[derive(Copy, Clone)]
+enum Outcome {
+    Caught,
+    Missed,
+    Unviable,
+    Timeout,
+}
+
+/// One file's results in one sweep.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileResult {
+    #[serde(flatten)]
+    pub counts: FileCounts,
+    /// The file's content id when the sweep started (the fingerprint's id
+    /// for it). `None` when there is none to give: the file is outside the
+    /// config root or ignored by git, or the fingerprint failed (no git, a
+    /// path git cannot name) — never read it as "unchanged".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+}
+
+/// What a mutants run cost, for estimating the next one. Never evidence:
+/// no verdict reads it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Timing {
+    /// The templated argv, as the run record has it. What the run tested,
+    /// and with which tests, is read from it when costs are pooled: the
+    /// pools are not fixed here, so a later reading loses nothing.
+    pub argv: Vec<String>,
+    /// The run's working directory relative to the worktree root, as file
+    /// paths and gap names are: forward-slashed, `""` at the root; `None`
+    /// outside the worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// The effective mutants config's content id, `none` for no file;
+    /// `None` when it could not be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<String>,
+    /// The content id of nextest's config in the workspace root
+    /// (`.config/nextest.toml`), `none` for no file; `None` when it could
+    /// not be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nextest_config: Option<String>,
+    /// The jobs setting in force; `None` when it could not be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jobs: Option<u32>,
+    /// The tool's wall time, as the run record has it.
+    pub wall_secs: f64,
+    /// The baseline's build and test seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_secs: Option<f64>,
+    /// Mutants with an outcome in `outcomes.json`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tested: Option<u64>,
+    /// By outcome (`CaughtMutant`, `MissedMutant`, `Unviable`, `Timeout`,
+    /// as cargo-mutants names them): how many, and their summed phase
+    /// seconds. Sums, so sweeps pool; each is child wall time under
+    /// whatever contention the jobs setting made.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub outcomes: BTreeMap<String, OutcomeTime>,
+    /// By package, as `outcomes.json` names each mutant's: how many were
+    /// tested and their summed seconds. By default cargo-mutants runs the
+    /// mutated package's tests, so this says whose tests ran when the argv
+    /// cannot (an `--in-diff` or `--re` sweep).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub packages: BTreeMap<String, OutcomeTime>,
+    /// The run finished with observations that count; `false` for one
+    /// killed by its timeout or broken before its results were readable.
+    pub complete: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OutcomeTime {
+    pub count: u64,
+    pub secs: f64,
 }
 
 fn is_false(value: &bool) -> bool {
     !*value
 }
 
-/// What a mutants run measured before its tool started.
+/// Read an experimental field, or its default when it does not read. A
+/// later release may reshape one, and every worktree shares one ledger, so
+/// mixed binaries are normal: the field is dropped, never the entry, whose
+/// gap lists still count.
+fn lenient<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
+/// What a mutants run measured before its tool started ([`sweep_prep`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SweepPrep {
     /// [`workspace_prefix`]; `None` = gaps cannot be named.
     pub prefix: Option<String>,
     pub tree: Option<String>,
+    /// [`fingerprint_ids`]: content ids by path relative to the config root.
+    pub ids: BTreeMap<String, String>,
+    /// The suite's working directory relative to the worktree root
+    /// ([`Timing::cwd`]).
+    pub cwd: Option<String>,
+    /// The config root relative to the worktree root, forward-slashed;
+    /// `None` when it cannot be placed, and no file then has an id.
+    pub root_offset: Option<String>,
+    /// The effective mutants config's content id; `none` for no file.
+    pub config: Option<String>,
+    /// `.config/nextest.toml`'s content id; `none` for no file.
+    pub nextest_config: Option<String>,
+    pub completeness: Option<Completeness>,
+    /// [`mutants_args::jobs`].
+    pub jobs: Option<u32>,
+}
+
+impl SweepPrep {
+    /// The content id of `path` (named as gap names name files) when the
+    /// sweep started; `None` when there is none (see [`FileResult::id`]).
+    fn content_id(&self, path: &str) -> Option<String> {
+        let offset = self.root_offset.as_deref()?;
+        let key = if offset.is_empty() {
+            path
+        } else {
+            path.strip_prefix(offset)?.strip_prefix('/')?
+        };
+        self.ids.get(key).cloned()
+    }
+}
+
+/// Measure, before a mutants run's tool starts, everything its entry
+/// needs: the workspace prefix gaps are named by, the tree's content and
+/// each file's, how the argv and the config file scope the sweep, and the
+/// jobs setting. `tree` is the worktree root, `config_root` the registry's
+/// root; `inherited_jobs` is `CARGO_MUTANTS_JOBS` as panoptest inherited
+/// it. Every query is bounded; a failed one leaves its field empty.
+pub fn sweep_prep(
+    cwd: &Path,
+    argv: &[String],
+    env: &BTreeMap<String, String>,
+    tree: &Path,
+    config_root: &Path,
+    inherited_jobs: Option<&str>,
+) -> SweepPrep {
+    let tree = provenance::resolve(tree);
+    let workspace = workspace_root(cwd, argv, env);
+    let (digest, ids) = fingerprint_ids(config_root).unzip();
+    let args = mutants_args::parse(argv);
+    let (config, completeness) = match &workspace {
+        Some(root) => {
+            let path = mutants_args::config_path(&args, cwd, root);
+            let (config, bytes) = mutants_args::Config::load(path.as_deref());
+            let id = match config {
+                mutants_args::Config::Absent => Some("none".to_string()),
+                _ => bytes.and_then(|bytes| bytes_id(config_root, bytes)),
+            };
+            (id, Some(mutants_args::completeness(&args, &config)))
+        }
+        None => (None, None),
+    };
+    let nextest_config = workspace
+        .as_deref()
+        .and_then(|root| config_file_id(&root.join(".config").join("nextest.toml"), config_root));
+    SweepPrep {
+        prefix: workspace
+            .as_deref()
+            .and_then(|root| relative_prefix(root, &tree)),
+        tree: digest,
+        ids: ids.unwrap_or_default(),
+        root_offset: relative_prefix(&provenance::resolve(config_root), &tree),
+        cwd: relative_prefix(&provenance::resolve(cwd), &tree),
+        jobs: mutants_args::jobs(&args, env, inherited_jobs),
+        config,
+        nextest_config,
+        completeness,
+    }
+}
+
+/// A small config file's content id: `none` when there is no file, `None`
+/// when it cannot be read (not a regular file, or over
+/// [`mutants_args::MAX_CONFIG_BYTES`]) or hashed.
+fn config_file_id(path: &Path, git_root: &Path) -> Option<String> {
+    if matches!(path.try_exists(), Ok(false)) {
+        return Some("none".to_string());
+    }
+    bytes_id(
+        git_root,
+        crate::regular_file::read(path, mutants_args::MAX_CONFIG_BYTES)?,
+    )
 }
 
 /// Whether a sweep's missed and caught lists are complete enough to count:
@@ -651,6 +930,7 @@ pub fn entry_for(
     parser: &str,
     outcome: &ParseOutcome,
     prep: Option<&SweepPrep>,
+    outcomes: Option<&Outcomes>,
     ever_missed: &BTreeSet<String>,
 ) -> Option<Entry> {
     let verdict = record.verdict.as_ref()?;
@@ -659,29 +939,68 @@ pub fn entry_for(
     let RunTarget::Suite { name, argv, .. } = &record.target else {
         return None;
     };
+    let counts = observations_count(verdict.kind, verdict.reason);
     let mutants = match (outcome, prep) {
         (
-            ParseOutcome::Mutants { caught, missed, .. },
-            Some(SweepPrep {
-                prefix: Some(prefix),
-                tree,
-            }),
-        ) if observations_count(verdict.kind, verdict.reason) => {
+            ParseOutcome::Mutants {
+                caught,
+                missed,
+                unviable,
+                timed_out,
+                ..
+            },
+            Some(
+                prep @ SweepPrep {
+                    prefix: Some(prefix),
+                    ..
+                },
+            ),
+        ) if counts => {
+            let (files, unplaced) = per_file(
+                prefix,
+                prep,
+                [
+                    (caught, Outcome::Caught),
+                    (missed, Outcome::Missed),
+                    (unviable, Outcome::Unviable),
+                    (timed_out, Outcome::Timeout),
+                ],
+            );
             let (missed, missed_at) = tally(prefix, missed.iter());
             let (caught, caught_at) = tally(prefix, caught.iter());
             let keep = |gap: &String| ever_missed.contains(gap) || missed.contains_key(gap);
             Some(Sweep {
                 argv: argv.clone(),
-                tree: tree.clone(),
+                tree: prep.tree.clone(),
                 baseline_skipped: baseline_skipped(argv),
                 caught: caught.into_iter().filter(|(gap, _)| keep(gap)).collect(),
                 caught_at: caught_at.into_iter().filter(|(gap, _)| keep(gap)).collect(),
                 missed,
                 missed_at,
+                files,
+                unplaced,
+                completeness: prep.completeness.clone(),
+                cargo_mutants: outcomes.and_then(|o| o.version.clone()),
+                config: prep.config.clone(),
             })
         }
         _ => None,
     };
+    let timing = prep.and_then(|prep| {
+        Some(Timing {
+            argv: argv.clone(),
+            cwd: prep.cwd.clone(),
+            config: prep.config.clone(),
+            nextest_config: prep.nextest_config.clone(),
+            jobs: prep.jobs,
+            wall_secs: record.duration_secs?,
+            baseline_secs: outcomes.and_then(|o| o.baseline_secs),
+            tested: outcomes.map(|o| o.tested),
+            outcomes: outcomes.map(|o| o.by_summary.clone()).unwrap_or_default(),
+            packages: outcomes.map(|o| o.by_package.clone()).unwrap_or_default(),
+            complete: counts,
+        })
+    });
     Some(Entry {
         v: ENTRY_VERSION,
         repo: repo_key(context),
@@ -699,7 +1018,139 @@ pub fn entry_for(
             dirty: git.dirty,
         }),
         mutants,
+        timing,
     })
+}
+
+/// Each file's counts from the four outcome lists, with its content id,
+/// and the lines no file could be read from.
+fn per_file(
+    prefix: &str,
+    prep: &SweepPrep,
+    lists: [(&Vec<String>, Outcome); 4],
+) -> (BTreeMap<String, FileResult>, FileCounts) {
+    let mut files: BTreeMap<String, FileResult> = BTreeMap::new();
+    let mut unplaced = FileCounts::default();
+    for (lines, outcome) in lists {
+        for line in lines {
+            match split_mutant(line) {
+                Some((file, _, _)) => files
+                    .entry(mutant_path(prefix, file))
+                    .or_default()
+                    .counts
+                    .add(outcome),
+                None => unplaced.add(outcome),
+            }
+        }
+    }
+    for (path, result) in &mut files {
+        result.id = prep.content_id(path);
+    }
+    (files, unplaced)
+}
+
+/// What the ledger reads from cargo-mutants' `outcomes.json`: the tool's
+/// version, the baseline's seconds, and for the tested mutants a count and
+/// summed seconds by outcome and by package. Read after the verdict is
+/// decided, and never part of it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Outcomes {
+    pub version: Option<String>,
+    pub baseline_secs: Option<f64>,
+    /// Mutant scenarios with an outcome.
+    pub tested: u64,
+    pub by_summary: BTreeMap<String, OutcomeTime>,
+    pub by_package: BTreeMap<String, OutcomeTime>,
+}
+
+#[derive(Deserialize)]
+struct OutcomesFile {
+    #[serde(default)]
+    cargo_mutants_version: Option<String>,
+    #[serde(default)]
+    outcomes: Vec<ScenarioOutcome>,
+}
+
+#[derive(Deserialize)]
+struct ScenarioOutcome {
+    scenario: Scenario,
+    summary: String,
+    #[serde(default)]
+    phase_results: Vec<PhaseResult>,
+}
+
+/// `"Baseline"`, or `{"Mutant": {…}}`, of whose detail the ledger reads
+/// only the package. The `Mutant` key alone makes a tested mutant: a
+/// detail that does not read (a later release may reshape it) loses its
+/// package, never the mutant's count.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Scenario {
+    Named(String),
+    Mutant {
+        #[serde(rename = "Mutant", deserialize_with = "lenient")]
+        mutant: MutantScenario,
+    },
+    /// A scenario shape the pinned tool never writes: neither baseline nor
+    /// a tested mutant.
+    Other(serde::de::IgnoredAny),
+}
+
+#[derive(Default, Deserialize)]
+struct MutantScenario {
+    /// `""` when absent or unreadable.
+    #[serde(default, deserialize_with = "lenient")]
+    package: String,
+}
+
+#[derive(Deserialize)]
+struct PhaseResult {
+    #[serde(default)]
+    duration: f64,
+}
+
+/// Read `outcomes.json`; `None` when it is missing (a sweep that generated
+/// nothing writes none) or cannot be read. The run's timing is then kept
+/// without the detail this file gives; never an error.
+pub fn read_outcomes(path: &Path) -> Option<Outcomes> {
+    read_outcomes_capped(path, MAX_OUTCOMES_BYTES)
+}
+
+/// The most of an `outcomes.json` read: 256 MiB, about ten times a sweep of
+/// 12k mutants. A larger file is cut there and does not parse.
+const MAX_OUTCOMES_BYTES: u64 = 1 << 28;
+
+/// [`read_outcomes`], streamed from a regular file and cut at `cap` bytes:
+/// it is read after the run, outside its timeout, so a named pipe or a
+/// device in its place must not hang it.
+fn read_outcomes_capped(path: &Path, cap: u64) -> Option<Outcomes> {
+    let reader = std::io::BufReader::new(crate::regular_file::open(path)?.take(cap));
+    let file: OutcomesFile = serde_json::from_reader(reader).ok()?;
+    let mut outcomes = Outcomes {
+        version: file.cargo_mutants_version,
+        ..Outcomes::default()
+    };
+    for scenario in file.outcomes {
+        let secs: f64 = scenario.phase_results.iter().map(|p| p.duration).sum();
+        match scenario.scenario {
+            Scenario::Named(name) if name == "Baseline" => {
+                *outcomes.baseline_secs.get_or_insert(0.0) += secs;
+            }
+            Scenario::Named(_) => {}
+            Scenario::Mutant { mutant } => {
+                outcomes.tested += 1;
+                for time in [
+                    outcomes.by_summary.entry(scenario.summary).or_default(),
+                    outcomes.by_package.entry(mutant.package).or_default(),
+                ] {
+                    time.count += 1;
+                    time.secs += secs;
+                }
+            }
+            Scenario::Other(_) => {}
+        }
+    }
+    Some(outcomes)
 }
 
 fn kind_str(kind: VerdictKind) -> &'static str {
@@ -1163,6 +1614,7 @@ pub fn record(
     parser: &str,
     outcome: &ParseOutcome,
     prep: Option<&SweepPrep>,
+    run_dir: &Path,
 ) -> Result<(), String> {
     let ever = match (outcome, record.context.as_ref()) {
         (ParseOutcome::Mutants { .. }, Some(context)) => {
@@ -1172,7 +1624,9 @@ pub fn record(
         }
         _ => BTreeSet::new(),
     };
-    let Some(entry) = entry_for(record, parser, outcome, prep, &ever) else {
+    let outcomes =
+        prep.and_then(|_| read_outcomes(&crate::parsers::mutants::outcomes_path(run_dir)));
+    let Some(entry) = entry_for(record, parser, outcome, prep, outcomes.as_ref(), &ever) else {
         return Ok(());
     };
     let now = OffsetDateTime::now_utc();
@@ -1656,7 +2110,9 @@ mod tests {
                 caught: BTreeMap::new(),
                 missed_at: BTreeMap::new(),
                 caught_at: BTreeMap::new(),
+                ..Sweep::default()
             }),
+            timing: None,
         }
     }
 
@@ -1762,15 +2218,15 @@ mod tests {
         assert_eq!(locate_args(&argv(&["cargo", "mutants"])), (None, None));
         assert_eq!(
             locate_args(&argv(&["cargo", "mutants", "-d", "a"])),
-            (Some("a"), None)
+            (Some("a".to_string()), None)
         );
         assert_eq!(
             locate_args(&argv(&["cargo", "mutants", "--dir", "b"])),
-            (Some("b"), None)
+            (Some("b".to_string()), None)
         );
         assert_eq!(
             locate_args(&argv(&["cargo", "mutants", "--dir=c"])),
-            (Some("c"), None)
+            (Some("c".to_string()), None)
         );
         assert_eq!(
             locate_args(&argv(&[
@@ -1779,14 +2235,34 @@ mod tests {
                 "--manifest-path",
                 "m/Cargo.toml"
             ])),
-            (None, Some("m/Cargo.toml"))
+            (None, Some("m/Cargo.toml".to_string()))
         );
         assert_eq!(
             locate_args(&argv(&["cargo", "mutants", "--manifest-path=n/Cargo.toml"])),
-            (None, Some("n/Cargo.toml"))
+            (None, Some("n/Cargo.toml".to_string()))
         );
         assert_eq!(
             locate_args(&argv(&["cargo", "mutants", "--", "-d", "q"])),
+            (None, None)
+        );
+        // Every spelling cargo-mutants accepts: a misread `-d` reads the
+        // wrong workspace's config, and can call a narrowed sweep complete.
+        for spelling in ["-de", "-d=e", "--dir=e"] {
+            assert_eq!(
+                locate_args(&argv(&["cargo", "mutants", spelling])),
+                (Some("e".to_string()), None),
+                "{spelling}"
+            );
+        }
+        assert_eq!(
+            locate_args(&argv(&["cargo", "mutants", "-d", "a", "-d", "z"])),
+            (Some("z".to_string()), None),
+            "the last one wins"
+        );
+        // A command that is not `… mutants …` (a wrapper script, a cargo
+        // alias): its arguments are its own, not cargo-mutants'.
+        assert_eq!(
+            locate_args(&argv(&["scripts/sweep.sh", "-d", "x"])),
             (None, None)
         );
     }
@@ -2067,6 +2543,7 @@ mod tests {
             },
             caught: caught.iter().map(|s| s.to_string()).collect(),
             missed: missed.iter().map(|s| s.to_string()).collect(),
+            unviable: Vec::new(),
             timed_out: Vec::new(),
         }
     }
@@ -2110,9 +2587,10 @@ mod tests {
         let prep = SweepPrep {
             prefix: Some("crate".to_string()),
             tree: Some("t".to_string()),
+            ..SweepPrep::default()
         };
         let ever = BTreeSet::from(["crate/src/a.rs: caught once missed".to_string()]);
-        let entry = entry_for(&record, "mutants", &outcome, Some(&prep), &ever).unwrap();
+        let entry = entry_for(&record, "mutants", &outcome, Some(&prep), None, &ever).unwrap();
         assert_eq!(entry.repo, REPO);
         assert_eq!(entry.run_id, "r1");
         assert_eq!(entry.parent_run_id.as_deref(), Some("g1"));
@@ -2154,15 +2632,16 @@ mod tests {
         let named = SweepPrep {
             prefix: Some(String::new()),
             tree: None,
+            ..SweepPrep::default()
         };
         let unnamed = SweepPrep::default();
         let ever = BTreeSet::new();
         // Gaps cannot be named, or no sweep was prepared: the run still
         // counts, its observations do not.
-        let entry = entry_for(&record, "mutants", &outcome, Some(&unnamed), &ever).unwrap();
+        let entry = entry_for(&record, "mutants", &outcome, Some(&unnamed), None, &ever).unwrap();
         assert_eq!(entry.mutants, None);
         assert_eq!(
-            entry_for(&record, "mutants", &outcome, None, &ever)
+            entry_for(&record, "mutants", &outcome, None, None, &ever)
                 .unwrap()
                 .mutants,
             None
@@ -2175,6 +2654,7 @@ mod tests {
             "mutants",
             &zero,
             Some(&named),
+            None,
             &ever,
         )
         .unwrap();
@@ -2185,13 +2665,13 @@ mod tests {
         let mut running = record.clone();
         running.verdict = None;
         assert_eq!(
-            entry_for(&running, "mutants", &outcome, Some(&named), &ever),
+            entry_for(&running, "mutants", &outcome, Some(&named), None, &ever),
             None
         );
         let mut unstamped = record.clone();
         unstamped.finished = None;
         assert_eq!(
-            entry_for(&unstamped, "mutants", &outcome, Some(&named), &ever),
+            entry_for(&unstamped, "mutants", &outcome, Some(&named), None, &ever),
             None
         );
         let mut gate = record.clone();
@@ -2200,7 +2680,7 @@ mod tests {
             members: Vec::new(),
         };
         assert_eq!(
-            entry_for(&gate, "mutants", &outcome, Some(&named), &ever),
+            entry_for(&gate, "mutants", &outcome, Some(&named), None, &ever),
             None
         );
     }
@@ -2218,6 +2698,454 @@ mod tests {
         let json = serde_json::to_string(&skipped).unwrap();
         assert!(json.contains("\"baseline_skipped\":true"), "{json}");
         assert_eq!(serde_json::from_str::<Entry>(&json).unwrap(), skipped);
+    }
+
+    /// The per-file fields and the timing are additive: an entry without
+    /// them writes none of their names (so a ledger stays the size it
+    /// was), and one with them reads back whole.
+    #[test]
+    fn per_file_results_and_timing_round_trip_and_omit_their_defaults() {
+        let entry = observe(sweep(1, "s"), None, &[("g", 1)], &[]);
+        let json = serde_json::to_string(&entry).unwrap();
+        for name in [
+            "timing",
+            "files",
+            "unplaced",
+            "completeness",
+            "cargo_mutants",
+            "\"config\"",
+        ] {
+            assert!(!json.contains(name), "{name}: {json}");
+        }
+        let mut full = entry;
+        let sweep = full.mutants.as_mut().unwrap();
+        sweep.files = BTreeMap::from([(
+            "src/a.rs".to_string(),
+            FileResult {
+                counts: FileCounts {
+                    generated: 3,
+                    caught: 2,
+                    missed: 1,
+                    ..FileCounts::default()
+                },
+                id: Some("blob".to_string()),
+            },
+        )]);
+        sweep.unplaced = FileCounts {
+            generated: 1,
+            unviable: 1,
+            ..FileCounts::default()
+        };
+        sweep.completeness = Some(Completeness::Partial("--in-diff".to_string()));
+        sweep.cargo_mutants = Some("27.1.0".to_string());
+        sweep.config = Some("none".to_string());
+        full.timing = Some(Timing {
+            argv: vec!["cargo".to_string(), "mutants".to_string()],
+            cwd: Some("crate".to_string()),
+            config: Some("none".to_string()),
+            nextest_config: Some("blob-n".to_string()),
+            jobs: Some(4),
+            wall_secs: 61.5,
+            baseline_secs: Some(2.25),
+            tested: Some(3),
+            outcomes: BTreeMap::from([(
+                "CaughtMutant".to_string(),
+                OutcomeTime {
+                    count: 2,
+                    secs: 3.5,
+                },
+            )]),
+            packages: BTreeMap::from([(
+                "core".to_string(),
+                OutcomeTime {
+                    count: 2,
+                    secs: 3.5,
+                },
+            )]),
+            complete: true,
+        });
+        let json = serde_json::to_string(&full).unwrap();
+        assert!(
+            json.contains(
+                "\"src/a.rs\":{\"generated\":3,\"caught\":2,\"missed\":1,\"id\":\"blob\"}"
+            ),
+            "zero counts are left out of a file's record: {json}"
+        );
+        assert!(
+            json.contains("\"completeness\":{\"partial\":\"--in-diff\"}"),
+            "{json}"
+        );
+        assert_eq!(serde_json::from_str::<Entry>(&json).unwrap(), full);
+        full.mutants.as_mut().unwrap().completeness = Some(Completeness::Complete);
+        let json = serde_json::to_string(&full).unwrap();
+        assert!(json.contains("\"completeness\":\"complete\""), "{json}");
+    }
+
+    fn outcome_lists(
+        caught: &[&str],
+        missed: &[&str],
+        unviable: &[&str],
+        timed_out: &[&str],
+    ) -> ParseOutcome {
+        let lines = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let n = |l: &[&str]| l.len() as u64;
+        ParseOutcome::Mutants {
+            counts: MutantCounts {
+                generated: n(caught) + n(missed) + n(unviable) + n(timed_out),
+                caught: n(caught),
+                missed: n(missed),
+                unviable: n(unviable),
+                timeout: n(timed_out),
+            },
+            caught: lines(caught),
+            missed: lines(missed),
+            unviable: lines(unviable),
+            timed_out: lines(timed_out),
+        }
+    }
+
+    /// Gate M4's standing half: every outcome line lands in exactly one
+    /// file's counts or in `unplaced`, so the per-file counts sum to the
+    /// verdict's, class by class.
+    #[test]
+    fn per_file_counts_sum_to_the_verdict_s() {
+        let outcome = outcome_lists(
+            &["src/a.rs:1:1: c1", "src/b.rs:1:1: c2", "src/a.rs:2:1: c3"],
+            &["src/a.rs:3:1: m1"],
+            &["src\\b.rs:4:1: u1", "no position here"],
+            &["src/b.rs:5:1: t1"],
+        );
+        let record = finished_record(&outcome, 3);
+        let prep = SweepPrep {
+            prefix: Some("crate".to_string()),
+            root_offset: Some(String::new()),
+            ids: BTreeMap::from([
+                ("crate/src/a.rs".to_string(), "id-a".to_string()),
+                ("crate/src/b.rs".to_string(), "id-b".to_string()),
+            ]),
+            ..SweepPrep::default()
+        };
+        let entry = entry_for(
+            &record,
+            "mutants",
+            &outcome,
+            Some(&prep),
+            None,
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        let sweep = entry.mutants.unwrap();
+        let a = &sweep.files["crate/src/a.rs"];
+        let b = &sweep.files["crate/src/b.rs"];
+        assert_eq!(
+            sweep.files.len(),
+            2,
+            "a Windows separator names the same file"
+        );
+        assert_eq!(
+            (a.counts.generated, a.counts.caught, a.counts.missed),
+            (3, 2, 1)
+        );
+        assert_eq!(
+            (b.counts.caught, b.counts.unviable, b.counts.timeout),
+            (1, 1, 1)
+        );
+        assert_eq!(a.id.as_deref(), Some("id-a"));
+        assert_eq!(b.id.as_deref(), Some("id-b"));
+        assert_eq!(
+            sweep.unplaced,
+            FileCounts {
+                generated: 1,
+                unviable: 1,
+                ..FileCounts::default()
+            }
+        );
+        let ParseOutcome::Mutants { counts, .. } = &outcome else {
+            unreachable!()
+        };
+        let mut sum = sweep.unplaced;
+        for file in sweep.files.values() {
+            sum.generated += file.counts.generated;
+            sum.caught += file.counts.caught;
+            sum.missed += file.counts.missed;
+            sum.unviable += file.counts.unviable;
+            sum.timeout += file.counts.timeout;
+        }
+        assert_eq!(
+            (
+                sum.generated,
+                sum.caught,
+                sum.missed,
+                sum.unviable,
+                sum.timeout
+            ),
+            (
+                counts.generated,
+                counts.caught,
+                counts.missed,
+                counts.unviable,
+                counts.timeout
+            )
+        );
+    }
+
+    /// Gap names and per-file results are relative to the worktree; the
+    /// fingerprint's ids to the config root. A config root below the
+    /// worktree strips its offset; a file outside it has no id.
+    #[test]
+    fn content_ids_join_through_the_config_root_offset() {
+        let prep = |offset: Option<&str>| SweepPrep {
+            root_offset: offset.map(str::to_string),
+            ids: BTreeMap::from([("src/a.rs".to_string(), "id-a".to_string())]),
+            ..SweepPrep::default()
+        };
+        assert_eq!(
+            prep(Some("")).content_id("src/a.rs").as_deref(),
+            Some("id-a")
+        );
+        assert_eq!(
+            prep(Some("sub")).content_id("sub/src/a.rs").as_deref(),
+            Some("id-a")
+        );
+        assert_eq!(prep(Some("sub")).content_id("other/src/a.rs"), None);
+        assert_eq!(
+            prep(Some("sub")).content_id("subx/src/a.rs"),
+            None,
+            "a sibling with the same prefix is outside"
+        );
+        assert_eq!(prep(None).content_id("src/a.rs"), None);
+    }
+
+    /// Every prepared mutants run records its cost, whether or not its
+    /// observations count; one that did not finish is marked incomplete
+    /// and writes no sweep.
+    #[test]
+    fn timing_is_kept_for_every_prepared_run() {
+        let outcome = outcome_lists(&["src/a.rs:1:1: c"], &[], &[], &[]);
+        let prep = SweepPrep {
+            prefix: Some(String::new()),
+            cwd: Some("crate".to_string()),
+            config: Some("c1".to_string()),
+            nextest_config: Some("none".to_string()),
+            jobs: Some(8),
+            ..SweepPrep::default()
+        };
+        let ever = BTreeSet::new();
+        let read = Outcomes {
+            version: Some("27.1.0".to_string()),
+            baseline_secs: Some(1.5),
+            tested: 1,
+            by_summary: BTreeMap::from([(
+                "CaughtMutant".to_string(),
+                OutcomeTime {
+                    count: 1,
+                    secs: 0.5,
+                },
+            )]),
+            by_package: BTreeMap::from([(
+                "core".to_string(),
+                OutcomeTime {
+                    count: 1,
+                    secs: 0.5,
+                },
+            )]),
+        };
+        let entry = entry_for(
+            &finished_record(&outcome, 0),
+            "mutants",
+            &outcome,
+            Some(&prep),
+            Some(&read),
+            &ever,
+        )
+        .unwrap();
+        let timing = entry.timing.unwrap();
+        // What ran, so costs can be pooled when read.
+        assert_eq!(timing.argv, ["cargo", "mutants"]);
+        assert_eq!(
+            timing.cwd.as_deref(),
+            Some("crate"),
+            "the prep's, worktree-relative"
+        );
+        assert_eq!(timing.config.as_deref(), Some("c1"));
+        assert_eq!(timing.nextest_config.as_deref(), Some("none"));
+        assert_eq!(timing.jobs, Some(8));
+        assert_eq!(timing.wall_secs, 60.0);
+        assert_eq!(timing.baseline_secs, Some(1.5));
+        assert_eq!(timing.tested, Some(1));
+        assert_eq!(timing.outcomes, read.by_summary);
+        assert_eq!(timing.packages, read.by_package);
+        assert!(timing.complete);
+        assert_eq!(
+            entry.mutants.unwrap().cargo_mutants.as_deref(),
+            Some("27.1.0")
+        );
+
+        // No outcomes.json: the cost is still recorded, without detail.
+        let entry = entry_for(
+            &finished_record(&outcome, 0),
+            "mutants",
+            &outcome,
+            Some(&prep),
+            None,
+            &ever,
+        )
+        .unwrap();
+        let timing = entry.timing.unwrap();
+        assert_eq!((timing.tested, timing.baseline_secs), (None, None));
+        assert!(timing.outcomes.is_empty());
+        assert!(timing.packages.is_empty());
+        assert_eq!(entry.mutants.unwrap().cargo_mutants, None);
+
+        // Killed by the suite timeout: timing, marked incomplete; no sweep.
+        let killed = ParseOutcome::Broken(Reason::Timeout);
+        let entry = entry_for(
+            &finished_record(&killed, 0),
+            "mutants",
+            &killed,
+            Some(&prep),
+            Some(&read),
+            &ever,
+        )
+        .unwrap();
+        assert_eq!(entry.reason.as_deref(), Some("timeout"));
+        assert_eq!(entry.mutants, None);
+        let timing = entry.timing.unwrap();
+        assert!(!timing.complete);
+        assert_eq!(timing.tested, Some(1));
+
+        // Not a prepared mutants run: no timing.
+        let entry = entry_for(
+            &finished_record(&outcome, 0),
+            "mutants",
+            &outcome,
+            None,
+            Some(&read),
+            &ever,
+        )
+        .unwrap();
+        assert_eq!(entry.timing, None);
+    }
+
+    /// A real capture's `outcomes.json`: the version, the baseline's
+    /// seconds, and per outcome a count and summed seconds.
+    #[test]
+    fn outcomes_json_gives_the_version_and_the_time_per_outcome() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mutants");
+        let read = read_outcomes(&fixtures.join("all-caught/outcomes.json")).unwrap();
+        assert_eq!(read.version.as_deref(), Some("27.1.0"));
+        assert_eq!(read.tested, 7);
+        let caught = read.by_summary["CaughtMutant"];
+        assert_eq!(caught.count, 7);
+        assert_eq!(read.by_package["both-colours"], caught, "one package");
+        assert!(caught.secs > 0.0);
+        assert_eq!(read.by_summary.len(), 1);
+        // 0.162000542 build + 0.493744625 test, as captured.
+        let baseline = read.baseline_secs.unwrap();
+        assert!((baseline - 0.655745167).abs() < 1e-9, "{baseline}");
+        let missed = read_outcomes(&fixtures.join("missed/outcomes.json")).unwrap();
+        assert_eq!(missed.by_summary["MissedMutant"].count, 7);
+        // The zero-mutants capture writes none: no timing detail, no error.
+        assert_eq!(
+            read_outcomes(&fixtures.join("zero-mutants/outcomes.json")),
+            None
+        );
+        // A sweep killed at its suite timeout leaves the outcomes it had
+        // reached, still readable.
+        let killed = read_outcomes(&fixtures.join("killed/outcomes.json")).unwrap();
+        assert_eq!(killed.version.as_deref(), Some("27.1.0"));
+        assert_eq!(killed.tested, 5);
+        assert_eq!(killed.by_summary["CaughtMutant"].count, 5);
+        assert_eq!(killed.by_package["both-colours"].count, 5);
+        assert!(killed.baseline_secs.unwrap() > 0.0);
+    }
+
+    /// `outcomes.json` is read after the run, outside its timeout: only a
+    /// regular file, and no more of it than the cap.
+    #[test]
+    fn outcomes_json_is_read_from_a_regular_file_up_to_a_cap() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mutants");
+        let path = fixtures.join("all-caught/outcomes.json");
+        let len = std::fs::metadata(&path).unwrap().len();
+        assert!(read_outcomes_capped(&path, len).is_some());
+        assert_eq!(
+            read_outcomes_capped(&path, len - 1),
+            None,
+            "cut, so it does not parse"
+        );
+        assert_eq!(read_outcomes(&fixtures), None, "a directory");
+        #[cfg(unix)]
+        {
+            let scratch = Scratch::outside_repo("metrics-outcomes-fifo");
+            let pipe = scratch.path().join("outcomes.json");
+            let c_path = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+            // SAFETY: mkfifo only creates a filesystem entry at a valid C path.
+            assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+            assert_eq!(read_outcomes(&pipe), None, "refused without waiting");
+        }
+    }
+
+    /// Only the `Baseline` scenario is the baseline. A named scenario the
+    /// pinned tool never writes (this one is made up for the test) counts
+    /// neither as baseline nor as a tested mutant.
+    #[test]
+    fn only_the_baseline_scenario_is_baseline_time() {
+        let scratch = Scratch::outside_repo("metrics-outcomes-named");
+        let path = scratch.path().join("outcomes.json");
+        std::fs::write(
+            &path,
+            r#"{"outcomes": [
+                {"scenario": "Baseline", "summary": "Success",
+                 "phase_results": [{"duration": 1.5}]},
+                {"scenario": "NotABaseline", "summary": "Success",
+                 "phase_results": [{"duration": 40.0}]},
+                {"scenario": {"NotAMutant": {"package": "core"}}, "summary": "CaughtMutant",
+                 "phase_results": [{"duration": 30.0}]},
+                {"scenario": {"Mutant": {"package": "core"}}, "summary": "CaughtMutant",
+                 "phase_results": [{"duration": 2.0}, {"duration": 0.5}]},
+                {"scenario": {"Mutant": {}}, "summary": "Unviable",
+                 "phase_results": [{"duration": 1.0}]},
+                {"scenario": {"Mutant": {"package": 5}}, "summary": "Unviable",
+                 "phase_results": [{"duration": 1.0}]},
+                {"scenario": {"Mutant": null}, "summary": "Unviable",
+                 "phase_results": [{"duration": 1.0}]}
+            ]}"#,
+        )
+        .unwrap();
+        let read = read_outcomes(&path).unwrap();
+        assert_eq!(read.baseline_secs, Some(1.5));
+        assert_eq!(
+            read.tested, 4,
+            "every `Mutant` scenario is a tested mutant, its detail read or not"
+        );
+        assert_eq!(
+            read.by_summary["CaughtMutant"],
+            OutcomeTime {
+                count: 1,
+                secs: 2.5
+            }
+        );
+        assert_eq!(
+            read.by_package,
+            BTreeMap::from([
+                (
+                    String::new(),
+                    OutcomeTime {
+                        count: 3,
+                        secs: 3.0
+                    }
+                ),
+                (
+                    "core".to_string(),
+                    OutcomeTime {
+                        count: 1,
+                        secs: 2.5
+                    }
+                ),
+            ]),
+            "a mutant with no package, or one that does not read, is counted under \"\""
+        );
+        assert_eq!(read.version, None);
     }
 
     // ---- replay ----
@@ -3293,6 +4221,184 @@ mod tests {
         assert_ne!(with_nested, clean);
         std::fs::write(nested.join("n.txt"), "changed\n").unwrap();
         assert_eq!(fingerprint(root).unwrap(), with_nested);
+    }
+
+    /// The ids behind the fingerprint are the working tree's: an unstaged
+    /// edit or an untracked file has its own content's id, never the
+    /// index's (HEAD's) id for that path.
+    #[test]
+    fn fingerprint_ids_are_the_working_tree_s() {
+        let scratch = repo_with(&[("src/a.rs", "a\n"), ("src/b.rs", "b\n")]);
+        let root = scratch.path();
+        let (_, clean) = fingerprint_ids(root).unwrap();
+        let id_of = |text: &str| bytes_id(root, text.as_bytes().to_vec()).unwrap();
+        assert_eq!(clean["src/a.rs"], id_of("a\n"));
+        std::fs::write(root.join("src/a.rs"), "edited\n").unwrap();
+        std::fs::write(root.join("src/new.rs"), "new\n").unwrap();
+        let (_, edited) = fingerprint_ids(root).unwrap();
+        assert_eq!(edited["src/a.rs"], id_of("edited\n"));
+        assert_eq!(edited["src/new.rs"], id_of("new\n"));
+        assert_eq!(edited["src/b.rs"], clean["src/b.rs"]);
+    }
+
+    /// The prep reads what the tool will read: the config file
+    /// cargo-mutants uses (its content id, and whether it narrows), the
+    /// argv's scope, and the jobs setting in force.
+    #[test]
+    fn sweep_prep_reads_the_config_and_argv_the_tool_reads() {
+        let scratch = Scratch::outside_repo("metrics-sweep-prep");
+        let tree = scratch.path();
+        write_crate(&tree.join("solo"), "solo");
+        std::fs::create_dir_all(tree.join("solo/.cargo")).unwrap();
+        let config = "test_tool = \"nextest\"\n";
+        std::fs::write(tree.join("solo/.cargo/mutants.toml"), config).unwrap();
+        fixture_git::init_committed(tree);
+        let env = BTreeMap::new();
+        let argv = |args: &str| -> Vec<String> { args.split(' ').map(str::to_string).collect() };
+        let cwd = tree.join("solo");
+
+        let prep = sweep_prep(
+            &cwd,
+            &argv("cargo mutants -f src/lib.rs"),
+            &env,
+            tree,
+            tree,
+            None,
+        );
+        assert_eq!(prep.prefix.as_deref(), Some("solo"));
+        assert_eq!(prep.root_offset.as_deref(), Some(""));
+        assert_eq!(prep.cwd.as_deref(), Some("solo"));
+        assert_eq!(prep.tree, fingerprint(tree));
+        assert!(prep.ids.contains_key("solo/src/lib.rs"), "{:?}", prep.ids);
+        let config_id = bytes_id(tree, config.as_bytes().to_vec()).unwrap();
+        assert_eq!(prep.config.as_deref(), Some(config_id.as_str()));
+        assert_eq!(prep.completeness, Some(Completeness::Complete));
+        assert_eq!(prep.jobs, Some(1));
+        assert_eq!(prep.nextest_config.as_deref(), Some("none"));
+
+        let prep = sweep_prep(
+            &cwd,
+            &argv("cargo mutants --in-diff d.diff"),
+            &env,
+            tree,
+            tree,
+            Some("3"),
+        );
+        assert_eq!(
+            prep.completeness,
+            Some(Completeness::Partial("--in-diff".to_string()))
+        );
+        assert_eq!(prep.jobs, Some(3));
+
+        let prep = sweep_prep(
+            &cwd,
+            &argv("cargo mutants --no-config"),
+            &env,
+            tree,
+            tree,
+            None,
+        );
+        assert_eq!(prep.config.as_deref(), Some("none"));
+
+        std::fs::write(
+            tree.join("solo/.cargo/mutants.toml"),
+            "examine_re = [\"only_this\"]\n",
+        )
+        .unwrap();
+        let prep = sweep_prep(&cwd, &argv("cargo mutants"), &env, tree, tree, None);
+        assert_eq!(
+            prep.completeness,
+            Some(Completeness::Partial("config `examine_re`".to_string()))
+        );
+        assert_ne!(prep.config.as_deref(), Some(config_id.as_str()));
+
+        // `-d` in its attached spelling finds the other workspace, and its
+        // config: here, none, so the sweep is complete.
+        write_crate(&tree.join("other"), "other");
+        let prep = sweep_prep(
+            &cwd,
+            &argv("cargo mutants -d../other"),
+            &env,
+            tree,
+            tree,
+            None,
+        );
+        assert_eq!(prep.prefix.as_deref(), Some("other"));
+        assert_eq!(prep.config.as_deref(), Some("none"));
+        assert_eq!(prep.completeness, Some(Completeness::Complete));
+
+        // nextest's config, in the workspace root, by its content.
+        let nextest = "[profile.default]\nretries = 0\n";
+        std::fs::create_dir_all(tree.join("solo/.config")).unwrap();
+        std::fs::write(tree.join("solo/.config/nextest.toml"), nextest).unwrap();
+        let prep = sweep_prep(&cwd, &argv("cargo mutants"), &env, tree, tree, None);
+        let nextest_id = bytes_id(tree, nextest.as_bytes().to_vec()).unwrap();
+        assert_eq!(prep.nextest_config.as_deref(), Some(nextest_id.as_str()));
+
+        // A config shared by a link reads as its target, as nextest and
+        // cargo-mutants read it: refused, every sweep here would lose its
+        // ids, and the mutants config its completeness.
+        #[cfg(unix)]
+        {
+            let shared = tree.join("shared-nextest.toml");
+            std::fs::rename(tree.join("solo/.config/nextest.toml"), &shared).unwrap();
+            std::os::unix::fs::symlink(&shared, tree.join("solo/.config/nextest.toml")).unwrap();
+            let prep = sweep_prep(&cwd, &argv("cargo mutants"), &env, tree, tree, None);
+            assert_eq!(prep.nextest_config.as_deref(), Some(nextest_id.as_str()));
+        }
+    }
+
+    /// A registry below the worktree root: ids are relative to the config
+    /// root, gap names to the worktree, and a file's id is found across
+    /// the offset between them.
+    #[test]
+    fn sweep_prep_joins_ids_when_the_config_root_is_below_the_worktree() {
+        let scratch = Scratch::outside_repo("metrics-sweep-prep-sub");
+        let tree = scratch.path();
+        write_crate(&tree.join("sub/solo"), "solo");
+        std::fs::write(tree.join("README"), "top\n").unwrap();
+        fixture_git::init_committed(tree);
+        let config_root = tree.join("sub");
+        let cwd = config_root.join("solo");
+        let argv: Vec<String> = ["cargo", "mutants"].map(str::to_string).to_vec();
+        let prep = sweep_prep(&cwd, &argv, &BTreeMap::new(), tree, &config_root, None);
+        assert_eq!(prep.prefix.as_deref(), Some("sub/solo"));
+        assert_eq!(prep.root_offset.as_deref(), Some("sub"));
+        assert_eq!(
+            prep.cwd.as_deref(),
+            Some("sub/solo"),
+            "relative to the worktree, as file paths are, not to the registry"
+        );
+        assert!(prep.ids.contains_key("solo/src/lib.rs"), "{:?}", prep.ids);
+        assert!(!prep.ids.contains_key("README"), "outside the config root");
+        let lib = std::fs::read(cwd.join("src/lib.rs")).unwrap();
+        assert_eq!(prep.content_id("sub/solo/src/lib.rs"), bytes_id(tree, lib));
+        assert_eq!(prep.content_id("README"), None);
+    }
+
+    /// An entry written by a later release, with experimental fields this
+    /// one cannot read, keeps everything else: the gap lists still count.
+    #[test]
+    fn an_unreadable_experimental_field_drops_the_field_not_the_entry() {
+        let mut entry = observe(sweep(1, "s"), None, &[("g", 1)], &[]);
+        entry.mutants.as_mut().unwrap().files =
+            BTreeMap::from([("src/a.rs".to_string(), FileResult::default())]);
+        let mut json: serde_json::Value = serde_json::to_value(&entry).unwrap();
+        json["timing"] = serde_json::json!({ "reshaped": true });
+        json["mutants"]["completeness"] = serde_json::json!("some_new_kind");
+        json["mutants"]["files"] = serde_json::json!({ "src/a.rs": { "caught": "many" } });
+        json["mutants"]["unplaced"] = serde_json::json!("lots");
+        json["mutants"]["cargo_mutants"] = serde_json::json!(27);
+        json["mutants"]["config"] = serde_json::json!({ "id": "c", "path": "p" });
+        let read: Entry = serde_json::from_value(json).unwrap();
+        assert_eq!(read.timing, None);
+        let sweep = read.mutants.unwrap();
+        assert_eq!(sweep.completeness, None);
+        assert!(sweep.files.is_empty());
+        assert_eq!(sweep.unplaced, FileCounts::default());
+        assert_eq!((sweep.cargo_mutants, sweep.config), (None, None));
+        assert_eq!(sweep.missed, entry.mutants.as_ref().unwrap().missed);
+        assert_eq!(read.run_id, entry.run_id);
     }
 
     #[test]

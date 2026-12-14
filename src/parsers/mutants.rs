@@ -34,6 +34,15 @@ pub fn prepare(run_dir: &Path, env: &mut BTreeMap<String, String>) -> Prep {
     Prep { artifacts }
 }
 
+/// Where a run's `outcomes.json` lands, given the redirect [`prepare`]
+/// sets. The metrics ledger reads it for timing only.
+pub fn outcomes_path(run_dir: &Path) -> PathBuf {
+    run_dir
+        .join("artifacts")
+        .join("mutants.out")
+        .join("outcomes.json")
+}
+
 pub fn parse(prep: &Prep, run_dir: &Path, tool_exit: Option<i32>) -> ParseOutcome {
     // cargo itself exits 101 when cargo-mutants is not installed; without
     // this the absent `mutants.out/` would read as `unparseable_output`.
@@ -79,6 +88,7 @@ pub fn parse_mutants_dir(dir: &Path) -> ParseOutcome {
         counts,
         caught,
         missed,
+        unviable,
         timed_out: timeout,
     }
 }
@@ -287,10 +297,22 @@ mod tests {
                 .collect();
             std::fs::write(dir.join(file), text).unwrap();
         }
-        let ParseOutcome::Mutants { counts, .. } = parse_mutants_dir(dir) else {
+        let ParseOutcome::Mutants {
+            counts, unviable, ..
+        } = parse_mutants_dir(dir)
+        else {
             panic!("expected Mutants");
         };
         assert_eq!(counts.generated, 5);
         assert_eq!(counts.unviable, 2);
+        // The lines themselves are kept, in file order, for the ledger's
+        // per-file counts.
+        assert_eq!(
+            unviable,
+            [
+                "src/lib.rs:0:1: replace f with g",
+                "src/lib.rs:1:1: replace f with g"
+            ]
+        );
     }
 }

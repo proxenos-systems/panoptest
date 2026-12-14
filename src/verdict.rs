@@ -470,6 +470,9 @@ mod tests {
             missed: (0..missed)
                 .map(|i| format!("src/lib.rs:{i}: mutant"))
                 .collect(),
+            unviable: (0..unviable)
+                .map(|i| format!("src/lib.rs:{i}: unviable mutant"))
+                .collect(),
             timed_out: (0..timeout)
                 .map(|i| format!("src/slow.rs:{i}: mutant"))
                 .collect(),

@@ -3,10 +3,11 @@
 > Status: **accepted** (2026-12-13). Proposed 2026-11-18 and revised after
 > two adversarial review rounds (see "Review round 1" and "Review round
 > 2"); the round-2 fixes were not themselves reviewed. The maintainer
-> adopted every recommendation, D1(a) through D6(a). The measurement-gate
-> thresholds and M2's N are still open. Line numbers point at the code on
-> `feat/declared-counts` at `f9bc271`, which stacks on the unmerged metrics
-> ledger (PR #28).
+> adopted every recommendation, D1(a) through D6(a), set M2's N at 52, and
+> settled the points the Phase 1 review raised (see "Phase 1 review").
+> The other measurement-gate thresholds are still open. Line numbers point
+> at the code on `feat/declared-counts` at `f9bc271`, which stacks on the
+> unmerged metrics ledger (PR #28).
 
 ## Why
 
@@ -78,7 +79,9 @@ differently:
 - **The mutant set.** Options that test fewer of a file's mutants than
   the file selectors alone would: `--re`/`-F`, `--exclude-re`/`-E`,
   `--shard`, `--in-diff`/`-D`, `--iterate`, `--check`, and
-  `--baseline skip` (every mutant reads caught). The config file does the
+  `--baseline skip` (every mutant reads caught), and the debugging option
+  `--Zmutate-file`, which lists one file's mutants and tests none. The
+  config file does the
   same with `examine_re`, with no argv flag
   (`cargo mutants --emit-schema config`). A suite that sweeps one named
   mutant (`--file {file} --re {mutant}`) is this case. A sweep with any
@@ -100,8 +103,12 @@ differently:
   suite that turns on a feature can be the only way to sweep a crate
   whose code sits behind it. They go into the comparison key instead.
 
+`--test-tool` is part of the definition too: nextest runs no doctests,
+so a mutant caught only by a doctest under `cargo test` is missed under
+nextest, and the two tools' results never stand in for each other.
+
 Every other option is an execution or output option: jobs, timeouts,
-`--test-tool`, shuffling and sharding, output, colour, logging, and
+shuffling and sharding, output, colour, logging, and
 `--config`/`--no-config` (whose file's content id joins the key anyway).
 cargo-mutants reads four environment variables (`CARGO_MUTANTS_JOBS`,
 `CARGO_MUTANTS_OUTPUT`, `CARGO_MUTANTS_TRACE_LEVEL` and
@@ -109,7 +116,7 @@ cargo-mutants reads four environment variables (`CARGO_MUTANTS_JOBS`,
 
 **The comparison key** is the suite name plus its argv with file
 selectors and execution options (`--jobs`/`-j`, `--timeout`,
-`--timeout-multiplier`, `--build-timeout`, `--test-tool`, colour and
+`--timeout-multiplier`, `--build-timeout`, colour and
 output options) removed, plus the content id of the effective mutants
 config file (D6 below; `--config <path>` or
 `<workspace>/.cargo/mutants.toml`). A sweep's result only replaces an
@@ -125,7 +132,8 @@ standing in for `argv` in `same_scope` (`src/metrics.rs:893`).
 parsed with the `toml` crate already in use. A config key the classifier
 does not know makes the sweep partial (D6(a)). Nextest's own
 `default-filter` in `.config/nextest.toml` also narrows tests: its file
-content id joins the comparison key.
+content id joins the comparison key (in Phase 2, where the key is first
+used; Phase 1 records the id on every run's `timing`).
 
 ### Freshness
 
@@ -200,12 +208,16 @@ from wall time, not from summed durations:
 
 - `wall ≈ baseline + setup(jobs) + N / rate(jobs)`, where `setup` (copy
   plus cold build per worker) and `rate` (mutants per second after setup)
-  are fitted per **pool**: the test-scope key (the comparison key minus
-  the mutant-set selectors, since per-mutant cost depends on which tests
-  run: `-p` package tests and `--test-workspace=true` differ by orders of
-  magnitude) and the jobs setting. Partial sweeps count toward the pool
-  of their test scope, so diff sweeps of `self-mutants-diff` calibrate
-  `self-mutants`, which runs the same tests.
+  are fitted per **pool**: the run's test scope and its jobs setting.
+  Per-mutant cost depends on which tests run: `-p` package tests and
+  `--test-workspace=true` differ by orders of magnitude, and by default
+  cargo-mutants runs only the mutated package's tests, so the package or
+  files a sweep chose matter as well as the definition. Pools are derived
+  when reading, from each run's recorded argv, working directory, config
+  ids and per-package counts (Data, below); Phase 3 fixes the grouping.
+  Partial sweeps count toward the pool of their test scope, so diff sweeps
+  of `self-mutants-diff` calibrate `self-mutants`, which runs the same
+  tests.
 - Fewer than 3 sweeps in the pool: the estimate says `insufficient data
   (n sweeps at jobs j)` instead of extrapolating across pools.
 - The range comes from the spread of the fitted rate across those sweeps,
@@ -252,11 +264,16 @@ Each `Sweep` also records the cargo-mutants version and the effective
 config's content id (Freshness).
 
 Timing goes on `Entry`, not `Sweep`, so it is kept for runs that write no
-`Sweep`: the pool's test-scope key and jobs setting (so a timeout-killed
-sweep, which has no `Sweep` and so no argv there, still lands in its
-pool), baseline seconds, wall seconds, mutants tested, and
-per outcome class a count and a sum of seconds (sums pool across sweeps;
-quartiles do not). A sweep killed by the suite timeout records its timing
+`Sweep`: the raw inputs a pool is derived from — the run's argv and
+working directory, the content ids of the mutants config and of nextest's
+`.config/nextest.toml`, the jobs setting, and per package a count and a
+sum of seconds (by default cargo-mutants runs the mutated package's
+tests, so this says whose tests ran when an `--in-diff` or `--re` argv
+cannot) — so a timeout-killed sweep, which has no `Sweep`, still lands in
+its pool, and a later pool definition loses nothing that was recorded;
+then baseline seconds, wall seconds, mutants tested, and per outcome
+class a count and a sum of seconds (sums pool across sweeps; quartiles
+do not). A sweep killed by the suite timeout records its timing
 with `complete: false`: such sweeps are the longest, and dropping them
 biases the estimate low. `missed`/`caught` lists are still never written
 for a run `observations_count` rejects (`src/metrics.rs:662-684`).
@@ -454,7 +471,8 @@ this file under a dated "Measurements" section.
   method (about 4 MB today), with a files-per-sweep distribution fixed
   before measuring: per-push diff sweeps at their observed sizes, per-file
   sweeps of 1–4 files (globs), and N whole-workspace sweeps of about 300
-  files (a large consumer workspace). The maintainer picks N. Content ids are high-entropy (about
+  files (a large consumer workspace), with N = 52 (one a week; the
+  maintainer's pick, 2026-12-13). Content ids are high-entropy (about
   20 bytes each compressed), so the result hinges on N. *Threshold:* ≤
   +25% for the year, and `panoptest metrics` still answers in ≤ 0.5 s.
   *Above it:* store ids only for complete sweeps, or truncate them.
@@ -516,7 +534,8 @@ this file under a dated "Measurements" section.
     timeout-killed sweep records timing with `complete: false` and no
     `Sweep` lists;
   - the fit at its boundaries: 0, 1, 2 and 3 sweeps in a pool; a
-    timeout-killed sweep lands in its pool through `Entry`'s key.
+    timeout-killed sweep lands in its pool through `Entry`'s recorded
+    argv.
 - Every phase: the full "Before every push" list, a diff-scoped mutation
   sweep that reads `met`, and the attribution check if run in parallel.
   `src/metrics.rs` is the largest mutant source here (309 of 1,017), so
@@ -645,3 +664,64 @@ sweeps". D6(a) itself is unchanged. These corrections were not reviewed.
   `--error`, `--skip-calls`, `--skip-calls-defaults`, `--profile`,
   `--cap-lints`, `--copy-vcs` and `--gitignore` were missing. They join
   the comparison key with the other definition options.
+
+Building Phase 1 found one more: `--Zmutate-file`, which `--help` lists
+apart from the other options. It lists one file's mutants and tests none,
+so it narrows. `e2e_mutants_option_tables_cover_the_pinned_tool` caught it,
+and now holds the tables to the installed tool's `--help` and config
+schema.
+
+## Phase 1 review (2026-12-13)
+
+One fresh review of the Phase 1 diff found no MAJOR finding, seven MINOR
+and two NIT. The maintainer decided the two that changed the design:
+
+- **Timing recorded only a precomputed pool key**, which dropped the
+  package or files a sweep chose and nextest's config; for a run killed
+  by its timeout that key was all the ledger kept. → `timing` records the
+  raw inputs instead (argv, working directory, the mutants and nextest
+  config ids, jobs), and pools are derived when reading.
+- **`--test-tool` was an execution option**, though nextest runs no
+  doctests. → part of the definition, in the comparison key.
+
+Fixed in place, each with a test shown failing on the code before it:
+
+- the new experimental fields read leniently, so an entry a later release
+  reshapes keeps its gap lists instead of being skipped whole;
+- the mutants config, nextest's config and `outcomes.json` are read only
+  from a regular file, without blocking, up to a cap (1 MiB for configs,
+  256 MiB for `outcomes.json`), since they are read outside the suite's
+  timeout;
+- `-dX` and `-d=X` find the workspace (and so its config) as `-d X` does;
+- the aliases `--regex`, `--examine-regex`, `--examine-re`,
+  `--exclude-regex` and `--copy_git`, and the hidden `--no-copy-target`,
+  read as their options; the e2e test probes that the tool accepts each;
+- the comparison key keeps a repeated option's values in order;
+- the inherited `CARGO_MUTANTS_JOBS` and a config root below the worktree
+  root are pinned by tests.
+
+Round 2 read the final diff: no MAJOR finding, four MINOR and nine NIT.
+The maintainer decided:
+
+- **Fixed:** `cargo_mutants` and `config` on a sweep read leniently too;
+  a test pins that a symlinked config reads as its target (a shared
+  config is often a link, and the tools follow it); only `Mutant`
+  scenarios in `outcomes.json` count as tested; the visible
+  `[aliases: …]` in `--help` are held to the alias table; a wrapper
+  script's own `-d` is pinned as not read.
+- **`timing` adds** per-package counts and seconds from `outcomes.json`
+  (by default, whose tests ran, when an `--in-diff` or `--re` argv cannot
+  say; under `--test-workspace` or `test_package` it names only the
+  mutated package), and
+  records `cwd` relative to the worktree root, as file paths are.
+- **Left for Phase 2:** the comparison key gains nextest's config id and
+  becomes an encoded list (two argvs can join to one string today).
+- **Known gap:** a suite's environment values are not recorded: they can
+  hold secrets. A suite that changes which tests run only through its env
+  (`NEXTEST_PROFILE`, say) pools with one that does not.
+- **The `killed/` capture** was retaken without the capturing user's home
+  path (see its README). The earlier captures carry that path; that is for
+  the release checklist.
+
+A third, narrow round, which the maintainer allowed past AGENTS.md's two,
+reads only what changed after round 2.

@@ -39,14 +39,16 @@ pub enum ParseOutcome {
         source: TestEvidenceSource,
     },
     /// A mutation run with structural counts (mutants parser). `caught`,
-    /// `missed` and `timed_out` hold one human-readable line per caught,
-    /// surviving and timed-out mutant, verbatim from the tool's `*.txt`
-    /// files. `caught` feeds only the metrics ledger, which needs it to see
-    /// a gap close.
+    /// `missed`, `unviable` and `timed_out` hold one human-readable line per
+    /// caught, surviving, unbuildable and timed-out mutant, verbatim from the
+    /// tool's `*.txt` files. `caught` and `unviable` feed only the metrics
+    /// ledger: it needs `caught` to see a gap close, and all four to count
+    /// each file's results.
     Mutants {
         counts: MutantCounts,
         caught: Vec<String>,
         missed: Vec<String>,
+        unviable: Vec<String>,
         timed_out: Vec<String>,
     },
     /// Exit code only — no proof anything was selected (generic parser).

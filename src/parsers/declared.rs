@@ -14,7 +14,6 @@
 //! a file left over from an earlier run cannot be read as this one's.
 
 use std::collections::BTreeMap;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -74,32 +73,12 @@ pub fn parse(prep: &Prep) -> ParseOutcome {
     }
 }
 
-/// Open `path` only if it is a regular file. On Unix the open does not
-/// block, so a named pipe left in the file's place is refused at once
-/// instead of waiting for a writer that never comes (the run's timeout no
-/// longer applies by then). The check is on the open handle, so the path
-/// cannot be swapped between the check and the read.
-fn open_regular(path: &Path) -> Option<std::fs::File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK);
-    }
-    let file = options.open(path).ok()?;
-    file.metadata().ok()?.is_file().then_some(file)
-}
-
+/// The file is read only if it is a regular file of at most [`MAX_BYTES`]
+/// ([`crate::regular_file::read`]): a named pipe left in its place is
+/// refused at once instead of waiting for a writer that never comes (the
+/// run's timeout no longer applies by then).
 fn read_counts(path: &Path) -> Option<TestCounts> {
-    let mut bytes = Vec::new();
-    open_regular(path)?
-        .take(MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() as u64 > MAX_BYTES {
-        return None;
-    }
+    let bytes = crate::regular_file::read(path, MAX_BYTES)?;
     // A derived struct also accepts a JSON array as its fields in order, so
     // `[1, 0]` would read as counts; the file must be an object.
     if !serde_json::from_slice::<serde_json::Value>(&bytes)

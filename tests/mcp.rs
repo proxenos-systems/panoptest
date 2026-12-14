@@ -1956,7 +1956,9 @@ fn mcp_get_metrics_fits_the_cap() {
                 .iter()
                 .map(|g| (g.clone(), vec!["1:1".to_string()]))
                 .collect::<BTreeMap<_, _>>(),
+            ..Sweep::default()
         }),
+        timing: None,
     };
     let gaps: Vec<String> = (0..300)
         .map(|i| format!("crates/proxenos-mesh/src/frame.rs: replace == with != in decode_{i}"))
