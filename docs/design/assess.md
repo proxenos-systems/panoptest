@@ -755,5 +755,8 @@ without.
 - **Decided:** 12-hex file ids, millisecond seconds, and a summary read
   (`Fields::Summary`) for `panoptest metrics`, `get_metrics` and the
   ever-missed read each sweep's write makes; the size limit is reset to
-  the trimmed ratio. The second measurement, at the commit that holds
+  the trimmed ratio. A stated limit: the summary read does not validate
+  the fields it skips, so a malformed line there (a hand-edited
+  `"timing":1e400`, say) is skipped by a full read but counted by
+  `panoptest metrics`. The second measurement, at the commit that holds
   these changes, is recorded below with each leg apart.

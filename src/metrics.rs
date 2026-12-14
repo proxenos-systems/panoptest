@@ -710,10 +710,10 @@ pub struct FileResult {
 /// and timing added to the ledger (gate M2, `docs/design/assess.md`).
 pub const FILE_ID_HEX: usize = 12;
 
-/// A content id as the ledger stores it: its first [`FILE_ID_HEX`]
-/// characters, or the whole id when it is shorter (or would be cut inside
-/// a character). A reader compares `short_id` of both sides, so an id
-/// stored whole still matches.
+/// A content id as the ledger stores it: its first [`FILE_ID_HEX`] bytes
+/// (ids are ASCII hex), or the whole id when it is shorter or the cut
+/// would fall inside a character. A reader of these ids must compare
+/// `short_id` of both sides, so an id stored whole still matches.
 pub fn short_id(id: &str) -> &str {
     id.get(..FILE_ID_HEX).unwrap_or(id)
 }
@@ -3033,8 +3033,15 @@ mod tests {
     fn a_summary_read_keeps_every_field_a_summary_uses() {
         let scratch = Scratch::outside_repo("metrics-summary-read");
         let dir = scratch.path();
-        let full = with_every_field(observe(sweep(1, "s"), Some("a"), &[("g", 1)], &[("h", 2)]));
-        let plain = observe(sweep(2, "s"), Some("b"), &[], &[("g", 1)]);
+        // Every field a summary reads holds a value that is not its
+        // default: a reason, a parent run, and a baseline-skipped sweep
+        // whose catch must leave its gap open.
+        let mut full =
+            with_every_field(observe(sweep(1, "s"), Some("a"), &[("g", 1)], &[("h", 2)]));
+        full.parent_run_id = Some("g0".to_string());
+        full.reason = Some("timeout".to_string());
+        let mut plain = observe(sweep(2, "s"), Some("b"), &[], &[("g", 1)]);
+        plain.mutants.as_mut().unwrap().baseline_skipped = true;
         let mut odd = serde_json::to_value(with_every_field(sweep(3, "s"))).unwrap();
         odd["timing"] = serde_json::json!([1, "x"]);
         odd["mutants"]["files"] = serde_json::json!("lots");
@@ -3059,6 +3066,12 @@ mod tests {
             summary.entries.len(),
             3,
             "any value in a skipped field reads"
+        );
+        let summarized = summarize(&summary, dir, &shared(), None);
+        assert_eq!(summarized.instrument_errors["timeout"], 1);
+        assert_eq!(
+            summarized.gaps.closed, 0,
+            "a baseline-skipped sweep closes nothing"
         );
         assert_eq!(
             summarize(&summary, dir, &shared(), None),
