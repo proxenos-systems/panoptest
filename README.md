@@ -205,7 +205,7 @@ as `instrument_error`, never as evidence:
 
 | What happened | Reason |
 |---|---|
-| no file, something other than a regular file (a directory, a named pipe), or one that is not exactly `{"run": <n>, "failed": <n>}` with `failed <= run` (extra keys, a missing key, negative or non-integer numbers, more than 4 KiB) | `unparseable_output` |
+| no file, something other than a regular file (a directory, a named pipe, a symbolic link), or one that is not exactly `{"run": <n>, "failed": <n>}` with `failed <= run` (extra keys, a missing key, negative or non-integer numbers, more than 4 KiB) | `unparseable_output` |
 | the exit disagrees with the counts: 0 with a failure, non-zero without one, or killed by a signal | `tool_error` |
 
 So a script that hits a fault of its own — a missing simulator, a build that
@@ -216,7 +216,9 @@ its counts always read `skipped: 0`: the file has no way to report skips,
 so that zero is not a measurement.
 
 panoptest sets `PANOPTEST_COUNTS_FILE` itself, over any value in the
-suite's `env` table or the inherited environment. The file must be UTF-8
+suite's `env` table or the inherited environment. Only the file's own name
+is checked for a link: a script that replaces `artifacts/` with a link is
+not refused. The file must be UTF-8
 (or plain ASCII) JSON. On Windows, PowerShell 5.1's `>` and `Out-File`
 write UTF-16, which reads `unparseable_output`; use
 `Set-Content -LiteralPath $env:PANOPTEST_COUNTS_FILE -Value ...` instead.

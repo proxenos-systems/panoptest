@@ -9,9 +9,13 @@
 //! rules it applies to nextest's, and checks them against that exit.
 //!
 //! The file is the only channel, and it fails closed: absent, not a regular
-//! file, empty, larger than [`MAX_BYTES`], not exactly the two keys, or
-//! `failed > run` all read as `unparseable_output`, never as evidence. The path is new for every run, so
-//! a file left over from an earlier run cannot be read as this one's.
+//! file (a symbolic link to one included), empty, larger than
+//! [`MAX_BYTES`], not exactly the two keys, or `failed > run` all read as
+//! `unparseable_output`, never as evidence. Only the file's own name is
+//! checked for a link: a script that replaces `artifacts/` itself with a
+//! link is not refused, since panoptest guards against a buggy script, not
+//! a hostile one. The path is new for every run, so a file left over from
+//! an earlier run cannot be read as this one's.
 
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -74,18 +78,27 @@ pub fn parse(prep: &Prep) -> ParseOutcome {
     }
 }
 
-/// Open `path` only if it is a regular file. On Unix the open does not
+/// Open `path` only if it is a regular file, and not a symbolic link to
+/// one: a link can point at a file that outlives this run or changes after
+/// it, which is not evidence that stays put. On Unix the open does not
 /// block, so a named pipe left in the file's place is refused at once
 /// instead of waiting for a writer that never comes (the run's timeout no
-/// longer applies by then). The check is on the open handle, so the path
-/// cannot be swapped between the check and the read.
+/// longer applies by then), and a link fails to open. On Windows the open
+/// takes a link itself, which is not a file. The check is on the open
+/// handle, so the path cannot be swapped between the check and the read.
 fn open_regular(path: &Path) -> Option<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK);
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT: open a link itself, not its target.
+        options.custom_flags(0x0020_0000);
     }
     let file = options.open(path).ok()?;
     file.metadata().ok()?.is_file().then_some(file)
@@ -314,6 +327,28 @@ mod tests {
         let mut writer = nonblocking(true);
         writer.write_all(br#"{"run": 1, "failed": 0}"#).unwrap();
         drop(writer);
+        assert_eq!(read_counts(&path), None);
+    }
+
+    /// A symbolic link to a file holding valid counts is refused: its target
+    /// can outlive the run or change after it. Windows makes links only with
+    /// Developer Mode or the right privilege; without it the test says so on
+    /// stderr and stops.
+    #[test]
+    fn a_link_to_valid_counts_is_refused() {
+        let scratch = Scratch::outside_repo("declared-link");
+        let target = scratch.path().join("elsewhere.json");
+        std::fs::write(&target, r#"{"run": 1, "failed": 0}"#).unwrap();
+        assert_eq!(read_counts(&target), counts(1, 0), "the target reads");
+        let path = scratch.path().join(COUNTS_FILE_NAME);
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(&target, &path);
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file(&target, &path);
+        if let Err(e) = made {
+            eprintln!("skipped: the OS refused to make a link ({e})");
+            return;
+        }
         assert_eq!(read_counts(&path), None);
     }
 
