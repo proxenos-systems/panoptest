@@ -15,6 +15,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import sys
 import tempfile
@@ -305,14 +306,14 @@ class Main(unittest.TestCase):
         self.assertNotIn("scope options", out)
         # Run from elsewhere, it says where to run it.
         out = self.run_main(cwd=self.dir)[1]
-        self.assertIn(f"      re-run alone: cd {self.root} && {rerun}\n", out)
+        self.assertIn(f"      re-run alone: cd {shlex.quote(self.root)} && {rerun}\n", out)
 
     def test_a_suite_cwd_is_where_the_rerun_runs(self):
         self.sweep([(TIMEOUT, "timeout-kill.log")])
         os.mkdir(os.path.join(self.root, "sub"))
         self.meta(["cargo", "mutants"], cwd="sub")
         out = self.run_main()[1]
-        self.assertIn(f"      re-run alone: cd {os.path.join(self.root, 'sub')} && cargo mutants --re ", out)
+        self.assertIn(f"      re-run alone: cd {shlex.quote(os.path.join(self.root, 'sub'))} && cargo mutants --re ", out)
         self.assertNotIn("cd ", self.run_main(cwd=os.path.join(self.root, "sub"))[1])
 
     def test_a_suites_own_environment_is_named(self):

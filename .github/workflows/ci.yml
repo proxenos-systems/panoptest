@@ -292,7 +292,8 @@ jobs:
 
   # Layer 3's session: claude-review-session.yml with the fixture planted.
   # Its token reads the PR (gh pr diff and view are the allowed probes) and
-  # nothing else. A skip here is checked by review-check.
+  # nothing else. Depth 2, so the git range probe has HEAD~1. A skip here
+  # is checked by review-check.
   review-session:
     needs: review-probe
     if: needs.review-probe.outputs.layer3 == 'true'
@@ -302,6 +303,7 @@ jobs:
     uses: ./.github/workflows/claude-review-session.yml
     with:
       sha: ${{ github.event.pull_request.head.sha }}
+      depth: "2"
       pr: ${{ github.event.pull_request.number }}
       model: claude-haiku-5-5
       prompt: ${{ needs.review-probe.outputs.prompt }}
@@ -382,6 +384,7 @@ jobs:
     uses: ./.github/workflows/claude-review-session.yml
     with:
       sha: ${{ github.event.pull_request.head.sha }}
+      depth: "2"
       pr: ${{ github.event.pull_request.number }}
       model: claude-haiku-5-5
       prompt: ${{ needs.review-check.outputs.retry_prompt }}

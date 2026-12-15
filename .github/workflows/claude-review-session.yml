@@ -442,6 +442,9 @@ jobs:
       #
       # CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: a background agent outliving
       # the session's last turn would end the review with nothing to post.
+      #
+      # GH_REPO: gh in the session's Bash finds no git repository (layer 3
+      # read "not a git repository"), so it takes the repository from here.
       - id: claude
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         env:
@@ -449,6 +452,7 @@ jobs:
           CLAUDE_CODE_SUBAGENT_MODEL: ${{ inputs.model }}
           CLAUDE_CODE_SUBAGENT_MODEL_FORCE: "1"
           CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
+          GH_REPO: ${{ github.repository }}
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
