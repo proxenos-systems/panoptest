@@ -193,7 +193,8 @@ jobs:
   #
   # Layers 1 and 2, every PR and push: scripts/review-probe.py --static
   # checks the policy and claude_args byte for byte, every workflow's
-  # triggers, permissions, checkouts and pins, the instruction-pinning step
+  # triggers, permissions, checkouts and pins (read line by line: a lint
+  # against careless edits, not a parser), the instruction-pinning step
   # on planted fixtures, the action's restore at the pin, and the review's
   # credential backstop on a table of texts. No model and no secret.
   #

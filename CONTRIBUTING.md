@@ -62,11 +62,18 @@ sure `python3` resolves (see Toolchain). On Linux, CI also:
   It checks the managed policy the review writes, the review's action
   step, and every workflow's triggers, permissions, checkouts and pins,
   and fails if a `.claude/`, `.mcp.json` or `.claude.json` is tracked
-  anywhere. It needs no secret. On a pull request that changes the
-  review's posture (a workflow, the probe, a config path the review
-  restores from main, or the root REVIEW.md), CI also runs one Claude
-  session under the review's policy, over a careless configuration
-  planted in the runner's user settings, and checks its record. That
+  anywhere. It needs no secret. It reads the workflows line by line, with
+  no YAML parser: a lint against careless edits, not a guarantee, which a
+  workflow in a shape it does not expect, deliberately or not, can pass.
+  The boundary is review before merge: the `review` environment deploys
+  only from `main`, so a maintainer reads every workflow diff before
+  merging; each `review-probe` run waits for the repository admin, who
+  reads the workflow diff before approving; and a fork's run gets no
+  secret. On a pull request that changes the review's posture (a
+  workflow, the probe, a config path the review restores from main, or
+  the root REVIEW.md), CI also runs one Claude session under the
+  review's policy, over a careless configuration planted in the runner's
+  user settings, and checks its record. That
   needs the review's token, a secret of the `review-probe` environment:
   each such run waits until an admin approves it, and the admin reads the
   workflow diff before approving. Such a pull request from a fork or from

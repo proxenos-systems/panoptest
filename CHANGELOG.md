@@ -151,8 +151,9 @@ First-run fixes ahead of the first public release. Records stay
     either. `claude_args` carries only the model, so the instructions it
     appended to the system prompt are now part of the review's prompt.
     Caveat: settings delivered from the server to the token's
-    organization are also managed, and by default would replace this
-    file whole. None are set.
+    organization are also managed, rank above this file, and by default
+    would supply most keys in its place (env and a few others are still
+    read from every managed source). None are set.
   - The review's OAuth token is an environment secret, not a repository
     secret. The review's session takes it from the `review` environment,
     which only `main` can deploy to, so a run from any other ref gets no
@@ -163,7 +164,9 @@ First-run fixes ahead of the first public release. Records stay
     whichever workflow calls it.
   - The review now deletes every REVIEW.md a pull request supplies, as it
     does with CLAUDE.md and AGENTS.md, since the review skill follows
-    them.
+    them. The docs do not say whether the skill reads REVIEW.md from the
+    working tree or from the reviewed commit; the deletion covers the
+    working tree.
   - Fetching main's AGENTS.md now fails the review if the fetch fails or
     the file is not a regular file.
   - The prompt says the working-tree AGENTS.md is main's copy, so a
@@ -183,17 +186,22 @@ First-run fixes ahead of the first public release. Records stay
     this repository.
   - `scripts/review-probe.py` pins `claude-review.yml` and
     `claude-review-session.yml` whole, by sha256, so an edit to either
-    updates the pin in the same PR. It also reads every workflow line by
-    line: each `secrets` or `github.token` reference in a one-line
-    expression, each mention of `pull_request_target` or `workflow_run`,
-    and each `write` permission. Only the review's jobs and CI's layer-3
-    calls may name a secret, each only its own, and only the session job
-    names an environment, with the one line the probe holds. A workflow
-    it cannot read that way (a YAML anchor or alias, an expression over
-    several lines, keys off the usual indent) fails the check. It also
-    fails when the repository tracks a `.claude/`, `.mcp.json` or
-    `.claude.json`, at any depth: CI's session never sees the project
-    scope.
+    updates the pin in the same PR. It also lints every workflow line by
+    line, with no YAML parser: each `secrets` or `github.token` reference
+    in a one-line expression, each plain mention of `pull_request_target`
+    or `workflow_run`, and each plain `write` permission. Only the
+    review's jobs and CI's layer-3 calls may name a secret, each only its
+    own, and only the session job names an environment, with the one line
+    the probe holds. It is a lint against careless edits, not a guarantee:
+    a workflow in a shape it does not expect, deliberately or not, can
+    pass it. The boundary is that `review` deploys only from `main`, so
+    what merges is the gate and a maintainer reads every workflow diff
+    before merging; that each
+    `review-probe` run waits for the repository admin's approval, given
+    after reading the workflow diff; and that a fork's run gets no secret.
+    The probe also fails when the repository tracks a `.claude/`,
+    `.mcp.json` or `.claude.json`, at any depth: CI's session never sees
+    the project scope.
 
 ## [0.5.0] — 2026-10-04
 

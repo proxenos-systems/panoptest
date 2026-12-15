@@ -3,9 +3,9 @@
 # Copyright 2026 Proxenos Systems PBC
 #
 # Check the Claude review's posture: the managed policy the session
-# writes, the action step that runs it, and every workflow's triggers,
-# permissions, checkouts and pins; and read the record of a session run
-# under that posture (layer 3).
+# writes, the action step that runs it, and, as a line-by-line lint, every
+# workflow's triggers, permissions, checkouts and pins; and read the record
+# of a session run under that posture (layer 3).
 #
 #     python3 -I scripts/review-probe.py            # every static check
 #     python3 -I scripts/review-probe.py --static   # the same; ci.yml's name for it
@@ -24,13 +24,19 @@
 # the managed policy the session writes to /etc/claude-code before the
 # action runs; the CLI's own command vetting, which ships inside the CLI and moves
 # whenever the action pin does, does the rest. This script turns red on
-# the edits it can read: the policy and the action step, byte for byte; the
-# two review workflows, whole; and every workflow's triggers, permissions,
-# checkouts, pins and `secrets` and `github.token` references, line by line.
-# A workflow its line reader cannot read (a YAML anchor or alias, an
-# expression over several lines, keys off the usual indent) fails rather
-# than passes. It does not see what a workflow does at run time, or
-# settings delivered from outside the repository.
+# the edits it can read: the policy and the action step, byte for byte; and
+# the two review workflows, whole. Every workflow's triggers, permissions,
+# checkouts, pins and `secrets` and `github.token` references it reads line
+# by line, with no YAML parser. Those rows are a lint against careless
+# edits, not a guarantee: a workflow in a shape the reader does not expect
+# (a YAML anchor or alias, an expression over several lines, keys off the
+# usual indent, an escaped key or a quoted `}}`, say) can pass every row.
+# The boundary is elsewhere: "review" deploys only from main, so what merges to
+# main is the gate, and a maintainer reads every workflow diff before
+# merging; "review-probe" runs only after the repository admin approves the
+# run, having read its workflow diff; a fork's run gets no secret. This
+# script does not see what a workflow does at run time, or settings
+# delivered from outside the repository.
 #
 # SINGLE SOURCE. The policy, the pin, the instruction-pinning step and the
 # post step are read from the session workflow; the expected policy is
@@ -59,28 +65,25 @@
 #   S-PROJECT        HEAD tracks no .claude/ and no .mcp.json or
 #                    .claude.json, at any depth: no project-scope
 #                    configuration for the action to restore from main.
-#   S-READABLE       every workflow is one the line reader below reads as
-#                    GitHub does: no YAML anchor or alias, every `${{` closed
-#                    on its own line, top-level blocks at 2 spaces, job keys
-#                    at 4, a job's permissions at 6.
 #   S-CHECKOUT       every checkout sets persist-credentials: false, and the
 #                    review's checks out the pinned head.
 #   S-PERMS          every workflow defaults to contents: read; each job asks
 #                    only for what its workflow allows, and no line anywhere
-#                    says `<scope>: write` but at an allow-listed job's
-#                    permissions. The session workflow sets no permissions,
-#                    so it runs with its caller's token, and each job that
-#                    calls it sets its own.
+#                    says `<scope>: write`, written plainly, but at an
+#                    allow-listed job's permissions. The session workflow
+#                    sets no permissions, so it runs with its caller's
+#                    token, and each job that calls it sets its own.
 #   S-TRIGGERS       every secrets or github.token reference in a one-line
-#                    expression, `if:` or `secrets:` key, in any case and form
-#                    (secrets.X, secrets['X'], toJSON(secrets), github.token,
-#                    toJSON(github), `secrets: inherit`), is a known holder
-#                    naming one of its own (SECRET_HOLDERS); no workflow
-#                    names pull_request_target or workflow_run outside a
-#                    comment; the review triggers on issue_comment created
-#                    only; every job of it
-#                    but parse needs the gate, and its `if:` is exactly the
-#                    gate's answer; the gate refuses anyone but an admin with
+#                    expression, `if:` or `secrets:` key, in any case and in
+#                    the forms it reads (secrets.X, secrets['X'],
+#                    toJSON(secrets), github.token, toJSON(github),
+#                    `secrets: inherit`), is a known holder naming one of
+#                    its own (SECRET_HOLDERS); no workflow names
+#                    pull_request_target or workflow_run, written plainly,
+#                    outside a comment; the review triggers on
+#                    issue_comment created only; every job of it but parse
+#                    needs the gate, and its `if:` is exactly the gate's
+#                    answer; the gate refuses anyone but an admin with
 #                    `exit 1`. The session triggers on workflow_call only;
 #                    only the review job and ci.yml's two layer-3 jobs call
 #                    it, each ci.yml one with its `if:` as written here.
@@ -162,8 +165,11 @@
 # (install-mcp-server.ts), and how run.ts skips a fork's PR (S-FORK reads
 # only the input's default). A pin bump re-reads both by hand. Server-
 # managed settings delivered to the token's organization are a managed
-# source the CLI would apply before this file, whole; none are set, and no
-# check here reads them.
+# source ranked above this file: by default the CLI would take most keys
+# from it instead, though env (per variable) and a few others are read from
+# every managed source, and a set ANTHROPIC_BASE_URL can change whether it
+# is fetched (the CLI's managed-settings docs). None are set, and no check
+# here reads them.
 
 # Needs: python3, git and gh (authenticated; GH_TOKEN in CI). --prompt and
 # --check need only python3.
@@ -297,7 +303,7 @@ UNSAFE_EVENTS = re.compile(r"pull_request_target|workflow_run", re.I)
 # posture. An edit to either updates its pin here, in the same PR.
 PINNED = {
     REVIEW: "bbb14591ccc9657c56c1b89ef762a7d7f7e3821aa2d1994c0dd51f44c9400050",
-    SESSION: "52db2b675dc0fc1ef6a8303060ef31bf60e80fb08d1b404ab306a832195093fe",
+    SESSION: "40da35b751a48b7c98b6c3f8946fcba2b9c0ad25d4fcc718766e40a408131a44",
 }
 CI_CALL_IF = {
     "review-session": "if: needs.review-probe.outputs.layer3 == 'true'",
@@ -585,7 +591,8 @@ def secret_refs(lines):
     problem); github.token reads as GITHUB_TOKEN, and any other use of the
     whole github context (github['token'], toJSON(github)) as a problem. It
     reads one-line `${{ }}` expressions, bare `if:` values and `secrets:`
-    keys, outside comment lines; S-READABLE fails what it cannot read."""
+    keys, outside comment lines, as written plainly; other forms, such as
+    an escaped key or a quoted `}}`, pass."""
     job_at, cur, in_jobs = {}, "(workflow)", False
     for i, raw in enumerate(lines):
         if re.match(r"^jobs:\s*$", raw):
@@ -625,71 +632,6 @@ def secret_refs(lines):
                     out.append((job_at[i], f"github{rest[:20].rstrip()}"))
                 elif prop.group(1).lower() == "token":
                     out.append((job_at[i], "GITHUB_TOKEN"))
-    return out
-
-
-# S-READABLE: the shapes this line reader would misread.
-BLOCK_SCALAR = re.compile(r"^[|>][-+0-9]*\s*(#.*)?$")
-YAML_KEY = re.compile(r"""^(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s#'"&*!|>\[\]{},:-][^:#]*?|-[^\s:#][^:#]*?)\s*:(?:\s+(.*))?$""")
-
-
-def node_text(raw):
-    """A line's node, past its `- ` list markers: (the node, if it is a
-    `key:` pair, else None; its value)."""
-    s = raw.strip()
-    while s == "-" or s.startswith("- "):
-        s = s[1:].lstrip()
-    m = YAML_KEY.match(s)
-    return (s, (m.group(1) or "").strip()) if m else (None, s)
-
-
-def readable_problems(name, lines):
-    """Where a workflow is not plain enough for this script's line reader."""
-    out = []
-    scalar_at = None  # indent above which lines are block-scalar content
-    for i, raw in enumerate(lines):
-        for m in re.finditer(r"\$\{\{", raw):
-            if "}}" not in raw[m.end():]:
-                out.append(f"{name}:{i + 1} an expression continues past its line")
-        if scalar_at is not None:
-            if not raw.strip() or indent(raw) > scalar_at:
-                continue
-            scalar_at = None
-        s = raw.strip()
-        if not s or s.startswith("#"):
-            continue
-        key, value = node_text(raw)
-        head = (key or value).lstrip()
-        if (head.startswith(("&", "*")) or value.startswith(("&", "*")) or (key or "").startswith("<<")
-                or (value.startswith(("[", "{")) and re.search(
-                    r"[\[{,]\s*[&*]|:\s+[&*]", re.sub(r"\$\{\{.*?\}\}|'(?:[^']|'')*'|\"(?:[^\"\\]|\\.)*\"", "", value)))):
-            out.append(f"{name}:{i + 1} a YAML anchor or alias")
-        if BLOCK_SCALAR.match(value):
-            scalar_at = indent(raw)
-    for top in ("on", "permissions", "jobs", "env", "defaults", "concurrency"):
-        _, body = top_block(lines, top)
-        code = [r for r in body or [] if r.strip() and not r.strip().startswith("#")]
-        if code and min(indent(r) for r in code) != 2:
-            out.append(f"{name}: {top}: is not at 2 spaces")
-    _, body = top_block(lines, "jobs")
-    for r in body or []:
-        if r.strip() and not r.strip().startswith("#") and indent(r) == 2 \
-                and not re.fullmatch(r"  [A-Za-z0-9_-]+:\s*(#.*)?", r):
-            out.append(f"{name}: jobs: has {r.strip()[:40]!a} at 2 spaces, not a job id")
-    for job, jl in jobs_of(lines).items():
-        code = [r for r in jl if r.strip() and not r.strip().startswith("#")]
-        if code and min(indent(r) for r in code) != 4:
-            out.append(f"{name}:{job} its keys are not at 4 spaces")
-        for k, r in enumerate(jl):
-            if re.match(r"^    permissions:\s*(#.*)?$", r):
-                kids = []
-                for r2 in jl[k + 1:]:
-                    if r2.strip() and not r2.strip().startswith("#") and indent(r2) <= 4:
-                        break
-                    if r2.strip() and not r2.strip().startswith("#"):
-                        kids.append(r2)
-                if kids and min(indent(r2) for r2 in kids) != 6:
-                    out.append(f"{name}:{job} its permissions are not at 6 spaces")
     return out
 
 
@@ -769,7 +711,6 @@ def static_checks(f):
         name = os.path.basename(path)
         text = open(path).read()
         lines = text.split("\n")
-        unread += readable_problems(name, lines)
         perms += write_lines(name, lines)
         triggers += [f"{name}:{i + 1} names {m.group(0)}" for i, raw in enumerate(lines)
                      if not raw.strip().startswith("#") for m in [UNSAFE_EVENTS.search(raw)] if m]
@@ -879,14 +820,13 @@ def static_checks(f):
                 triggers.append(f"{name}: the parse job no longer refuses a non-admin with exit 1")
     rows.append(("S-CHECKOUT", not checkout, "every checkout drops its credentials; the review's is the pinned head"
                  + (f" ({'; '.join(checkout)})" if checkout else "")))
-    rows.append(("S-READABLE", not unread, "every workflow is plain enough for this line reader: no anchor or "
-                 "alias, every expression on one line, blocks at 2 spaces, job keys at 4, job permissions at 6"
-                 + (f" ({'; '.join(unread)})" if unread else "")))
-    rows.append(("S-PERMS", not perms, "workflow defaults are contents: read; jobs ask for no more than allowed; "
+    rows.append(("S-PERMS", not perms, "as read line by line: workflow defaults are contents: read; jobs ask "
+                 "for no more than allowed; "
                  "no write line but at an allow-listed job's permissions; "
                  "the session sets none and each caller sets its own"
                  + (f" ({'; '.join(perms)})" if perms else "")))
-    rows.append(("S-TRIGGERS", not triggers, "no workflow names pull_request_target or workflow_run; only "
+    rows.append(("S-TRIGGERS", not triggers, "as read line by line: no workflow names pull_request_target or "
+                 "workflow_run; only "
                  "the known holders name a secret or github.token, each only its own; only the session job "
                  "names an environment, exactly as written here; every job of the "
                  "review but parse is behind the admin gate, on issue_comment created; the session is called "

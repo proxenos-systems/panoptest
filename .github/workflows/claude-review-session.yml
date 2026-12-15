@@ -32,6 +32,15 @@
 # unprotected); merge; then delete the repository secret, which would
 # otherwise still reach every job.
 #
+# Where the boundary is. scripts/review-probe.py reads the other workflows
+# line by line, without a YAML parser: its rows are a lint against careless
+# edits, not a guarantee, and a workflow in a shape it does not expect (an
+# escaped key, say), deliberately or not, can pass them. "review" deploys
+# only from main, so what merges to main is the gate: a maintainer reads
+# every workflow diff before merging. "review-probe" runs only after the
+# repository admin approves the run, having read its workflow diff. A
+# fork's run gets no secret.
+#
 # scripts/review-probe.py pins this file whole by sha256 (S-PIN): an edit
 # here updates PINNED there, in the same pull request.
 name: Claude review session
@@ -154,7 +163,9 @@ jobs:
       # supplies, at any depth (outside .git/; a symlink named like one is
       # unlinked, never followed), and put back main's AGENTS.md, if main
       # has one. The review reads the PR's versions from the commit diff,
-      # not the working tree.
+      # not the working tree. The docs do not say whether the review skill
+      # reads REVIEW.md from the working tree or from the reviewed commit;
+      # this step covers the working tree only.
       #
       # The root copies go too: the action snapshots root config paths into
       # .claude-pr/ "for review agents", which would make a PR's root
@@ -305,9 +316,11 @@ jobs:
       #   two `gh pr` rules are how the review reads the PR.
       # - deny: the four git denies keep the remote URL, which carries the
       #   job token, out of casual output. `Read(./.git/**)` is the one
-      #   `.git` deny that applies, to Read, Grep and Glob alike; a Bash
-      #   search such as `grep -r` can still read there, so the job token in
-      #   .git/config stays the stated ceiling. Each bare tool name removes
+      #   `.git` deny that applies. It holds for Read; for Grep and Glob the
+      #   permissions docs call it best-effort, and a search from a
+      #   directory above .git may not be caught. A Bash search such as
+      #   `grep -r` can read there too, so the job token in .git/config
+      #   stays the stated ceiling. Each bare tool name removes
       #   that built-in tool from the session: every tool the CLI
       #   documents, and every one a 2.1.337 session listed, except the nine
       #   the review uses (Read, Grep, Glob, Bash, Agent, TaskCreate,
@@ -344,10 +357,16 @@ jobs:
       # servers: a project .mcp.json starts nothing.
       #
       # For maintainers: server-managed settings, delivered from Claude.ai
-      # to the token's organization, are a managed source too. By default
-      # the first managed source wins whole, so any such settings would
-      # replace this file for every review, and no check here would see it.
-      # None are set today. Before setting any, re-check this posture.
+      # to the token's organization, are a managed source too, ranked above
+      # this file. By default (first-wins) the CLI would then take most keys
+      # from them instead of from this file, for every review, and no check
+      # here would see it. A few keys are still read from every managed
+      # source, among them env (per variable), allowManagedMcpServersOnly
+      # and disableClaudeAiConnectors (the CLI's managed-settings docs,
+      # "Keys read from every admin source"). The same docs say a set
+      # ANTHROPIC_BASE_URL, which this file's env sets, can change whether
+      # that source is fetched at all. None are set today. Before setting
+      # any, re-check this posture.
       #
       # The action adds deny rules of its own (more for an author without
       # write access); they only narrow this posture. Any step of this job
@@ -438,8 +457,8 @@ jobs:
           # private, and never for layer 3, whose record is the artifact.
           # Logs are world-readable once the repository is public, and that
           # includes logs written while it was private: they stay readable
-          # until deleted, so going public deletes the review runs' logs
-          # first.
+          # until deleted. Nothing here deletes them: before the repository
+          # goes public, a maintainer deletes the review runs' logs by hand.
           show_full_output: ${{ github.event.repository.private && !inputs.fixture }}
           claude_args: --model ${{ inputs.model }}
 
