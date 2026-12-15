@@ -52,9 +52,11 @@ Toolchain). On Linux it also runs:
 - `check integrity` on `src/verdict.rs`;
 - the review probe's static checks on every PR (no secret needed), and,
   on a PR that changes the review's posture, its layer 3: one Claude
-  session under the review's policy, which needs the review's token. Such
-  a PR from a fork or from Dependabot gets no token, so it is carry-only:
-  a maintainer carries the change in a branch of this repository.
+  session under the review's policy, which needs the review's token (a
+  `review-probe` environment secret: each run waits for an admin's
+  approval). Such a PR from a fork or from Dependabot gets no token, so
+  it is carry-only: a maintainer carries the change in a branch of this
+  repository.
 
 `ci-gate` passes only when every other job succeeded, so it is the job to
 require. It is the required check only once a branch ruleset requires

@@ -60,15 +60,19 @@ sure `python3` resolves (see Toolchain). On Linux, CI also:
 - runs `check integrity` on `src/verdict.rs`;
 - runs the Claude review's probe (`scripts/review-probe.py`) on every PR.
   It checks the managed policy the review writes, the review's action
-  step, and every workflow's triggers, permissions, checkouts and pins. It
-  needs no secret. On a pull request that changes the review's posture
-  (a workflow, the probe, or a config path the review restores from main),
-  CI also runs one Claude session under the review's policy, over a
-  planted careless configuration, and checks its record. That needs the
-  review's token, so such a pull request from a fork or from Dependabot
-  is carry-only. GitHub passes a fork's run no secret (keep the private
-  repository setting "Send secrets to workflows from pull requests" off),
-  and the token is not a Dependabot secret. A maintainer carries the
+  step, and every workflow's triggers, permissions, checkouts and pins,
+  and fails if a `.claude/`, `.mcp.json` or `.claude.json` is tracked
+  anywhere. It needs no secret. On a pull request that changes the
+  review's posture (a workflow, the probe, a config path the review
+  restores from main, or the root REVIEW.md), CI also runs one Claude
+  session under the review's policy, over a careless configuration
+  planted in the runner's user settings, and checks its record. That
+  needs the review's token, a secret of the `review-probe` environment:
+  each such run waits until an admin approves it, and the admin reads the
+  workflow diff before approving. Such a pull request from a fork or from
+  Dependabot is carry-only. GitHub passes a fork's run no secret (keep the
+  private repository setting "Send secrets to workflows from pull requests"
+  off), and the token is not a Dependabot secret. A maintainer carries the
   change in a branch of this repository; a push onto a fork's branch is
   still a fork's run.
 

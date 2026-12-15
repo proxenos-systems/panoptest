@@ -198,16 +198,21 @@ jobs:
   # credential backstop on a table of texts. No model and no secret.
   #
   # Layer 3, only on a pull request from this repository that changes the
-  # review's posture (the filter step: any workflow, the probe, or a root
-  # config path the action restores from main; the probe checks that this
-  # list covers every path the pinned action restores): review-session
-  # runs the session workflow itself on Haiku, over a planted careless
-  # configuration, with a prompt of calls the policy must refuse and two it
-  # must allow; review-check reads its record. A probe the model did not
-  # attempt is asked once more (review-session-retry, review-check-retry),
-  # then fails.
+  # review's posture (the filter step: any workflow, the probe, a root
+  # config path the action restores from main, or the root REVIEW.md; the
+  # probe checks that this list covers every path the pinned action
+  # restores): review-session runs the session workflow itself on Haiku,
+  # over a careless configuration planted in the runner's user settings
+  # (the project scope is the probe's S-PROJECT row), with a prompt of
+  # calls the policy must refuse and two it must allow; review-check reads
+  # its record. A probe the model did not attempt is asked once more
+  # (review-session-retry, review-check-retry), then fails.
   #
-  # Layer 3 needs the OAuth token. Both of these pull requests are
+  # Layer 3 needs the OAuth token, a secret of the "review-probe"
+  # environment: the admin approves each run, and since the run uses the
+  # pull request's own workflows, read the workflow diff before approving
+  # (claude-review-session.yml's header has the settings). Both of these
+  # pull requests are
   # carry-only: a maintainer reviews the change and carries it in a branch
   # of this repository.
   # - A fork's: GitHub passes it no Actions secret, unless a private
@@ -243,7 +248,7 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          paths=(.github/workflows scripts/review-probe.py .claude .mcp.json .claude.json .gitmodules .ripgreprc CLAUDE.md CLAUDE.local.md AGENTS.md .husky)
+          paths=(.github/workflows scripts/review-probe.py .claude .mcp.json .claude.json .gitmodules .ripgreprc CLAUDE.md CLAUDE.local.md AGENTS.md .husky REVIEW.md)
           # A PR: its merge commit against its first parent, the base it was
           # merged onto. A push: against the previous tip. When that commit
           # is missing (a new branch, a force push), count it as changed.

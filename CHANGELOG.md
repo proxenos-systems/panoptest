@@ -146,9 +146,24 @@ First-run fixes ahead of the first public release. Records stay
     action input or command-line flag can widen it. It keeps the
     session out of auto mode, which the action asks for from 1.0.296. It
     also turns off every hook, MCP server and connector, and leaves the
-    session only the built-in tools it needs. `claude_args` carries only
-    the model, so the instructions it appended to the system prompt are
-    now part of the review's prompt.
+    session only the built-in tools it needs. It pins the API endpoint
+    and the subprocess credential scrub, so project settings cannot move
+    either. `claude_args` carries only the model, so the instructions it
+    appended to the system prompt are now part of the review's prompt.
+    Caveat: settings delivered from the server to the token's
+    organization are also managed, and by default would replace this
+    file whole. None are set.
+  - The review's OAuth token is an environment secret, not a repository
+    secret. The review's session takes it from the `review` environment,
+    which only `main` can deploy to, so a run from any other ref gets no
+    token. CI's layer-3 sessions take it from `review-probe`: an admin
+    approves each run, after reading the workflow diff. The session stops
+    at once if the token is empty, as it is when the secret is missing.
+  - The session refuses a model input that is not a model alias or ID,
+    whichever workflow calls it.
+  - The review now deletes every REVIEW.md a pull request supplies, as it
+    does with CLAUDE.md and AGENTS.md, since the review skill follows
+    them.
   - Fetching main's AGENTS.md now fails the review if the fetch fails or
     the file is not a regular file.
   - The prompt says the working-tree AGENTS.md is main's copy, so a
@@ -157,17 +172,28 @@ First-run fixes ahead of the first public release. Records stay
     says so, and names why any other run did not complete.
   - The session runs in its own reusable workflow, which takes the calling
     job's token. CI runs it on every pull request that changes the
-    review's posture, over a planted careless configuration, and checks
-    the session's record: default mode, only the review's tools, no MCP
-    server, nothing planted ran, and each refused or allowed call as
-    expected. Such a pull request from a fork or from Dependabot gets no
-    token and fails: it is carry-only, and a maintainer carries the change
-    in a branch of this repository.
+    review's posture, over a careless configuration planted in the
+    runner's user settings, and checks the session's record: default
+    mode, only the review's tools, no MCP server, nothing planted ran, and
+    each call refused (as the record's permission denials show) or
+    allowed as expected. The record is uploaded with the names of slash
+    commands, skills, plugins and agents replaced by their counts. Such a
+    pull request from a fork or from Dependabot gets no token and fails:
+    it is carry-only, and a maintainer carries the change in a branch of
+    this repository.
   - `scripts/review-probe.py` pins `claude-review.yml` and
     `claude-review-session.yml` whole, by sha256, so an edit to either
-    updates the pin in the same PR. It also checks every workflow's
-    secrets references, in any case and form. Only the review's jobs and
-    CI's layer-3 calls may name a secret, each only its own.
+    updates the pin in the same PR. It also reads every workflow line by
+    line: each `secrets` or `github.token` reference in a one-line
+    expression, each mention of `pull_request_target` or `workflow_run`,
+    and each `write` permission. Only the review's jobs and CI's layer-3
+    calls may name a secret, each only its own, and only the session job
+    names an environment, with the one line the probe holds. A workflow
+    it cannot read that way (a YAML anchor or alias, an expression over
+    several lines, keys off the usual indent) fails the check. It also
+    fails when the repository tracks a `.claude/`, `.mcp.json` or
+    `.claude.json`, at any depth: CI's session never sees the project
+    scope.
 
 ## [0.5.0] — 2026-10-04
 

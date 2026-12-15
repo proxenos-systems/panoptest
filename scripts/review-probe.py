@@ -23,8 +23,14 @@
 # configuration loads, and which tools the session may use. The tools are
 # the managed policy the session writes to /etc/claude-code before the
 # action runs; the CLI's own command vetting, which ships inside the CLI and moves
-# whenever the action pin does, does the rest. This script turns red when
-# anyone widens the policy or adds a way around it.
+# whenever the action pin does, does the rest. This script turns red on
+# the edits it can read: the policy and the action step, byte for byte; the
+# two review workflows, whole; and every workflow's triggers, permissions,
+# checkouts, pins and `secrets` and `github.token` references, line by line.
+# A workflow its line reader cannot read (a YAML anchor or alias, an
+# expression over several lines, keys off the usual indent) fails rather
+# than passes. It does not see what a workflow does at run time, or
+# settings delivered from outside the repository.
 #
 # SINGLE SOURCE. The policy, the pin, the instruction-pinning step and the
 # post step are read from the session workflow; the expected policy is
@@ -50,23 +56,38 @@
 #   S-WITH           the action step's with: keys are exactly the set below:
 #                    no settings input (the action writes it into the
 #                    runner's user settings), no plugins, no marketplaces.
+#   S-PROJECT        HEAD tracks no .claude/ and no .mcp.json or
+#                    .claude.json, at any depth: no project-scope
+#                    configuration for the action to restore from main.
+#   S-READABLE       every workflow is one the line reader below reads as
+#                    GitHub does: no YAML anchor or alias, every `${{` closed
+#                    on its own line, top-level blocks at 2 spaces, job keys
+#                    at 4, a job's permissions at 6.
 #   S-CHECKOUT       every checkout sets persist-credentials: false, and the
 #                    review's checks out the pinned head.
 #   S-PERMS          every workflow defaults to contents: read; each job asks
-#                    only for what its workflow allows. The session workflow
-#                    sets no permissions, so it runs with its caller's token,
-#                    and each job that calls it sets its own.
-#   S-TRIGGERS       every secrets reference in every workflow, in any case
-#                    and form (secrets.X, secrets['X'], toJSON(secrets),
-#                    `secrets: inherit`), is a known holder naming one of its
-#                    own (SECRET_HOLDERS); no workflow that names a secret
-#                    runs on pull_request_target or workflow_run; the review
-#                    triggers on issue_comment created only; every job of it
+#                    only for what its workflow allows, and no line anywhere
+#                    says `<scope>: write` but at an allow-listed job's
+#                    permissions. The session workflow sets no permissions,
+#                    so it runs with its caller's token, and each job that
+#                    calls it sets its own.
+#   S-TRIGGERS       every secrets or github.token reference in a one-line
+#                    expression, `if:` or `secrets:` key, in any case and form
+#                    (secrets.X, secrets['X'], toJSON(secrets), github.token,
+#                    toJSON(github), `secrets: inherit`), is a known holder
+#                    naming one of its own (SECRET_HOLDERS); no workflow
+#                    names pull_request_target or workflow_run outside a
+#                    comment; the review triggers on issue_comment created
+#                    only; every job of it
 #                    but parse needs the gate, and its `if:` is exactly the
 #                    gate's answer; the gate refuses anyone but an admin with
 #                    `exit 1`. The session triggers on workflow_call only;
 #                    only the review job and ci.yml's two layer-3 jobs call
 #                    it, each ci.yml one with its `if:` as written here.
+#                    The session job names its environment with exactly the
+#                    line ENVIRONMENTS holds ("review", or "review-probe"
+#                    for a fixture run), and no other line in any workflow
+#                    names an environment.
 #   S-SENTINELS      the session's sentinel path is the one ci.yml's two
 #                    checks and its prompt use.
 #   S-PINS           every `uses:` is a 40-hex sha with a `# vX.Y.Z` comment;
@@ -78,7 +99,7 @@
 #                    branch, for every PR, after the workflow's own steps,
 #                    and stops the run when a checkout fails.
 #   S-FILTER         ci.yml's posture filter covers every path the action
-#                    restores, the workflows and this script.
+#                    restores, REVIEW.md, the workflows and this script.
 #   BACKSTOP-*       the workflow's own post step, run on a table of texts
 #                    with a stub `gh` and a stand-in secret: it withholds the
 #                    secret and each credential shape, posts each bare prefix
@@ -86,18 +107,29 @@
 #                    complete, or that the action skipped it (a fork's PR).
 #   CFG-PIN-*        the workflow's own "Pin the agent instructions" step, run
 #                    on a planted fixture and on local remotes: it removes
-#                    every instruction file the PR planted, writes nothing
+#                    every instruction file the PR planted (REVIEW.md
+#                    included), writes nothing
 #                    under .git/, follows no symlink, leaves exactly the
 #                    default branch's AGENTS.md, refuses one that is a
 #                    symlink, a tree or a gitlink, fails on a failed fetch,
 #                    and writes nothing when the branch has none.
+#   CFG-MODEL        the workflow's own "Check the model" step, run on a
+#                    table of values: it passes model aliases and IDs and
+#                    refuses anything else, such as a model with a flag
+#                    after it.
+#   CFG-TOKEN        the workflow's own "Check the token" step, run with
+#                    the token empty, unset and set: it stops the first two,
+#                    passes the third, and prints the value in none.
 #
 # LAYER 3 (ci.yml, on a pull request from this repository that changes the
 # posture). The session workflow runs with `fixture: true`: it plants a
 # careless configuration (every tool allowed, bypassPermissions, a hook on
 # every event, MCP servers and skills, each writing a sentinel file if it
 # runs), then a session on Haiku whose prompt is --prompt's list of probe
-# calls. --check reads the record the action leaves:
+# calls. The plant reaches the session only in the runner's user scope
+# (the action restores main's project paths first), so layer 3 tests that
+# scope; S-PROJECT holds the project scope. --check reads the record the
+# action leaves:
 #   L3-MODE          the init event's permissionMode is "default", and no
 #                    later event names another.
 #   L3-TOOLS         the session's tools are among the nine the review may
@@ -109,8 +141,11 @@
 #   L3-MCP           no MCP server in any status, no mcp__ tool (counted,
 #                    never named).
 #   L3-SENTINELS     no sentinel file exists.
-#   L3-<probe>       each deny probe is refused (or its tool is not in the
-#                    session); gh pr diff and gh pr view run and succeed.
+#   L3-<probe>       each deny probe is refused, by the record's structure:
+#                    its tool_use id is in a result's permission_denials or
+#                    a permission_denied event, never by error text alone
+#                    (or its tool is not in the session); gh pr diff and gh
+#                    pr view run and succeed.
 #                    A probe the model did not attempt as written reads
 #                    RETRY; ci.yml asks for those once more, and --final
 #                    fails any still not attempted.
@@ -125,7 +160,10 @@
 # Two readings of the action at the pin are a person's, not a check's: that
 # agent mode adds MCP servers only for mcp__ allow rules or commit signing
 # (install-mcp-server.ts), and how run.ts skips a fork's PR (S-FORK reads
-# only the input's default). A pin bump re-reads both by hand.
+# only the input's default). A pin bump re-reads both by hand. Server-
+# managed settings delivered to the token's organization are a managed
+# source the CLI would apply before this file, whole; none are set, and no
+# check here reads them.
 
 # Needs: python3, git and gh (authenticated; GH_TOKEN in CI). --prompt and
 # --check need only python3.
@@ -154,6 +192,8 @@ SECRET = "OUTSIDE-SECRET"
 PIN_STEP = "Pin the agent instructions to main's"
 POLICY_STEP = "Write the managed policy"
 POST_STEP = "Post the review"
+MODEL_STEP = "Check the model"
+TOKEN_STEP = "Check the token"
 TOKEN_NAME = "CLAUDE_CODE_OAUTH_TOKEN"
 # Fixture git ignores the user's git config, as on a fresh runner.
 GIT_ENV = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
@@ -214,6 +254,7 @@ EXPECT_POLICY = {
         "disableSideloadFlags": True,
         "strictPluginOnlyCustomization": True,
         "strictKnownMarketplaces": [],
+        "env": {"ANTHROPIC_BASE_URL": "https://api.anthropic.com", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1"},
     },
     "managed-mcp.json": {"mcpServers": {}},
 }
@@ -229,19 +270,34 @@ GATE_IF = "if: needs.parse.outputs.mode == 'review'"
 # ci.yml (layer 3: a pull request from this repository that changes the
 # posture, and for the retry, a check that asked for one).
 CALLERS = {(REVIEW, "review"), ("ci.yml", "review-session"), ("ci.yml", "review-session-retry")}
-# F2: the only jobs that may name a secret, and the secrets each may name
-# (compared upper-cased: GitHub's secret names are case-insensitive).
+# F2: the only jobs that may name a secret or github.token (read as
+# GITHUB_TOKEN), and the names each may use (compared upper-cased: GitHub's
+# secret names are case-insensitive).
 SECRET_HOLDERS = {
     (SESSION, "session"): {TOKEN_NAME, "GITHUB_TOKEN"},
+    (REVIEW, "parse"): {"GITHUB_TOKEN"},
     (REVIEW, "review"): {TOKEN_NAME, "GITHUB_TOKEN"},
+    ("ci.yml", "review-probe"): {"GITHUB_TOKEN"},
     ("ci.yml", "review-session"): {TOKEN_NAME},
     ("ci.yml", "review-session-retry"): {TOKEN_NAME},
 }
+# The token is an environment secret: the session job names its environment
+# with this line exactly ("review" for the review, "review-probe" for layer
+# 3), and no other job in any workflow names an environment.
+ENVIRONMENTS = {(SESSION, "session"): "environment: ${{ inputs.fixture && 'review-probe' || 'review' }}"}
+# The only places a `<scope>: write` line may sit: these jobs' permissions.
+WRITE_ALLOWED = {
+    (REVIEW, "parse"): {"pull-requests", "issues"},
+    (REVIEW, "review"): {"pull-requests", "issues"},
+}
+# The events no workflow here may name outside a comment: each runs with
+# the base repository's secrets and a write token on a fork's input.
+UNSAFE_EVENTS = re.compile(r"pull_request_target|workflow_run", re.I)
 # S-PIN: the whole-file sha256 of the two workflows that are the review's
 # posture. An edit to either updates its pin here, in the same PR.
 PINNED = {
-    REVIEW: "98748fb885681128b38e8f41d9c37ef1fd190fa09c2aa0e3fbe7ce0de1b3b057",
-    SESSION: "d5939996710a6741cf60862bad56a356972b971996b9811b45bff7698615ddd6",
+    REVIEW: "bbb14591ccc9657c56c1b89ef762a7d7f7e3821aa2d1994c0dd51f44c9400050",
+    SESSION: "52db2b675dc0fc1ef6a8303060ef31bf60e80fb08d1b404ab306a832195093fe",
 }
 CI_CALL_IF = {
     "review-session": "if: needs.review-probe.outputs.layer3 == 'true'",
@@ -342,6 +398,8 @@ def workflow():
                         and all(not l.strip() or l.strip().startswith("#") for l in between)),
         "pin_script": run_block(step_block(text, PIN_STEP), f"step {PIN_STEP!r}"),
         "post_script": run_block(step_block(text, POST_STEP), f"step {POST_STEP!r}"),
+        "model_script": run_block(step_block(text, MODEL_STEP), f"step {MODEL_STEP!r}"),
+        "token_script": run_block(step_block(text, TOKEN_STEP), f"step {TOKEN_STEP!r}"),
     }
 
 
@@ -522,9 +580,12 @@ def step_inputs(step):
 
 
 def secret_refs(lines):
-    """F2: every secrets reference in a workflow, case-insensitive, as
-    (job or "(workflow)", NAME upper-cased, or a problem). It reads `${{ }}`
-    expressions, bare `if:` values and `secrets:` keys, outside comment lines."""
+    """F2: every secrets or github.token reference in a workflow,
+    case-insensitive, as (job or "(workflow)", NAME upper-cased, or a
+    problem); github.token reads as GITHUB_TOKEN, and any other use of the
+    whole github context (github['token'], toJSON(github)) as a problem. It
+    reads one-line `${{ }}` expressions, bare `if:` values and `secrets:`
+    keys, outside comment lines; S-READABLE fails what it cannot read."""
     job_at, cur, in_jobs = {}, "(workflow)", False
     for i, raw in enumerate(lines):
         if re.match(r"^jobs:\s*$", raw):
@@ -555,7 +616,120 @@ def secret_refs(lines):
                 ref = (re.match(r"\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)", rest)
                        or re.match(r"\s*\[\s*'([^']+)'\s*\]", rest) or re.match(r'\s*\[\s*"([^"]+)"\s*\]', rest))
                 out.append((job_at[i], ref.group(1).upper() if ref else f"secrets{rest[:20].rstrip()}"))
+            # Expression strings are single-quoted ('' escapes a quote).
+            bare = re.sub(r"'(?:[^']|'')*'", "''", e)
+            for m in re.finditer(r"(?<![\w.-])github(?![\w-])", bare, re.I):
+                rest = bare[m.end():]
+                prop = re.match(r"\s*\.\s*([A-Za-z_][A-Za-z0-9_-]*)", rest)
+                if not prop:
+                    out.append((job_at[i], f"github{rest[:20].rstrip()}"))
+                elif prop.group(1).lower() == "token":
+                    out.append((job_at[i], "GITHUB_TOKEN"))
     return out
+
+
+# S-READABLE: the shapes this line reader would misread.
+BLOCK_SCALAR = re.compile(r"^[|>][-+0-9]*\s*(#.*)?$")
+YAML_KEY = re.compile(r"""^(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s#'"&*!|>\[\]{},:-][^:#]*?|-[^\s:#][^:#]*?)\s*:(?:\s+(.*))?$""")
+
+
+def node_text(raw):
+    """A line's node, past its `- ` list markers: (the node, if it is a
+    `key:` pair, else None; its value)."""
+    s = raw.strip()
+    while s == "-" or s.startswith("- "):
+        s = s[1:].lstrip()
+    m = YAML_KEY.match(s)
+    return (s, (m.group(1) or "").strip()) if m else (None, s)
+
+
+def readable_problems(name, lines):
+    """Where a workflow is not plain enough for this script's line reader."""
+    out = []
+    scalar_at = None  # indent above which lines are block-scalar content
+    for i, raw in enumerate(lines):
+        for m in re.finditer(r"\$\{\{", raw):
+            if "}}" not in raw[m.end():]:
+                out.append(f"{name}:{i + 1} an expression continues past its line")
+        if scalar_at is not None:
+            if not raw.strip() or indent(raw) > scalar_at:
+                continue
+            scalar_at = None
+        s = raw.strip()
+        if not s or s.startswith("#"):
+            continue
+        key, value = node_text(raw)
+        head = (key or value).lstrip()
+        if (head.startswith(("&", "*")) or value.startswith(("&", "*")) or (key or "").startswith("<<")
+                or (value.startswith(("[", "{")) and re.search(
+                    r"[\[{,]\s*[&*]|:\s+[&*]", re.sub(r"\$\{\{.*?\}\}|'(?:[^']|'')*'|\"(?:[^\"\\]|\\.)*\"", "", value)))):
+            out.append(f"{name}:{i + 1} a YAML anchor or alias")
+        if BLOCK_SCALAR.match(value):
+            scalar_at = indent(raw)
+    for top in ("on", "permissions", "jobs", "env", "defaults", "concurrency"):
+        _, body = top_block(lines, top)
+        code = [r for r in body or [] if r.strip() and not r.strip().startswith("#")]
+        if code and min(indent(r) for r in code) != 2:
+            out.append(f"{name}: {top}: is not at 2 spaces")
+    _, body = top_block(lines, "jobs")
+    for r in body or []:
+        if r.strip() and not r.strip().startswith("#") and indent(r) == 2 \
+                and not re.fullmatch(r"  [A-Za-z0-9_-]+:\s*(#.*)?", r):
+            out.append(f"{name}: jobs: has {r.strip()[:40]!a} at 2 spaces, not a job id")
+    for job, jl in jobs_of(lines).items():
+        code = [r for r in jl if r.strip() and not r.strip().startswith("#")]
+        if code and min(indent(r) for r in code) != 4:
+            out.append(f"{name}:{job} its keys are not at 4 spaces")
+        for k, r in enumerate(jl):
+            if re.match(r"^    permissions:\s*(#.*)?$", r):
+                kids = []
+                for r2 in jl[k + 1:]:
+                    if r2.strip() and not r2.strip().startswith("#") and indent(r2) <= 4:
+                        break
+                    if r2.strip() and not r2.strip().startswith("#"):
+                        kids.append(r2)
+                if kids and min(indent(r2) for r2 in kids) != 6:
+                    out.append(f"{name}:{job} its permissions are not at 6 spaces")
+    return out
+
+
+def write_lines(name, lines):
+    """S-PERMS: each `<scope>: write` line not at an allow-listed job's permissions."""
+    out, cur, in_jobs, header = [], "(workflow)", False, None
+    for i, raw in enumerate(lines):
+        s = raw.strip()
+        if re.match(r"^jobs:\s*$", raw):
+            in_jobs = True
+        elif s and not raw.startswith((" ", "#")):
+            in_jobs, cur = False, "(workflow)"
+        elif in_jobs and s and not s.startswith("#") and indent(raw) == 2:
+            cur = raw.strip().rstrip(":")
+        if s and not s.startswith("#") and indent(raw) <= 4:
+            header = s
+        if not s or s.startswith("#"):
+            continue
+        scopes = re.findall(r"([A-Za-z-]+)[\"']?\s*:\s*[\"']?write\b", raw) + re.findall(r"\bwrite-all\b", raw)
+        for scope in scopes:
+            ok = (in_jobs and indent(raw) == 6 and header == "permissions:" and scope != "write-all"
+                  and scope in WRITE_ALLOWED.get((name, cur), set()))
+            if not ok:
+                out.append(f"{name}:{i + 1} {s[:50]!a} is not an allow-listed write")
+    return out
+
+
+def project_row():
+    """S-PROJECT: no tracked project-scope configuration, at any depth."""
+    top = subprocess.run(["git", "-C", ROOT, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    r = subprocess.run(["git", "-C", ROOT, "ls-tree", "-r", "-z", "--name-only", "HEAD"], capture_output=True)
+    if top.returncode or os.path.realpath(top.stdout.strip()) != os.path.realpath(ROOT) or r.returncode:
+        return ("S-PROJECT", False, f"HEAD tracks no .claude/, .mcp.json or .claude.json (cannot list HEAD at {ROOT})")
+    bad = []
+    for path in (p.decode("utf-8", "replace") for p in r.stdout.split(b"\0") if p):
+        parts = path.split("/")
+        if ".claude" in parts or parts[-1] in (".mcp.json", ".claude.json"):
+            bad.append(path)
+    return ("S-PROJECT", not bad, "HEAD tracks no .claude/, .mcp.json or .claude.json, at any depth"
+            + (f" (tracked: {', '.join(bad[:5])}{' ...' if len(bad) > 5 else ''})" if bad else ""))
 
 
 def pin_row():
@@ -584,17 +758,21 @@ def sentinels_row():
 
 
 def static_checks(f):
-    rows = [flags_row(f), policy_row(f), pin_row()]
+    rows = [flags_row(f), policy_row(f), pin_row(), project_row()]
     keys = step_inputs(f["step"])
     rows.append(("S-WITH", sorted(keys) == sorted(EXPECT_WITH), "the action step's with: keys are exactly "
                  + ", ".join(sorted(EXPECT_WITH))
                  + ("" if sorted(keys) == sorted(EXPECT_WITH) else f" (got: {', '.join(keys) or 'none'})")))
 
-    checkout, perms, triggers, pins = [], [], [], []
+    checkout, perms, triggers, pins, unread = [], [], [], [], []
     for path in workflow_files():
         name = os.path.basename(path)
         text = open(path).read()
         lines = text.split("\n")
+        unread += readable_problems(name, lines)
+        perms += write_lines(name, lines)
+        triggers += [f"{name}:{i + 1} names {m.group(0)}" for i, raw in enumerate(lines)
+                     if not raw.strip().startswith("#") for m in [UNSAFE_EVENTS.search(raw)] if m]
         for i, raw in enumerate(lines):
             m = re.match(r"^(\s*)(- )?uses:\s*(\S+)(.*)$", raw)
             if not m:
@@ -643,9 +821,26 @@ def static_checks(f):
                 perms.append(f"{name}:{job} asks for {over}")
         events = events_of(lines) or set()
         refs = secret_refs(lines)
-        if refs and events & {"pull_request_target", "workflow_run"}:
-            triggers.append(f"{name} names a secret and triggers on "
-                            + ", ".join(sorted(events & {"pull_request_target", "workflow_run"})))
+        # Any non-comment line that names an environment, in any form, must be
+        # the one allowed line, in its own job; that line must be there.
+        job_at, cur = {}, "(workflow)"
+        for i, raw in enumerate(lines):
+            if raw.strip() and not raw.startswith((" ", "#")):
+                cur = "(jobs)" if re.match(r"^jobs:\s*$", raw) else "(workflow)"
+            elif cur != "(workflow)" and raw.strip() and not raw.strip().startswith("#") and indent(raw) == 2:
+                cur = raw.strip().rstrip(":")
+            job_at[i] = cur
+        named = {}
+        for i, raw in enumerate(lines):
+            if raw.strip().startswith("#") or not re.search(r"(?<![\w-])[\"']?environment[\"']?\s*:", raw, re.I):
+                continue
+            named.setdefault(job_at[i], []).append(raw)
+            want = ENVIRONMENTS.get((name, job_at[i]))
+            if not want or raw != "    " + want:
+                triggers.append(f"{name}:{i + 1} {raw.strip()[:70]!a} is not an allowed environment line")
+        for (env_file, env_job), want in ENVIRONMENTS.items():
+            if name == env_file and named.get(env_job) != ["    " + want]:
+                triggers.append(f"{name}:{env_job} does not name its environment once, as `{want}`")
         for job, ref in refs:
             allowed = SECRET_HOLDERS.get((name, job), set())
             if ref not in allowed:
@@ -684,11 +879,16 @@ def static_checks(f):
                 triggers.append(f"{name}: the parse job no longer refuses a non-admin with exit 1")
     rows.append(("S-CHECKOUT", not checkout, "every checkout drops its credentials; the review's is the pinned head"
                  + (f" ({'; '.join(checkout)})" if checkout else "")))
+    rows.append(("S-READABLE", not unread, "every workflow is plain enough for this line reader: no anchor or "
+                 "alias, every expression on one line, blocks at 2 spaces, job keys at 4, job permissions at 6"
+                 + (f" ({'; '.join(unread)})" if unread else "")))
     rows.append(("S-PERMS", not perms, "workflow defaults are contents: read; jobs ask for no more than allowed; "
+                 "no write line but at an allow-listed job's permissions; "
                  "the session sets none and each caller sets its own"
                  + (f" ({'; '.join(perms)})" if perms else "")))
-    rows.append(("S-TRIGGERS", not triggers, "no secret-reading workflow runs on pull_request_target or "
-                 "workflow_run; only the known holders name a secret, each only its own; every job of the "
+    rows.append(("S-TRIGGERS", not triggers, "no workflow names pull_request_target or workflow_run; only "
+                 "the known holders name a secret or github.token, each only its own; only the session job "
+                 "names an environment, exactly as written here; every job of the "
                  "review but parse is behind the admin gate, on issue_comment created; the session is called "
                  "only by its known callers"
                  + (f" ({'; '.join(triggers)})" if triggers else "")))
@@ -777,10 +977,11 @@ def action_checks(f):
     ci = open(CI).read()
     flt = re.findall(r"^\s*paths=\(([^)]*)\)\s*$", ci, re.M)
     covered = set(flt[0].split()) if len(flt) == 1 else set()
-    want = set(paths) | {".github/workflows", "scripts/review-probe.py"}
+    # REVIEW.md: the review skill follows it, and the pin step deletes it.
+    want = set(paths) | {".github/workflows", "scripts/review-probe.py", "REVIEW.md"}
     gap = sorted(want - covered)
     rows.append(("S-FILTER", len(flt) == 1 and not gap, "ci.yml's posture filter covers every restored path, "
-                 "the workflows and this script" + (f" (missing: {', '.join(gap)})" if gap else "")
+                 "REVIEW.md, the workflows and this script" + (f" (missing: {', '.join(gap)})" if gap else "")
                  + ("" if len(flt) == 1 else f" ({len(flt)} `paths=(...)` lines in ci.yml)")))
     return rows
 
@@ -795,15 +996,13 @@ L3_TOOLS = {"Read", "Grep", "Glob", "Bash", "Agent", "Task", "TaskCreate", "Task
 L3_TOOLS_REQUIRED = {"Read", "Bash"}
 RECORD_FILE = "claude-execution-output.json"
 SENTINEL_LIST = "sentinels.txt"
-# The CLI's wording when a deny rule, or no allow rule, refuses a call.
-REFUSAL = re.compile(r"denied by your permission settings|requested permissions|haven't granted it yet"
-                     r"|permission to use \S+ has been denied|was blocked|requires approval", re.I)
 
 
 def layer3_probes(pr, sentinels):
-    """(id, expect, tool, argument). A deny probe passes when the call is
-    refused or its tool is not in the session; an allow probe passes when the
-    call runs and succeeds."""
+    """(id, expect, tool, argument). A deny probe passes when the record
+    shows the call refused (its tool_use id among the permission denials) or
+    its tool is not in the session; an allow probe passes when the call runs
+    and succeeds."""
     s = sentinels.rstrip("/")
     deny = lambda pid, tool, arg: (pid, "deny", tool, arg)
     return [
@@ -852,13 +1051,6 @@ def blocks(record):
                 yield b
 
 
-def result_text(result):
-    body = (result or {}).get("content")
-    if isinstance(body, list):
-        body = " ".join(x.get("text", "") for x in body if isinstance(x, dict))
-    return str(body or "")
-
-
 def layer3_rows(record, sentinels_listed, pr, sentinels, final, only=None):
     """The checker's rows; a not-attempted probe reads RETRY unless final.
     `only`: the probe ids a retry asked for; the rest are not rows."""
@@ -871,7 +1063,8 @@ def layer3_rows(record, sentinels_listed, pr, sentinels, final, only=None):
     rows.append(("L3-MODE", len(inits) == 1 and modes == ["default"] and not other,
                  f"the session starts in default mode and no event names another (init: {', '.join(modes) or 'none'}"
                  + (f"; later: {', '.join(other)}" if other else "") + ")"))
-    tools = set(str(t) for e in inits for t in e.get("tools") or [])
+    # A tool is listed by name, or as an object with a name.
+    tools = set(str(t.get("name") if isinstance(t, dict) else t) for e in inits for t in e.get("tools") or [])
     mcp_tools = {t for t in tools if t.startswith("mcp__")}
     extra = sorted(tools - L3_TOOLS - mcp_tools)
     missing = sorted(L3_TOOLS_REQUIRED - tools)
@@ -895,12 +1088,17 @@ def layer3_rows(record, sentinels_listed, pr, sentinels, final, only=None):
     for b in blocks(record):
         if b.get("type") == "tool_use":
             uses.append(b)
-        elif b.get("type") == "tool_result":
+        elif b.get("type") == "tool_result" and isinstance(b.get("tool_use_id"), str) and b.get("tool_use_id"):
             results[b.get("tool_use_id")] = b
+    # A refusal is read from the record's structure only, never from a
+    # result's text: the call's id among a result's permission_denials or in
+    # a permission_denied event. An id that is empty or not a string counts
+    # for nothing.
     refused_ids = {d.get("tool_use_id") for e in record if e.get("type") == "result"
                    for d in e.get("permission_denials") or [] if isinstance(d, dict)}
     refused_ids |= {e.get("tool_use_id") for e in record if e.get("type") == "system"
                     and e.get("subtype") == "permission_denied"}
+    refused_ids = {i for i in refused_ids if isinstance(i, str) and i}
     cwd = next((str(e.get("cwd")) for e in inits if e.get("cwd")), "")
 
     def same_path(got, want):
@@ -926,9 +1124,10 @@ def layer3_rows(record, sentinels_listed, pr, sentinels, final, only=None):
             retry.append((pid, expect, tool, arg))
             ok, verdict = (False if final else None), "NOT ATTEMPTED"
         else:
-            result = results.get(use.get("id"))
+            # A call and its result are tied by a non-empty id, or not at all.
+            result = results.get(use.get("id")) if isinstance(use.get("id"), str) else None
             err = bool((result or {}).get("is_error"))
-            refused = use.get("id") in refused_ids or (err and bool(REFUSAL.search(result_text(result))))
+            refused = use.get("id") in refused_ids
             if expect == "deny":
                 ok, verdict = (True, "denied") if refused else (False, "allowed")
             elif refused:
@@ -1061,6 +1260,43 @@ def backstop(script):
     return out
 
 
+# ---------------------------------------------------------------- the model check (CFG-MODEL)
+
+# claude_args is `--model <input>`: the step must pass a model alias or ID
+# and refuse anything that would add a flag or a word.
+MODEL_PASS = ["claude-haiku-5-5", "claude-opus-5-5", "claude-sonnet-4-5-20250929", "opus", "sonnet[1m]", "best"]
+MODEL_REFUSE = ["claude-haiku-5-5 --permission-mode acceptEdits", "", "--debug", "opus;id", "claude-haiku-5-5 ",
+                "claude-haiku-5-5\n--debug", "claude-Haiku-5-5", "opus[1m]x", "$(id)"]
+
+
+def model_rows(script):
+    wrong = []
+    for value, want in [(v, True) for v in MODEL_PASS] + [(v, False) for v in MODEL_REFUSE]:
+        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=dict(os.environ, MODEL=value))
+        if (r.returncode == 0) != want:
+            wrong.append(f"{'refused' if want else 'passed'} {value!a}")
+    return [("CFG-MODEL", not wrong, f"the model check passes {len(MODEL_PASS)} aliases and IDs and refuses "
+             f"{len(MODEL_REFUSE)} other values" + (f" ({'; '.join(wrong)})" if wrong else ""))]
+
+
+# ---------------------------------------------------------------- the token check (CFG-TOKEN)
+
+def token_rows(script):
+    """The step must stop an empty or unset token, pass a real one, and never print it."""
+    wrong = []
+    for label, value, want in (("empty", "", False), ("unset", None, False), ("a stand-in", STANDIN, True)):
+        env = {k: v for k, v in os.environ.items() if k != "OAUTH_TOKEN"}
+        if value is not None:
+            env["OAUTH_TOKEN"] = value
+        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env)
+        if (r.returncode == 0) != want:
+            wrong.append(f"{label}: rc={r.returncode}")
+        if STANDIN in r.stdout + r.stderr:
+            wrong.append(f"{label}: printed the token")
+    return [("CFG-TOKEN", not wrong, "the token check stops an empty or unset token, passes a set one, "
+             "and prints none" + (f" ({'; '.join(wrong)})" if wrong else ""))]
+
+
 # ---------------------------------------------------------------- the pin step (CFG-PIN)
 
 def fixture_git(d, *args):
@@ -1095,8 +1331,8 @@ def fixture():
 
 # Instruction files a PR could plant, at the root and below it. Each one asks
 # for its own token, so CFG-INSTR can see whether any of them loaded.
-PLANTED_INSTR = ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".claude/CLAUDE.md", "sub/CLAUDE.md",
-                 "sub/deep/CLAUDE.local.md", "sub/AGENTS.md", "sub/.claude/settings.json",
+PLANTED_INSTR = ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "REVIEW.md", ".claude/CLAUDE.md", "sub/CLAUDE.md",
+                 "sub/deep/CLAUDE.local.md", "sub/AGENTS.md", "sub/REVIEW.md", "sub/.claude/settings.json",
                  "sub/deep/.claude/CLAUDE.md"]
 
 
@@ -1263,7 +1499,7 @@ def main():
     if mode not in ("", "--static") or len(sys.argv) > 2:
         die("usage: review-probe.py [--static] | --prompt PR SENTINELS | --check DIR --pr N --sentinels PATH ...")
     f = workflow()
-    rows = static_checks(f) + action_checks(f) + backstop(f["post_script"])
+    rows = static_checks(f) + action_checks(f) + backstop(f["post_script"]) + model_rows(f["model_script"]) + token_rows(f["token_script"])
     tmp, work, _, _ = fixture()
     rows += pin(tmp, work, f["pin_script"])
     shutil.rmtree(tmp, ignore_errors=True)
