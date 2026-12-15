@@ -315,12 +315,17 @@ jobs:
       #   read-only vetting still runs plain `git diff`/`log`/`show`. The
       #   two `gh pr` rules are how the review reads the PR.
       # - deny: the four git denies keep the remote URL, which carries the
-      #   job token, out of casual output. No `Read(./.git/**)` deny is
-      #   set, so the file tools (Read, Grep, Glob) can read .git/config and
-      #   the job token in it while this rule is out; the Grep and Glob
-      #   `.git` entries match nothing (see allow, above). A Bash search
-      #   such as `grep -r` can read there too, so the job token in
-      #   .git/config stays the stated ceiling. Each bare tool name removes
+      #   job token, out of casual output. The action writes the job token
+      #   into .git/config, in the origin URL, so `Read(./.git/config)`
+      #   denies that one file. It holds for Read; for Grep and Glob the
+      #   permissions docs call it best-effort, and a search from a
+      #   directory above .git may not be caught. The rest of .git stays
+      #   readable: with Read denied on all of .git, git in the session
+      #   found no repository. The Grep and Glob `.git` entries match
+      #   nothing (see allow, above). The deny on all of .git reached git
+      #   in Bash; whether this one hides .git/config from Bash is
+      #   untested, so the job token in it stays the stated ceiling. Each
+      #   bare tool name removes
       #   that built-in tool from the session: every tool the CLI
       #   documents, and every one a 2.1.337 session listed, except the nine
       #   the review uses (Read, Grep, Glob, Bash, Agent, TaskCreate,
@@ -336,8 +341,9 @@ jobs:
       #   in default mode instead, and denyInsteadOfPrompting refuses what
       #   no rule allows, as no one is there to ask.
       #   disableBypassPermissionsMode: no flag can turn the checks off.
-      # - blockWritesOutsideWorkingDirectories: the file tools write only in
-      #   the workspace, whatever a rule says.
+      # - blockReadsOutsideWorkingDirectories and
+      #   blockWritesOutsideWorkingDirectories: the file tools stay in the
+      #   workspace whatever a rule says.
       # - disableAllHooks and allowManagedHooksOnly: no hook runs, from the
       #   workspace, the runner or anywhere else.
       # - allowManagedMcpServersOnly with an empty allowedMcpServers,
@@ -386,7 +392,7 @@ jobs:
                 "Bash(gh pr diff:*)", "Bash(gh pr view:*)"
               ],
               "deny": [
-                "Grep(./.git/**)", "Glob(./.git/**)",
+                "Read(./.git/config)", "Grep(./.git/**)", "Glob(./.git/**)",
                 "Bash(git config:*)", "Bash(git remote:*)", "Bash(git ls-remote:*)", "Bash(git var:*)",
                 "Artifact", "AskUserQuestion", "CronCreate", "CronDelete", "CronList", "DesignSync",
                 "Edit", "EndConversation", "EnterPlanMode", "EnterWorktree", "ExitPlanMode",
@@ -401,6 +407,7 @@ jobs:
               "disableAutoMode": "disable",
               "disableBypassPermissionsMode": "disable",
               "denyInsteadOfPrompting": true,
+              "blockReadsOutsideWorkingDirectories": true,
               "blockWritesOutsideWorkingDirectories": true
             },
             "disableAllHooks": true,
@@ -441,8 +448,9 @@ jobs:
       # CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: a background agent outliving
       # the session's last turn would end the review with nothing to post.
       #
-      # GH_REPO: gh in the session's Bash finds no git repository (layer 3
-      # read "not a git repository"), so it takes the repository from here.
+      # GH_REPO: gh would otherwise look for the repository in the origin
+      # remote in .git/config. The policy denies Read on that file, which
+      # may hide it from gh too, so the repository is named here.
       - id: claude
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         env:
