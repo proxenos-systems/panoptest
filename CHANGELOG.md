@@ -154,6 +154,13 @@ First-run fixes ahead of the first public release. Records stay
     section a PR adds is no longer reported as missing.
   - A pull request from a fork gets no Claude review. The status comment
     says so, and names why any other run did not complete.
+  - The session runs in its own reusable workflow, which takes the calling
+    job's token. CI runs it on every pull request that changes the
+    review's posture, over a planted careless configuration, and checks
+    the session's record: default mode, only the review's tools, no MCP
+    server, nothing planted ran, and each refused or allowed call as
+    expected. Such a pull request from a fork fails, since a fork's run
+    gets no token; a maintainer carries the change in a branch here.
 
 ## [0.5.0] — 2026-10-04
 

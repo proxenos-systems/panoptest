@@ -61,7 +61,12 @@ sure `python3` resolves (see Toolchain). On Linux, CI also:
 - runs the Claude review's probe (`scripts/review-probe.py`) on every PR.
   It checks the managed policy the review writes, the review's action
   step, and every workflow's triggers, permissions, checkouts and pins. It
-  needs no secret.
+  needs no secret. On a pull request that changes the review's posture
+  (a workflow, the probe, or a config path the review restores from main),
+  CI also runs one Claude session under the review's policy, over a
+  planted careless configuration, and checks its record. That needs the
+  review's token, which GitHub gives no fork, so such a pull request from
+  a fork fails; a maintainer carries the change in a branch here.
 
 `ci-gate` passes only when every other CI job succeeded, so it is the job
 to require. It is the required check only once a branch ruleset requires

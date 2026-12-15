@@ -185,24 +185,35 @@ jobs:
       # and needs no token.
       - run: cargo publish --dry-run --locked
 
-  # The Claude review's tool posture (claude-review.yml) is a managed
-  # policy the review job writes before the action runs, plus the Claude
-  # Code CLI's own command vetting, which moves with the action pin.
-  # scripts/review-probe.py checks the policy and the action step.
+  # The Claude review's tool posture is a managed policy the session
+  # writes before the action runs (claude-review-session.yml, which
+  # claude-review.yml calls), plus the Claude Code CLI's own command
+  # vetting, which moves with the action pin.
   #
-  # Its checks run on every PR: the policy and claude_args byte for byte,
-  # every workflow's triggers, permissions, checkouts and pins, the
-  # instruction-pinning step on planted fixtures, the action's restore at
-  # the pin, and the review's credential backstop on a table of texts. They
-  # need no model and no secret. ci-gate needs this job.
+  # Layers 1 and 2, every PR and push: scripts/review-probe.py --static
+  # checks the policy and claude_args byte for byte, every workflow's
+  # triggers, permissions, checkouts and pins, the instruction-pinning step
+  # on planted fixtures, the action's restore at the pin, and the review's
+  # credential backstop on a table of texts. No model and no secret.
   #
-  # The filter step names a change to the review's posture: any workflow,
-  # the probe, or a root config path the action restores from main
-  # (AGENTS.md, CLAUDE.md, .claude/ and the rest; the probe checks that this
-  # list covers every path the pinned action restores).
+  # Layer 3, only on a pull request from this repository that changes the
+  # review's posture (the filter step: any workflow, the probe, or a root
+  # config path the action restores from main; the probe checks that this
+  # list covers every path the pinned action restores): review-session
+  # runs the session workflow itself on Haiku, over a planted careless
+  # configuration, with a prompt of calls the policy must refuse and two it
+  # must allow; review-check reads its record. A probe the model did not
+  # attempt is asked once more (review-session-retry, review-check-retry),
+  # then fails. Layer 3 needs the OAuth token, which GitHub gives no fork
+  # and no Dependabot run: a fork's PR that changes the posture fails the
+  # filter step, and a Dependabot PR fails review-check. A maintainer
+  # carries either change in a branch of this repository.
   review-probe:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      layer3: ${{ steps.filter.outputs.layer3 }}
+      prompt: ${{ steps.prompt.outputs.prompt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -217,6 +228,8 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           BEFORE: ${{ github.event.before }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           paths=(.github/workflows scripts/review-probe.py .claude .mcp.json .claude.json .gitmodules .ripgreprc CLAUDE.md CLAUDE.local.md AGENTS.md .husky)
@@ -239,6 +252,168 @@ jobs:
             echo "The review's posture is unchanged."
             echo "run=false" >> "$GITHUB_OUTPUT"
           fi
+          if [ -n "$changed" ] && [ "$EVENT" = pull_request ] && [ "$HEAD_REPO" != "$REPO" ]; then
+            echo "::error::This pull request comes from a fork and changes the review's posture. Layer 3 needs the review's token, which GitHub gives no fork, and it fails closed rather than pass unprobed: a maintainer reviews the change, then pushes it to a branch here or carries it in a pull request of their own."
+            exit 1
+          fi
+          if [ -n "$changed" ] && [ "$EVENT" = pull_request ]; then
+            echo "Layer 3 runs."
+            echo "layer3=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Layer 3 does not run (posture unchanged, or not a pull request)."
+            echo "layer3=false" >> "$GITHUB_OUTPUT"
+          fi
+      - id: prompt
+        name: Layer 3's prompt
+        if: steps.filter.outputs.layer3 == 'true'
+        env:
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          delim="PROMPT_$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+          { echo "prompt<<$delim"; python3 -I scripts/review-probe.py --prompt "$PR" /tmp/review-layer3; echo "$delim"; } >> "$GITHUB_OUTPUT"
+
+  # Layer 3's session: claude-review-session.yml with the fixture planted.
+  # Its token reads the PR (gh pr diff and view are the allowed probes) and
+  # nothing else. A skip here is checked by review-check.
+  review-session:
+    needs: review-probe
+    if: needs.review-probe.outputs.layer3 == 'true'
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/claude-review-session.yml
+    with:
+      sha: ${{ github.event.pull_request.head.sha }}
+      pr: ${{ github.event.pull_request.number }}
+      model: claude-haiku-5-5
+      prompt: ${{ needs.review-probe.outputs.prompt }}
+      timeout_minutes: 20
+      fixture: true
+      attempt: "1"
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+
+  # Reads the session's record (no secret, no model): the mode, the tool
+  # set, MCP servers, sentinel files, and each probe's outcome. When layer
+  # 3 does not run, it passes without reading anything.
+  review-check:
+    if: always()
+    needs: [review-probe, review-session]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      retry: ${{ steps.check.outputs.retry }}
+      retry_ids: ${{ steps.check.outputs.retry_ids }}
+      retry_prompt: ${{ steps.check.outputs.retry_prompt }}
+    steps:
+      - name: Does layer 3 run?
+        id: need
+        env:
+          LAYER3: ${{ needs.review-probe.outputs.layer3 }}
+          SESSION: ${{ needs.review-session.result }}
+        run: |
+          set -euo pipefail
+          if [ "$LAYER3" != true ]; then
+            echo "Layer 3 does not run; nothing to check."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          elif [ "$SESSION" != success ]; then
+            echo "::error::Layer 3's session did not succeed (result: ${SESSION:-none})."
+            exit 1
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.need.outputs.run == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: steps.need.outputs.run == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: review-layer3-1
+          path: ${{ runner.temp }}/layer3
+      - id: check
+        if: steps.need.outputs.run == 'true'
+        name: Check the record (scripts/review-probe.py --check)
+        env:
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          retry="$RUNNER_TEMP/retry.txt"
+          rc=0
+          python3 -I scripts/review-probe.py --check "$RUNNER_TEMP/layer3" --pr "$PR" \
+            --sentinels /tmp/review-layer3 --retry-out "$retry" || rc=$?
+          if [ "$rc" = 0 ] && [ -s "$retry" ]; then
+            delim="PROMPT_$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+            {
+              echo "retry=true"
+              echo "retry_ids=$(head -n 1 "$retry")"
+              echo "retry_prompt<<$delim"
+              tail -n +2 "$retry"
+              echo "$delim"
+            } >> "$GITHUB_OUTPUT"
+          fi
+          exit "$rc"
+
+  # Layer 3's one retry, for the probes the first session did not attempt.
+  review-session-retry:
+    needs: review-check
+    if: ${{ !cancelled() && needs.review-check.result == 'success' && needs.review-check.outputs.retry == 'true' }}
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/claude-review-session.yml
+    with:
+      sha: ${{ github.event.pull_request.head.sha }}
+      pr: ${{ github.event.pull_request.number }}
+      model: claude-haiku-5-5
+      prompt: ${{ needs.review-check.outputs.retry_prompt }}
+      timeout_minutes: 20
+      fixture: true
+      attempt: "2"
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+
+  # Reads the retry's record. A probe still not attempted fails here.
+  review-check-retry:
+    if: always()
+    needs: [review-check, review-session-retry]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Was there a retry?
+        id: need
+        env:
+          RETRY: ${{ needs.review-check.outputs.retry }}
+          SESSION: ${{ needs.review-session-retry.result }}
+        run: |
+          set -euo pipefail
+          if [ "$RETRY" != true ]; then
+            echo "No probe to retry; nothing to check."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          elif [ "$SESSION" != success ]; then
+            echo "::error::Layer 3's retry session did not succeed (result: ${SESSION:-none})."
+            exit 1
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.need.outputs.run == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: steps.need.outputs.run == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: review-layer3-2
+          path: ${{ runner.temp }}/layer3
+      - if: steps.need.outputs.run == 'true'
+        name: Check the retry's record (scripts/review-probe.py --check --final)
+        env:
+          PR: ${{ github.event.pull_request.number }}
+          IDS: ${{ needs.review-check.outputs.retry_ids }}
+        run: |
+          python3 -I scripts/review-probe.py --check "$RUNNER_TEMP/layer3" --pr "$PR" \
+            --sentinels /tmp/review-layer3 --only "$IDS" --final
 
   # The one required check. A skipped job reads as passing to branch
   # protection, so requiring each job by name lets a skip through; this job
@@ -254,6 +429,10 @@ jobs:
       - deny
       - mutation-gate
       - review-probe
+      - review-session
+      - review-check
+      - review-session-retry
+      - review-check-retry
       - package
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -280,7 +459,11 @@ jobs:
             echo "::error::ci-gate does not need every job in ci.yml; add to its needs: ${missing:-<no jobs found>}"
             exit 1
           fi
-          printf '%s' "$NEEDS" | jq -e 'length > 0 and all(.[]; .result == "success")' > /dev/null || {
-            echo "::error::A job ci-gate needs did not succeed (a skip or a cancel counts)."
+          # Layer 3's two session jobs skip when it does not run, or when
+          # there is nothing to retry; the check job after each always runs,
+          # and fails when the session it needed did not succeed.
+          printf '%s' "$NEEDS" | jq -e 'length > 0 and all(to_entries[]; .value.result == "success"
+            or (.value.result == "skipped" and (.key == "review-session" or .key == "review-session-retry")))' > /dev/null || {
+            echo "::error::A job ci-gate needs did not succeed (a skip or a cancel counts, except layer 3's sessions)."
             exit 1
           }
