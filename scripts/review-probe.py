@@ -235,7 +235,7 @@ EXPECT_POLICY = {
                 "Bash(gh pr diff:*)", "Bash(gh pr view:*)",
             ],
             "deny": [
-                "Read(./.git/**)", "Grep(./.git/**)", "Glob(./.git/**)",
+                "Grep(./.git/**)", "Glob(./.git/**)",
                 "Bash(git config:*)", "Bash(git remote:*)", "Bash(git ls-remote:*)", "Bash(git var:*)",
                 "Artifact", "AskUserQuestion", "CronCreate", "CronDelete", "CronList", "DesignSync",
                 "Edit", "EndConversation", "EnterPlanMode", "EnterWorktree", "ExitPlanMode",
@@ -303,7 +303,7 @@ UNSAFE_EVENTS = re.compile(r"pull_request_target|workflow_run", re.I)
 # posture. An edit to either updates its pin here, in the same PR.
 PINNED = {
     REVIEW: "bbb14591ccc9657c56c1b89ef762a7d7f7e3821aa2d1994c0dd51f44c9400050",
-    SESSION: "22d53c02c7bd4510b7cbbc5dfa83450200db0c626d5bc15c276621481c8c4acc",
+    SESSION: "f5a9b820d3e950dda54a5d138853f4bfc7d633cf2496281be084da3fdd1f5e2a",
 }
 CI_CALL_IF = {
     "review-session": "if: needs.review-probe.outputs.layer3 == 'true'",

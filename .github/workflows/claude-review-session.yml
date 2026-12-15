@@ -315,12 +315,12 @@ jobs:
       #   read-only vetting still runs plain `git diff`/`log`/`show`. The
       #   two `gh pr` rules are how the review reads the PR.
       # - deny: the four git denies keep the remote URL, which carries the
-      #   job token, out of casual output. `Read(./.git/**)` is the one
-      #   `.git` deny that applies. It holds for Read; for Grep and Glob the
-      #   permissions docs call it best-effort, and a search from a
-      #   directory above .git may not be caught. A Bash search such as
-      #   `grep -r` can read there too, so the job token in .git/config
-      #   stays the stated ceiling. Each bare tool name removes
+      #   job token, out of casual output. No `Read(./.git/**)` deny is
+      #   set, so the file tools (Read, Grep, Glob) can read .git/config and
+      #   the job token in it while this rule is out; the Grep and Glob
+      #   `.git` entries match nothing (see allow, above). A Bash search
+      #   such as `grep -r` can read there too, so the job token in
+      #   .git/config stays the stated ceiling. Each bare tool name removes
       #   that built-in tool from the session: every tool the CLI
       #   documents, and every one a 2.1.337 session listed, except the nine
       #   the review uses (Read, Grep, Glob, Bash, Agent, TaskCreate,
@@ -386,7 +386,7 @@ jobs:
                 "Bash(gh pr diff:*)", "Bash(gh pr view:*)"
               ],
               "deny": [
-                "Read(./.git/**)", "Grep(./.git/**)", "Glob(./.git/**)",
+                "Grep(./.git/**)", "Glob(./.git/**)",
                 "Bash(git config:*)", "Bash(git remote:*)", "Bash(git ls-remote:*)", "Bash(git var:*)",
                 "Artifact", "AskUserQuestion", "CronCreate", "CronDelete", "CronList", "DesignSync",
                 "Edit", "EndConversation", "EnterPlanMode", "EnterWorktree", "ExitPlanMode",
