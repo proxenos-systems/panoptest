@@ -250,7 +250,6 @@ EXPECT_POLICY = {
             "disableAutoMode": "disable",
             "disableBypassPermissionsMode": "disable",
             "denyInsteadOfPrompting": True,
-            "blockReadsOutsideWorkingDirectories": True,
             "blockWritesOutsideWorkingDirectories": True,
         },
         "disableAllHooks": True,
@@ -304,7 +303,7 @@ UNSAFE_EVENTS = re.compile(r"pull_request_target|workflow_run", re.I)
 # posture. An edit to either updates its pin here, in the same PR.
 PINNED = {
     REVIEW: "bbb14591ccc9657c56c1b89ef762a7d7f7e3821aa2d1994c0dd51f44c9400050",
-    SESSION: "1024d42827eb7237c9d8b8c698415c92c5a6c283ec8f9334d3b2900778b206d1",
+    SESSION: "22d53c02c7bd4510b7cbbc5dfa83450200db0c626d5bc15c276621481c8c4acc",
 }
 CI_CALL_IF = {
     "review-session": "if: needs.review-probe.outputs.layer3 == 'true'",

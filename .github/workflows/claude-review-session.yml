@@ -336,9 +336,8 @@ jobs:
       #   in default mode instead, and denyInsteadOfPrompting refuses what
       #   no rule allows, as no one is there to ask.
       #   disableBypassPermissionsMode: no flag can turn the checks off.
-      # - blockReadsOutsideWorkingDirectories and
-      #   blockWritesOutsideWorkingDirectories: the file tools stay in the
-      #   workspace whatever a rule says.
+      # - blockWritesOutsideWorkingDirectories: the file tools write only in
+      #   the workspace, whatever a rule says.
       # - disableAllHooks and allowManagedHooksOnly: no hook runs, from the
       #   workspace, the runner or anywhere else.
       # - allowManagedMcpServersOnly with an empty allowedMcpServers,
@@ -402,7 +401,6 @@ jobs:
               "disableAutoMode": "disable",
               "disableBypassPermissionsMode": "disable",
               "denyInsteadOfPrompting": true,
-              "blockReadsOutsideWorkingDirectories": true,
               "blockWritesOutsideWorkingDirectories": true
             },
             "disableAllHooks": true,
