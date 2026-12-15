@@ -65,8 +65,12 @@ sure `python3` resolves (see Toolchain). On Linux, CI also:
   (a workflow, the probe, or a config path the review restores from main),
   CI also runs one Claude session under the review's policy, over a
   planted careless configuration, and checks its record. That needs the
-  review's token, which GitHub gives no fork, so such a pull request from
-  a fork fails; a maintainer carries the change in a branch here.
+  review's token, so such a pull request from a fork or from Dependabot
+  is carry-only. GitHub passes a fork's run no secret (keep the private
+  repository setting "Send secrets to workflows from pull requests" off),
+  and the token is not a Dependabot secret. A maintainer carries the
+  change in a branch of this repository; a push onto a fork's branch is
+  still a fork's run.
 
 `ci-gate` passes only when every other CI job succeeded, so it is the job
 to require. It is the required check only once a branch ruleset requires

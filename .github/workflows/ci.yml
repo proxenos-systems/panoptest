@@ -159,6 +159,7 @@ jobs:
 
   package:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -204,10 +205,20 @@ jobs:
   # configuration, with a prompt of calls the policy must refuse and two it
   # must allow; review-check reads its record. A probe the model did not
   # attempt is asked once more (review-session-retry, review-check-retry),
-  # then fails. Layer 3 needs the OAuth token, which GitHub gives no fork
-  # and no Dependabot run: a fork's PR that changes the posture fails the
-  # filter step, and a Dependabot PR fails review-check. A maintainer
-  # carries either change in a branch of this repository.
+  # then fails.
+  #
+  # Layer 3 needs the OAuth token. Both of these pull requests are
+  # carry-only: a maintainer reviews the change and carries it in a branch
+  # of this repository.
+  # - A fork's: GitHub passes it no Actions secret, unless a private
+  #   repository turns on "Send secrets to workflows from pull requests",
+  #   which stays off here. One that changes the posture fails the filter
+  #   step. A push onto the fork's branch does not help: that run is still
+  #   a fork's.
+  # - Dependabot's: the token is not a Dependabot secret, so one that
+  #   changes the posture fails review-check. Whether a maintainer's push
+  #   onto it gets the token is unconfirmed, so it stays carry-only until
+  #   a real push shows otherwise.
   review-probe:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -253,7 +264,7 @@ jobs:
             echo "run=false" >> "$GITHUB_OUTPUT"
           fi
           if [ -n "$changed" ] && [ "$EVENT" = pull_request ] && [ "$HEAD_REPO" != "$REPO" ]; then
-            echo "::error::This pull request comes from a fork and changes the review's posture. Layer 3 needs the review's token, which GitHub gives no fork, and it fails closed rather than pass unprobed: a maintainer reviews the change, then pushes it to a branch here or carries it in a pull request of their own."
+            echo "::error::This pull request comes from a fork and changes the review's posture. Layer 3 needs the review's token, which GitHub does not pass to a fork's run, so it fails closed rather than pass unprobed. A fork's change is carry-only: a maintainer reviews it and carries it in a branch of this repository (a push onto the fork's branch is still a fork's run)."
             exit 1
           fi
           if [ -n "$changed" ] && [ "$EVENT" = pull_request ]; then

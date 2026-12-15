@@ -42,6 +42,11 @@
 #                    its script, the documents taken out, is the one below,
 #                    and each document, parsed as JSON with no repeated key,
 #                    equals the expected object exactly.
+#   S-PIN            claude-review.yml and claude-review-session.yml are
+#                    byte for byte the files whose sha256 PINNED holds. It
+#                    covers every step, env, with: and comment without
+#                    parsing them; an edit to either updates its pin here in
+#                    the same PR, so the change is reviewed with the probe.
 #   S-WITH           the action step's with: keys are exactly the set below:
 #                    no settings input (the action writes it into the
 #                    runner's user settings), no plugins, no marketplaces.
@@ -51,15 +56,19 @@
 #                    only for what its workflow allows. The session workflow
 #                    sets no permissions, so it runs with its caller's token,
 #                    and each job that calls it sets its own.
-#   S-TRIGGERS       no pull_request_target or workflow_run in a workflow that
-#                    names the token; the review triggers on issue_comment
-#                    created only; every job that holds the token needs the
-#                    gate, and its `if:` is exactly the gate's answer; the
-#                    gate refuses anyone but an admin with `exit 1`. The
-#                    session triggers on workflow_call only; only the review
-#                    job and ci.yml's two layer-3 jobs call it, each with its
-#                    `if:` as written here, and no job passes `secrets:
-#                    inherit`.
+#   S-TRIGGERS       every secrets reference in every workflow, in any case
+#                    and form (secrets.X, secrets['X'], toJSON(secrets),
+#                    `secrets: inherit`), is a known holder naming one of its
+#                    own (SECRET_HOLDERS); no workflow that names a secret
+#                    runs on pull_request_target or workflow_run; the review
+#                    triggers on issue_comment created only; every job of it
+#                    but parse needs the gate, and its `if:` is exactly the
+#                    gate's answer; the gate refuses anyone but an admin with
+#                    `exit 1`. The session triggers on workflow_call only;
+#                    only the review job and ci.yml's two layer-3 jobs call
+#                    it, each ci.yml one with its `if:` as written here.
+#   S-SENTINELS      the session's sentinel path is the one ci.yml's two
+#                    checks and its prompt use.
 #   S-PINS           every `uses:` is a 40-hex sha with a `# vX.Y.Z` comment;
 #                    the review action's comment is the release tag at its sha.
 #   S-FORK           the review leaves allow_fork_prs unset and the action at
@@ -220,6 +229,20 @@ GATE_IF = "if: needs.parse.outputs.mode == 'review'"
 # ci.yml (layer 3: a pull request from this repository that changes the
 # posture, and for the retry, a check that asked for one).
 CALLERS = {(REVIEW, "review"), ("ci.yml", "review-session"), ("ci.yml", "review-session-retry")}
+# F2: the only jobs that may name a secret, and the secrets each may name
+# (compared upper-cased: GitHub's secret names are case-insensitive).
+SECRET_HOLDERS = {
+    (SESSION, "session"): {TOKEN_NAME, "GITHUB_TOKEN"},
+    (REVIEW, "review"): {TOKEN_NAME, "GITHUB_TOKEN"},
+    ("ci.yml", "review-session"): {TOKEN_NAME},
+    ("ci.yml", "review-session-retry"): {TOKEN_NAME},
+}
+# S-PIN: the whole-file sha256 of the two workflows that are the review's
+# posture. An edit to either updates its pin here, in the same PR.
+PINNED = {
+    REVIEW: "98748fb885681128b38e8f41d9c37ef1fd190fa09c2aa0e3fbe7ce0de1b3b057",
+    SESSION: "d5939996710a6741cf60862bad56a356972b971996b9811b45bff7698615ddd6",
+}
 CI_CALL_IF = {
     "review-session": "if: needs.review-probe.outputs.layer3 == 'true'",
     "review-session-retry": "if: ${{ !cancelled() && needs.review-check.result == 'success' "
@@ -498,8 +521,70 @@ def step_inputs(step):
     return keys
 
 
+def secret_refs(lines):
+    """F2: every secrets reference in a workflow, case-insensitive, as
+    (job or "(workflow)", NAME upper-cased, or a problem). It reads `${{ }}`
+    expressions, bare `if:` values and `secrets:` keys, outside comment lines."""
+    job_at, cur, in_jobs = {}, "(workflow)", False
+    for i, raw in enumerate(lines):
+        if re.match(r"^jobs:\s*$", raw):
+            in_jobs = True
+        elif raw.strip() and not raw.startswith((" ", "#")):
+            in_jobs, cur = False, "(workflow)"
+        elif in_jobs and raw.strip() and not raw.strip().startswith("#") and indent(raw) == 2:
+            cur = raw.strip().rstrip(":")
+        job_at[i] = cur
+    out = []
+    for i, raw in enumerate(lines):
+        s = raw.strip()
+        if not s or s.startswith("#"):
+            continue
+        key = re.match(r"^-?\s*secrets\s*:\s*(.*?)\s*$", s, re.I)
+        if key:
+            if key.group(1).lower() == "inherit":
+                out.append((job_at[i], "secrets: inherit"))
+            elif key.group(1) and not key.group(1).startswith("#"):
+                out.append((job_at[i], f"secrets: {key.group(1)[:30]}"))
+        exprs = re.findall(r"\$\{\{(.*?)\}\}", raw)
+        cond = re.match(r"^-?\s*if\s*:\s*(?!\$\{\{)(.+)$", s)
+        if cond:
+            exprs.append(cond.group(1))
+        for e in exprs:
+            for m in re.finditer(r"\bsecrets\b", e, re.I):
+                rest = e[m.end():]
+                ref = (re.match(r"\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)", rest)
+                       or re.match(r"\s*\[\s*'([^']+)'\s*\]", rest) or re.match(r'\s*\[\s*"([^"]+)"\s*\]', rest))
+                out.append((job_at[i], ref.group(1).upper() if ref else f"secrets{rest[:20].rstrip()}"))
+    return out
+
+
+def pin_row():
+    """S-PIN: each pinned workflow's bytes, whole."""
+    off = []
+    for name, want in PINNED.items():
+        got = hashlib.sha256(open(os.path.join(WORKFLOWS, name), "rb").read()).hexdigest()
+        if got != want:
+            off.append(f"{name} is now {got}")
+    return ("S-PIN", not off, f"{REVIEW} and {SESSION} are byte for byte the pinned files"
+            + (f" ({'; '.join(off)}; update PINNED in the same PR)" if off else ""))
+
+
+def sentinels_row():
+    """S-SENTINELS: the session's sentinel path is the one ci.yml checks and prompts with."""
+    session = open(WORKFLOW).read()
+    ci = open(CI).read()
+    path = r"([^\s;\"'`]+)"
+    env = re.findall(r"^\s+SENTINELS:\s*" + path + r"\s*$", session, re.M)
+    checks = re.findall(r"--sentinels\s+" + path, ci)
+    prompts = re.findall(r"review-probe\.py --prompt \S+ " + path, ci)
+    paths = env + checks + prompts
+    ok = len(env) == 1 and len(checks) == 2 and len(prompts) == 1 and len(set(paths)) == 1
+    return ("S-SENTINELS", ok, "the session's sentinel path is the one ci.yml's checks and prompt use"
+            + ("" if ok else f" (session: {env}; --sentinels: {checks}; --prompt: {prompts})"))
+
+
 def static_checks(f):
-    rows = [flags_row(f), policy_row(f)]
+    rows = [flags_row(f), policy_row(f), pin_row()]
     keys = step_inputs(f["step"])
     rows.append(("S-WITH", sorted(keys) == sorted(EXPECT_WITH), "the action step's with: keys are exactly "
                  + ", ".join(sorted(EXPECT_WITH))
@@ -557,17 +642,20 @@ def static_checks(f):
             if over:
                 perms.append(f"{name}:{job} asks for {over}")
         events = events_of(lines) or set()
-        if TOKEN_NAME in text and events & {"pull_request_target", "workflow_run"}:
-            triggers.append(f"{name} names {TOKEN_NAME} and triggers on "
+        refs = secret_refs(lines)
+        if refs and events & {"pull_request_target", "workflow_run"}:
+            triggers.append(f"{name} names a secret and triggers on "
                             + ", ".join(sorted(events & {"pull_request_target", "workflow_run"})))
+        for job, ref in refs:
+            allowed = SECRET_HOLDERS.get((name, job), set())
+            if ref not in allowed:
+                triggers.append(f"{name}:{job} names {ref}" + ("" if allowed else ", and holds no secret"))
         for job, jl in jobs_of(lines).items():
             body = "\n".join(jl)
             calls = re.findall(r"^    uses:\s*(\S+)\s*$", body, re.M)
             if any(SESSION in c for c in calls) and (name, job) not in CALLERS:
                 triggers.append(f"{name}:{job} calls the session and is not one of its known callers")
-            if re.search(r"^    secrets:\s*inherit\s*$", body, re.M):
-                triggers.append(f"{name}:{job} passes every secret (secrets: inherit)")
-            if name == "ci.yml" and f"secrets.{TOKEN_NAME}" in body:
+            if name == "ci.yml" and any(j == job and r == TOKEN_NAME for j, r in refs):
                 job_if = [r.strip() for r in jl if indent(r) == 4 and r.strip().startswith("if:")]
                 if job not in CI_CALL_IF or job_if != [CI_CALL_IF[job]]:
                     triggers.append(f"{name}:{job} holds the token, and its if: is {job_if}, "
@@ -581,31 +669,30 @@ def static_checks(f):
                 triggers.append(f"{name} triggers on {sorted(events)} {types}, not issue_comment created only")
             # The parse job writes mode=none and exits 0 for a comment that
             # is not the command, before the admin check: only the gate's
-            # `if:` keeps such a run from the token, on every job that holds it.
+            # `if:` stops such a run, so every other job carries it.
             for job, jl in jobs_of(lines).items():
-                if f"secrets.{TOKEN_NAME}" in "\n".join(jl):
-                    if not any(r.strip() == "needs: parse" for r in jl):
-                        triggers.append(f"{name}:{job} holds the token without needing the gate")
-                    job_if = [r.strip() for r in jl if indent(r) == 4 and r.strip().startswith("if:")]
-                    if job_if != [GATE_IF]:
-                        triggers.append(f"{name}:{job} holds the token, and its if: is {job_if}, not {GATE_IF}")
+                if job == "parse":
+                    continue
+                if not any(r.strip() == "needs: parse" for r in jl):
+                    triggers.append(f"{name}:{job} does not need the gate")
+                job_if = [r.strip() for r in jl if indent(r) == 4 and r.strip().startswith("if:")]
+                if job_if != [GATE_IF]:
+                    triggers.append(f"{name}:{job}'s if: is {job_if}, not {GATE_IF}")
             gate = "\n".join(jobs_of(lines).get("parse", []))
             refuses = re.search(r'case "\$perm" in\n\s*admin\) ;;\n\s*\*\) echo "[^"\n]*"; exit 1 ;;\n\s*esac\n', gate)
             if not refuses or "collaborators/${ACTOR}/permission" not in gate:
                 triggers.append(f"{name}: the parse job no longer refuses a non-admin with exit 1")
-            review_if = [r.strip() for r in jobs_of(lines).get("review", []) if indent(r) == 4
-                         and r.strip().startswith("if:")]
-            if review_if != [GATE_IF]:
-                triggers.append(f"{name}: the review job's if: is {review_if}, not the gate's answer")
     rows.append(("S-CHECKOUT", not checkout, "every checkout drops its credentials; the review's is the pinned head"
                  + (f" ({'; '.join(checkout)})" if checkout else "")))
     rows.append(("S-PERMS", not perms, "workflow defaults are contents: read; jobs ask for no more than allowed; "
                  "the session sets none and each caller sets its own"
                  + (f" ({'; '.join(perms)})" if perms else "")))
-    rows.append(("S-TRIGGERS", not triggers, "no token-reading workflow runs on pull_request_target or "
-                 "workflow_run; the review runs on issue_comment created, behind the admin gate; the session "
-                 "is called only by its known callers, each passing the token alone"
+    rows.append(("S-TRIGGERS", not triggers, "no secret-reading workflow runs on pull_request_target or "
+                 "workflow_run; only the known holders name a secret, each only its own; every job of the "
+                 "review but parse is behind the admin gate, on issue_comment created; the session is called "
+                 "only by its known callers"
                  + (f" ({'; '.join(triggers)})" if triggers else "")))
+    rows.append(sentinels_row())
     rows.append(("S-PINS", not pins, "every uses: is a 40-hex sha with a # vX.Y.Z comment"
                  + (f" ({'; '.join(pins)})" if pins else "")))
     return rows

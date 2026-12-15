@@ -15,6 +15,9 @@
 # No `permissions:` here, at the top or on the job: a called workflow can
 # only lower the caller's token, so the session runs with what the calling
 # job grants (scripts/review-probe.py's S-PERMS checks both).
+#
+# scripts/review-probe.py pins this file whole by sha256 (S-PIN): an edit
+# here updates PINNED there, in the same pull request.
 name: Claude review session
 
 on:

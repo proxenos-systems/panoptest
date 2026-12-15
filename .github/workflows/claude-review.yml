@@ -44,6 +44,9 @@
 # Authenticates to Anthropic with the subscription OAuth token
 # (CLAUDE_CODE_OAUTH_TOKEN, from `claude setup-token`); comments post as
 # github-actions[bot] through the job's own token.
+#
+# scripts/review-probe.py pins this file whole by sha256 (S-PIN): an edit
+# here updates PINNED there, in the same pull request.
 name: Claude review
 
 on:

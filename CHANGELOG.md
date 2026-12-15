@@ -137,6 +137,7 @@ First-run fixes ahead of the first public release. Records stay
     test.
   - `scripts/review-probe.py` checks the Claude review's posture on every
     PR.
+  - The `package` job has a 30-minute timeout, as every other job has one.
 - Claude review (contributors):
   - claude-code-action moves to 1.0.298, which bundles Claude Code
     2.1.345.
@@ -159,8 +160,14 @@ First-run fixes ahead of the first public release. Records stay
     review's posture, over a planted careless configuration, and checks
     the session's record: default mode, only the review's tools, no MCP
     server, nothing planted ran, and each refused or allowed call as
-    expected. Such a pull request from a fork fails, since a fork's run
-    gets no token; a maintainer carries the change in a branch here.
+    expected. Such a pull request from a fork or from Dependabot gets no
+    token and fails: it is carry-only, and a maintainer carries the change
+    in a branch of this repository.
+  - `scripts/review-probe.py` pins `claude-review.yml` and
+    `claude-review-session.yml` whole, by sha256, so an edit to either
+    updates the pin in the same PR. It also checks every workflow's
+    secrets references, in any case and form. Only the review's jobs and
+    CI's layer-3 calls may name a secret, each only its own.
 
 ## [0.5.0] — 2026-10-04
 
