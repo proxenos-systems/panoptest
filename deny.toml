@@ -1,0 +1,59 @@
+# cargo-deny (https://embarkstudios.github.io/cargo-deny/), run by CI.
+#
+#   cargo deny check licenses bans sources   # every PR; blocks the merge
+#   cargo deny check advisories              # nightly (advisories.yml); never blocks a PR
+#
+# Advisories are split out on purpose: a RustSec advisory published
+# overnight is news about the world, not about the PR in front of you, and
+# must not turn every open PR red at once. The nightly run fails loudly
+# instead, and the fix is its own PR.
+#
+# Every `ignore` below carries a reason and a revisit trigger: the event
+# that makes the entry wrong (a fixed release, a dependency dropped), so it
+# does not outlive its excuse.
+
+[graph]
+# Every target and feature, so a dependency that only builds on Windows or
+# behind a feature is still checked.
+all-features = true
+
+[licenses]
+# Derived from the real dependency tree (`cargo deny list -l license`):
+# the smallest set that satisfies every crate's license expression. A new
+# license is a decision, made in the PR that needs it, not an edit here to
+# turn CI green.
+allow = [
+    "Apache-2.0",
+    "MIT",
+    # atomic-write-file
+    "BSD-3-Clause",
+    # unicode-ident: (MIT OR Apache-2.0) AND Unicode-3.0
+    "Unicode-3.0",
+]
+confidence-threshold = 0.93
+
+[bans]
+# Duplicate versions are reported, not blocking: they come and go with
+# upstream releases and are a build-time cost, not a correctness one.
+multiple-versions = "warn"
+# A `*` requirement means "whatever is newest", which --locked cannot
+# protect in a downstream build.
+wildcards = "deny"
+
+[sources]
+# crates.io is the only source: no git dependencies, no other registry.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
+
+[advisories]
+# Unmaintained crates are reported for the whole graph; yanked versions
+# fail the nightly run.
+unmaintained = "all"
+yanked = "deny"
+# Each entry: { id = "RUSTSEC-YYYY-NNNN", reason = "<why it does not
+# apply> Revisit: <the event that ends it>" }.
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained: an informational notice with no vulnerability and no patched version. panoptest does not use chrono itself; rmcp and schemars pull it in, so no change here removes it, and a vulnerability in chrono would come as its own advisory, which this entry does not cover. Revisit: when `cargo tree -i chrono` comes back empty (rmcp and schemars drop it), or when it is time to replace either crate." },
+]

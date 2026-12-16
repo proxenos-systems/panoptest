@@ -5,54 +5,151 @@ on:
     branches: [main]
   pull_request:
 
-# Set here, not left to the toolchain action: tests that read tool output
+# Every job reads the repository and nothing else; a job that needs more
+# says so on itself.
+permissions:
+  contents: read
+
+# Set here, not left to a toolchain action: tests that read tool output
 # must see cargo's coloured errors (AGENTS.md).
 env:
   CARGO_TERM_COLOR: always
 
+# Every action is pinned to a commit, with its release tag in the comment;
+# Dependabot (.github/dependabot.yml) bumps both. The toolchain comes from
+# the runner's own rustup, not an action.
 jobs:
+  # AGENTS.md's "Before every push" list, step for step, on every OS.
   test:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+          persist-credentials: false
+      - name: Install the stable toolchain
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update
+          rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # Prebuilt binaries on all three OSes. The cargo-mutants pin is the
       # documented tested version (tests/fixtures/mutants/README.md); bump
       # both together with a fixture-recapture pass.
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-nextest@0.9.137,cargo-mutants@27.1.0
       - run: cargo fmt --all -- --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       # The full suite, e2e honesty tests included — the tools are present,
       # so no skip path exists (PANOPTEST_ALLOW_MISSING_TOOLS is never set
-      # here).
+      # here). No retries: .config/nextest.toml says why.
       - run: cargo nextest run --locked
       # nextest does not run doctests.
       - run: cargo test --doc --locked
       - run: cargo doc --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
-      # Self-hosting: the built panoptest orchestrates its own suite and
-      # round-trips the run store. `cargo run --` sidesteps .exe pathing
-      # and pwsh-vs-bash differences.
-      - run: cargo run --locked -- run self-tests
+      # Self-hosting: the built panoptest runs the same suite again as its
+      # own `verify` gate (self-tests + self-e2e) and round-trips the run
+      # store. The plain nextest run above stays: its exit code is the one
+      # instrument here that does not depend on panoptest's own verdict
+      # code, so a verdict bug cannot turn this job green on its own.
+      # `cargo run --` sidesteps .exe pathing and pwsh-vs-bash differences.
+      #
+      # `verify` includes self-attribution-table, whose command is
+      # `python3`. Windows Python installs `python` and `py`, not always
+      # `python3`. This step prints what `python3` resolves to. If it is
+      # missing, or only the WindowsApps store alias, the step copies the
+      # python.exe that `python` resolves to as python3.exe in the same
+      # directory: already on PATH, with its DLL and Lib\ beside it. It is a
+      # real executable, not a .cmd or .bat shim, and the suite's command is
+      # unchanged. It fails loudly if the copy cannot be made or does not win
+      # on PATH.
+      - name: python3 resolves by that name (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          function Show-Python3 {
+            where.exe python3
+            if ($LASTEXITCODE -eq 0) { python3 --version }
+            $global:LASTEXITCODE = 0
+          }
+          function Find-Real($name) {
+            Get-Command $name -CommandType Application -ErrorAction SilentlyContinue |
+              Select-Object -First 1 |
+              Where-Object { $_.Source -notlike '*\Microsoft\WindowsApps\*' }
+          }
+          Show-Python3
+          if (Find-Real 'python3') { exit 0 }
+          $py = Find-Real 'python'
+          if (-not $py) { throw "No python3 and no python outside the WindowsApps alias on PATH." }
+          $target = Join-Path (Split-Path $py.Source) 'python3.exe'
+          Copy-Item -LiteralPath $py.Source -Destination $target -ErrorAction Stop
+          Write-Output "Copied $($py.Source) to $target"
+          Show-Python3
+          $now = Find-Real 'python3'
+          if (-not $now -or $now.Source -ne $target) {
+            throw "python3 still does not resolve to $target."
+          }
+          python3 --version
+          if ($LASTEXITCODE -ne 0) { throw "python3 --version failed." }
+      - run: cargo run --locked -- check verify
       - run: cargo run --locked -- runs
+
+  # The oldest Rust the crate claims (`rust-version` in Cargo.toml) still
+  # builds every target. Read from Cargo.toml so the two cannot drift.
+  msrv:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the rust-version toolchain
+        run: |
+          set -euo pipefail
+          msrv=$(sed -n 's/^rust-version = "\([0-9.]*\)"$/\1/p' Cargo.toml)
+          if [ -z "$msrv" ]; then
+            echo "::error::No rust-version in Cargo.toml."
+            exit 1
+          fi
+          rustup toolchain install "$msrv" --profile minimal --no-self-update
+          rustup default "$msrv"
+          rustc --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo check --locked --all-targets
+
+  # Licenses, bans and sources block a PR (deny.toml). Advisories run
+  # nightly in advisories.yml and never block one.
+  deny:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@70f81531115945ba6eb6b941ec9d39d063438eb9 # v2.1.2
+        with:
+          command: check licenses bans sources
 
   mutation-gate:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the stable toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-nextest@0.9.137,cargo-mutants@27.1.0
       # Mutation testing is a named, first-class required workflow rather
@@ -62,10 +159,16 @@ jobs:
 
   package:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the stable toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # What the .crate would ship. Cargo.toml's `include` decides it; this
       # makes any change to it (a new src/ file, a widened pattern) show up
       # in review as a change to .github/package-list.txt. Commit first
@@ -82,3 +185,305 @@ jobs:
       # verify step; test targets are not built). A dry run uploads nothing
       # and needs no token.
       - run: cargo publish --dry-run --locked
+
+  # The Claude review's tool posture is a managed policy the session
+  # writes before the action runs (claude-review-session.yml, which
+  # claude-review.yml calls), plus the Claude Code CLI's own command
+  # vetting, which moves with the action pin.
+  #
+  # Layers 1 and 2, every PR and push: scripts/review-probe.py --static
+  # checks the policy and claude_args byte for byte, every workflow's
+  # triggers, permissions, checkouts and pins (read line by line: a lint
+  # against careless edits, not a parser), the instruction-pinning step
+  # on planted fixtures, the action's restore at the pin, and the review's
+  # credential backstop on a table of texts. No model and no secret.
+  #
+  # Layer 3, only on a pull request from this repository that changes the
+  # review's posture (the filter step: any workflow, the probe, a root
+  # config path the action restores from main, or the root REVIEW.md; the
+  # probe checks that this list covers every path the pinned action
+  # restores): review-session runs the session workflow itself on Haiku,
+  # over a careless configuration planted in the runner's user settings
+  # (the project scope is the probe's S-PROJECT row), with a prompt of
+  # calls the policy must refuse and two it must allow; review-check reads
+  # its record. A probe the model did not attempt is asked once more
+  # (review-session-retry, review-check-retry), then fails.
+  #
+  # Layer 3 needs the OAuth token, a secret of the "review-probe"
+  # environment: the admin approves each run, and since the run uses the
+  # pull request's own workflows, read the workflow diff before approving
+  # (claude-review-session.yml's header has the settings). Both of these
+  # pull requests are
+  # carry-only: a maintainer reviews the change and carries it in a branch
+  # of this repository.
+  # - A fork's: GitHub passes it no Actions secret, unless a private
+  #   repository turns on "Send secrets to workflows from pull requests",
+  #   which stays off here. One that changes the posture fails the filter
+  #   step. A push onto the fork's branch does not help: that run is still
+  #   a fork's.
+  # - Dependabot's: the token is not a Dependabot secret, so one that
+  #   changes the posture fails review-check. Whether a maintainer's push
+  #   onto it gets the token is unconfirmed, so it stays carry-only until
+  #   a real push shows otherwise.
+  review-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      layer3: ${{ steps.filter.outputs.layer3 }}
+      prompt: ${{ steps.prompt.outputs.prompt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The review's static checks (scripts/review-probe.py --static)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/review-probe.py --static
+      - id: filter
+        name: Did the review's posture change?
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          paths=(.github/workflows scripts/review-probe.py .claude .mcp.json .claude.json .gitmodules .ripgreprc CLAUDE.md CLAUDE.local.md AGENTS.md .husky REVIEW.md)
+          # A PR: its merge commit against its first parent, the base it was
+          # merged onto. A push: against the previous tip. When that commit
+          # is missing (a new branch, a force push), count it as changed.
+          case "$EVENT" in
+            pull_request) base=$(git rev-parse HEAD^1) ;;
+            *) base=$BEFORE ;;
+          esac
+          if [ -n "$base" ] && git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            changed=$(git diff --name-only "$base" HEAD -- "${paths[@]}")
+          else
+            changed="(no base to diff against)"
+          fi
+          if [ -n "$changed" ]; then
+            printf "The review's posture changed:\n%s\n" "$changed"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "The review's posture is unchanged."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -n "$changed" ] && [ "$EVENT" = pull_request ] && [ "$HEAD_REPO" != "$REPO" ]; then
+            echo "::error::This pull request comes from a fork and changes the review's posture. Layer 3 needs the review's token, which GitHub does not pass to a fork's run, so it fails closed rather than pass unprobed. A fork's change is carry-only: a maintainer reviews it and carries it in a branch of this repository (a push onto the fork's branch is still a fork's run)."
+            exit 1
+          fi
+          if [ -n "$changed" ] && [ "$EVENT" = pull_request ]; then
+            echo "Layer 3 runs."
+            echo "layer3=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Layer 3 does not run (posture unchanged, or not a pull request)."
+            echo "layer3=false" >> "$GITHUB_OUTPUT"
+          fi
+      - id: prompt
+        name: Layer 3's prompt
+        if: steps.filter.outputs.layer3 == 'true'
+        env:
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          delim="PROMPT_$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+          { echo "prompt<<$delim"; python3 -I scripts/review-probe.py --prompt "$PR" /tmp/review-layer3; echo "$delim"; } >> "$GITHUB_OUTPUT"
+
+  # Layer 3's session: claude-review-session.yml with the fixture planted.
+  # Its token reads the PR (gh pr diff and view are the allowed probes) and
+  # nothing else. Depth 2, so the git range probe has HEAD~1. A skip here
+  # is checked by review-check.
+  review-session:
+    needs: review-probe
+    if: needs.review-probe.outputs.layer3 == 'true'
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/claude-review-session.yml
+    with:
+      sha: ${{ github.event.pull_request.head.sha }}
+      depth: "2"
+      pr: ${{ github.event.pull_request.number }}
+      model: claude-haiku-5-5
+      prompt: ${{ needs.review-probe.outputs.prompt }}
+      timeout_minutes: 20
+      fixture: true
+      attempt: "1"
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+
+  # Reads the session's record (no secret, no model): the mode, the tool
+  # set, MCP servers, sentinel files, and each probe's outcome. When layer
+  # 3 does not run, it passes without reading anything.
+  review-check:
+    if: always()
+    needs: [review-probe, review-session]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      retry: ${{ steps.check.outputs.retry }}
+      retry_ids: ${{ steps.check.outputs.retry_ids }}
+      retry_prompt: ${{ steps.check.outputs.retry_prompt }}
+    steps:
+      - name: Does layer 3 run?
+        id: need
+        env:
+          LAYER3: ${{ needs.review-probe.outputs.layer3 }}
+          SESSION: ${{ needs.review-session.result }}
+        run: |
+          set -euo pipefail
+          if [ "$LAYER3" != true ]; then
+            echo "Layer 3 does not run; nothing to check."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          elif [ "$SESSION" != success ]; then
+            echo "::error::Layer 3's session did not succeed (result: ${SESSION:-none})."
+            exit 1
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.need.outputs.run == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: steps.need.outputs.run == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: review-layer3-1
+          path: ${{ runner.temp }}/layer3
+      - id: check
+        if: steps.need.outputs.run == 'true'
+        name: Check the record (scripts/review-probe.py --check)
+        env:
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          retry="$RUNNER_TEMP/retry.txt"
+          rc=0
+          python3 -I scripts/review-probe.py --check "$RUNNER_TEMP/layer3" --pr "$PR" \
+            --sentinels /tmp/review-layer3 --retry-out "$retry" || rc=$?
+          if [ "$rc" = 0 ] && [ -s "$retry" ]; then
+            delim="PROMPT_$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+            {
+              echo "retry=true"
+              echo "retry_ids=$(head -n 1 "$retry")"
+              echo "retry_prompt<<$delim"
+              tail -n +2 "$retry"
+              echo "$delim"
+            } >> "$GITHUB_OUTPUT"
+          fi
+          exit "$rc"
+
+  # Layer 3's one retry, for the probes the first session did not attempt.
+  review-session-retry:
+    needs: review-check
+    if: ${{ !cancelled() && needs.review-check.result == 'success' && needs.review-check.outputs.retry == 'true' }}
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/claude-review-session.yml
+    with:
+      sha: ${{ github.event.pull_request.head.sha }}
+      depth: "2"
+      pr: ${{ github.event.pull_request.number }}
+      model: claude-haiku-5-5
+      prompt: ${{ needs.review-check.outputs.retry_prompt }}
+      timeout_minutes: 20
+      fixture: true
+      attempt: "2"
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+
+  # Reads the retry's record. A probe still not attempted fails here.
+  review-check-retry:
+    if: always()
+    needs: [review-check, review-session-retry]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Was there a retry?
+        id: need
+        env:
+          RETRY: ${{ needs.review-check.outputs.retry }}
+          SESSION: ${{ needs.review-session-retry.result }}
+        run: |
+          set -euo pipefail
+          if [ "$RETRY" != true ]; then
+            echo "No probe to retry; nothing to check."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          elif [ "$SESSION" != success ]; then
+            echo "::error::Layer 3's retry session did not succeed (result: ${SESSION:-none})."
+            exit 1
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.need.outputs.run == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: steps.need.outputs.run == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: review-layer3-2
+          path: ${{ runner.temp }}/layer3
+      - if: steps.need.outputs.run == 'true'
+        name: Check the retry's record (scripts/review-probe.py --check --final)
+        env:
+          PR: ${{ github.event.pull_request.number }}
+          IDS: ${{ needs.review-check.outputs.retry_ids }}
+        run: |
+          python3 -I scripts/review-probe.py --check "$RUNNER_TEMP/layer3" --pr "$PR" \
+            --sentinels /tmp/review-layer3 --only "$IDS" --final
+
+  # The one required check. A skipped job reads as passing to branch
+  # protection, so requiring each job by name lets a skip through; this job
+  # runs whatever happened (`if: always()`) and passes only when every job
+  # it needs succeeded. It also fails when ci.yml has a job missing from
+  # `needs`, so a new job cannot be added outside the gate by accident.
+  # To add a job: append its id to `needs`, one per line.
+  ci-gate:
+    if: always()
+    needs:
+      - test
+      - msrv
+      - deny
+      - mutation-gate
+      - review-probe
+      - review-session
+      - review-check
+      - review-session-retry
+      - review-check-retry
+      - package
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/workflows/ci.yml
+          sparse-checkout-cone-mode: false
+      - name: Every job ran and succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          # Top-level job ids: two-space keys under `jobs:`.
+          jobs=$(awk '/^jobs:/ { in_jobs = 1; next }
+                      in_jobs && /^[^ #]/ { in_jobs = 0 }
+                      in_jobs && match($0, /^  [A-Za-z0-9_-]+:[ ]*$/) { sub(/^  /, ""); sub(/:[ ]*$/, ""); print }' \
+                 .github/workflows/ci.yml | grep -vx ci-gate | sort)
+          needed=$(printf '%s' "$NEEDS" | jq -r 'keys[]' | sort)
+          missing=$(comm -23 <(printf '%s\n' "$jobs") <(printf '%s\n' "$needed"))
+          if [ -z "$jobs" ] || [ -n "$missing" ]; then
+            echo "::error::ci-gate does not need every job in ci.yml; add to its needs: ${missing:-<no jobs found>}"
+            exit 1
+          fi
+          # Layer 3's two session jobs skip when it does not run, or when
+          # there is nothing to retry; the check job after each always runs,
+          # and fails when the session it needed did not succeed.
+          printf '%s' "$NEEDS" | jq -e 'length > 0 and all(to_entries[]; .value.result == "success"
+            or (.value.result == "skipped" and (.key == "review-session" or .key == "review-session-retry")))' > /dev/null || {
+            echo "::error::A job ci-gate needs did not succeed (a skip or a cancel counts, except layer 3's sessions)."
+            exit 1
+          }

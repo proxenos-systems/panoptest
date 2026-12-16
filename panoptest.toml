@@ -1,7 +1,7 @@
 schema = 1
 
 # panoptest self-hosting: the built binary orchestrates this repo's own
-# suites (CI runs `cargo run -- run self-tests` on every OS). The e2e split
+# suites (CI runs `cargo run -- check verify` on every OS). The e2e split
 # is a nextest filterset, not an env skip — nothing is silently skipped,
 # and panoptest's own zero_selected guard supervises the filters: a rename
 # that empties one exits 4 loudly instead of green.

@@ -1,7 +1,15 @@
 # A hang fails in about 10 s instead of stalling the run. The end-to-end
 # binary builds fixture crates (up to ~70 s on a cold CI runner), so it gets
 # five minutes.
+#
+# No retries, here or in CI (the default is 0; it is spelled out so an edit
+# has to remove a line that says why). A test that passes on a retry is
+# flaky, and a flaky test is a bug in this repository: a retry would turn
+# it green and hide it. There is one profile on purpose. A new one falls
+# back to these: nextest checks its own overrides first, then the default
+# profile's below (nextest docs, per-test overrides, "Override precedence").
 [profile.default]
+retries = 0
 slow-timeout = { period = "5s", terminate-after = 2 }
 
 [[profile.default.overrides]]

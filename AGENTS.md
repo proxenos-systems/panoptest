@@ -9,11 +9,16 @@ the code compiles.
 
 - Rust 1.88 or newer (`rust-version` in `Cargo.toml`).
 - **python3**, for the mutation-attribution check and its table
-  (`scripts/mutants-attribution.py`, `self-attribution-table`).
+  (`scripts/mutants-attribution.py`, `self-attribution-table`). It must
+  resolve by that name: on Windows the python.org installer provides
+  `python` and `py` but not `python3`. CI's Windows leg adds a
+  `python3.exe` beside `python.exe` when it is missing.
 - **cargo-nextest 0.9.137** and **cargo-mutants 27.1.0** — the versions CI
   pins (`.github/workflows/ci.yml`). Install them; the e2e tests panic
   without them. `PANOPTEST_ALLOW_MISSING_TOOLS=1` skips them *loudly* on a
   machine that cannot have them; never set it in CI or to make a run pass.
+- **cargo-deny 0.21.0**, the version CI's pinned `cargo-deny-action`
+  bundles, for a dependency change (below).
 
 ## Before every push
 
@@ -28,9 +33,35 @@ cargo package --locked --list | diff -u .github/package-list.txt -   # the files
 ```
 
 …plus mutation testing of the lines you changed under `src/` (next
-section). CI runs the same on Linux, macOS and Windows with
-`CARGO_TERM_COLOR=always`; if a change reads tool output, run its tests
-with that set too.
+section). A change to `Cargo.toml` or `Cargo.lock` also runs
+`cargo deny check licenses bans sources` (`deny.toml`); a change to
+`.github/workflows/claude-review.yml`,
+`.github/workflows/claude-review-session.yml` or `scripts/review-probe.py`
+also runs `python3 -I scripts/review-probe.py` (needs `gh`). The probe
+pins both workflow files by sha256 (`PINNED`): an edit to either updates
+its pin in the same change.
+
+CI (`.github/workflows/ci.yml`) runs every command in the block above on
+Linux, macOS and Windows with `CARGO_TERM_COLOR=always`, then
+`cargo run --locked -- runs`; if a change reads tool output, run its tests
+with that set too. On Windows it first makes sure `python3` resolves (see
+Toolchain). On Linux it also runs:
+
+- `cargo check --locked --all-targets` on the `rust-version` toolchain;
+- the cargo-deny check above;
+- `check integrity` on `src/verdict.rs`;
+- the review probe's static checks on every PR (no secret needed), and,
+  on a PR that changes the review's posture, its layer 3: one Claude
+  session under the review's policy, which needs the review's token (a
+  `review-probe` environment secret: each run waits for an admin's
+  approval). Such a PR from a fork or from Dependabot gets no token, so
+  it is carry-only: a maintainer carries the change in a branch of this
+  repository.
+
+`ci-gate` passes only when every other job succeeded, so it is the job to
+require. It is the required check only once a branch ruleset requires
+it. RustSec advisories run nightly (`advisories.yml`) and never block a
+PR.
 
 The `cargo package` line is CI's `package` check, which runs on Linux.
 Commit first: cargo refuses to list while a file it would package is
