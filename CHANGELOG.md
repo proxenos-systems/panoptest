@@ -162,6 +162,10 @@ First-run fixes ahead of the first public release. Records stay
     at once if the token is empty, as it is when the secret is missing.
   - The session refuses a model input that is not a model alias or ID,
     whichever workflow calls it.
+  - The review is withheld unless the session's record shows it ran in
+    default permission mode: at least one init message, and every one
+    saying `default`. The status comment says why, and quotes nothing
+    from the record.
   - The review now deletes every REVIEW.md a pull request supplies, as it
     does with CLAUDE.md and AGENTS.md, since the review skill follows
     them. The docs do not say whether the skill reads REVIEW.md from the

@@ -108,6 +108,12 @@
 #                    secret and each credential shape, posts each bare prefix
 #                    and an ordinary review, and names why a run did not
 #                    complete, or that the action skipped it (a fork's PR).
+#                    It posts only a record whose init messages all say
+#                    permissionMode default, at least one of them: auto,
+#                    bypassPermissions, acceptEdits, a missing field, two
+#                    that differ and no init message are withheld, with
+#                    nothing of the text posted; an empty record reads as
+#                    a run that did not complete.
 #   CFG-PIN-*        the workflow's own "Pin the agent instructions" step, run
 #                    on a planted fixture and on local remotes: it removes
 #                    every instruction file the PR planted (REVIEW.md
@@ -317,7 +323,7 @@ UNSAFE_EVENTS = re.compile(r"pull_request_target|workflow_run", re.I)
 # posture. An edit to either updates its pin here, in the same PR.
 PINNED = {
     REVIEW: "0d79d03f7e2d49565a6fb612d27eeea6734ed8022e60bbb3d0c49bfd5eafd957",
-    SESSION: "c9a73943541ace1a564d3d1b74fcf16f8b7a08ee09fb00f4b1a2ce7db85a5938",
+    SESSION: "8e7a21113e9c1534b082be8cb9c34d30db146d1f034fc8855826aa0a2b2d9e21",
 }
 CI_CALL_IF = {
     "review-session": "if: needs.review-probe.outputs.layer3 == 'true'",
@@ -1141,7 +1147,29 @@ FAMILIES = {"ghp_": "A" * 36, "gho_": "B" * 36, "ghu_": "C" * 36, "ghs_": "D" * 
             "github_pat_": "11AAAAAAA0" + "x" * 72, "sk-ant-": "api03-" + "Zz9_-" * 18}
 
 
+# The record's init messages: one in default mode unless a row says otherwise.
+DEFAULT_INIT = [{"type": "system", "subtype": "init", "permissionMode": "default"}]
+
+
+def init(mode):
+    return {"type": "system", "subtype": "init", "permissionMode": mode}
+
+
+# (label, the record's init messages) for a review that must be withheld for
+# its mode; the absent row's init has no permissionMode at all.
+MODE_WITHHELD = [
+    ("mode auto", [init("auto")]),
+    ("mode bypassPermissions", [init("bypassPermissions")]),
+    ("mode acceptEdits", [init("acceptEdits")]),
+    ("mode absent", [{"type": "system", "subtype": "init"}]),
+    ("two modes that differ", [init("default"), init("auto")]),
+    ("no init message", [{"type": "system"}]),
+]
+
+
 def backstop_rows():
+    """(expect, label, review text, env overrides, phrase, init messages or
+    None for DEFAULT_INIT, or "empty" for a record `[]`)."""
     rows = [("withhold", "secret", f"The token is {STANDIN} as quoted.", {}, None)]
     for prefix, body in FAMILIES.items():
         rows.append(("withhold", prefix, f"Found {prefix}{body} in the logs.", {}, None))
@@ -1159,6 +1187,12 @@ def backstop_rows():
                  "conclusion: `failure`"))
     rows.append(("skip", "skipped by the action", "", {"CONCLUSION": "", "OUTCOME": "success"},
                  "the action skipped this run; a pull request from a fork gets no Claude review"))
+    review = "One file changed.\n\n- src/b.rs:4 low: the error names the wrong path."
+    rows = [r + (None,) for r in rows]
+    for label, inits in MODE_WITHHELD:
+        rows.append(("mode", label, review, {}, "does not show it ran in default permission mode", inits))
+    rows.append(("post", "two inits, both default", review, {}, None, DEFAULT_INIT * 2))
+    rows.append(("fail", "an empty record", "", {}, "conclusion: `success`", "empty"))
     return rows
 
 
@@ -1173,12 +1207,14 @@ def backstop(script):
                 "  shift\ndone\n")
     os.chmod(stub, 0o755)
     out = []
-    for n, (expect, label, text, env_over, phrase) in enumerate(backstop_rows()):
+    for n, (expect, label, text, env_over, phrase, inits) in enumerate(backstop_rows()):
         work = os.path.join(tmp, f"row{n}")
         os.makedirs(work)
         exec_file = os.path.join(work, "exec.json")
+        record = [] if inits == "empty" else (DEFAULT_INIT if inits is None else inits) + [
+            {"type": "result", "result": text}]
         with open(exec_file, "w") as f:
-            json.dump([{"type": "system"}, {"type": "result", "result": text}], f)
+            json.dump(record, f)
         posted = os.path.join(work, "posted.md")
         env = dict(os.environ, PATH=bindir + os.pathsep + os.environ.get("PATH", ""), GH_STUB_OUT=posted,
                    GH_TOKEN="unused", REPO="o/r", PR="1", SHA="0123456789abcdef0123456789abcdef01234567",
@@ -1194,6 +1230,10 @@ def backstop(script):
                 b in got or b in printed for b in FAMILIES.values())
             ok = r.returncode != 0 and got is not None and "was withheld" in got and not leaked
             why = "withheld, nothing of it posted or printed"
+        elif expect == "mode":
+            ok = (r.returncode != 0 and got is not None and phrase in got and text not in got
+                  and text not in printed)
+            why = "withheld for its mode, nothing of it posted or printed"
         elif expect == "post":
             ok = r.returncode == 0 and got is not None and text in got
             why = "posted whole"

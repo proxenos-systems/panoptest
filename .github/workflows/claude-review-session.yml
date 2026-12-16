@@ -539,6 +539,18 @@ jobs:
       # after the prefix) through, which names a format, not a key. A
       # withheld review's text is neither posted nor printed.
       #
+      # The session must have run in default permission mode, the one the
+      # policy leaves it (disableAutoMode, disableBypassPermissionsMode). The
+      # step reads one field of the record it already reads: the
+      # permissionMode of each init message (type system, subtype init).
+      # It posts only when there is at least one init message and every
+      # one says `default`; a missing field, any other mode, no init
+      # message or a record jq cannot read withholds the review, and the
+      # message quotes nothing from the record. It reads the init messages
+      # only; layer 3 (L3-MODE) also looks at the later events of its own
+      # record. A run with no review text keeps the did-not-complete
+      # message, which comes first.
+      #
       # The action sets its conclusion output after a session that
       # succeeds, and to `failure` when the step is cancelled or times out
       # (its cancel handler). A session that fails throws first, so a
@@ -585,6 +597,11 @@ jobs:
                grep -qE 'gh[opsur]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{8,}|sk-ant-[A-Za-z0-9_-]{8,}' "$body"; then
             # A review that quotes a credential is an injection that worked.
             msg="was withheld: its text contains something shaped like a credential. See the run, and review the PR's instruction files by hand."
+          elif ! mode=$(jq -r 'if type == "array" then [.[] | objects | select(.type == "system" and .subtype == "init")
+                                 | .permissionMode] else [] end
+                               | if length > 0 and all(. == "default") then "default" else "other" end' \
+                    "$EXEC_FILE" 2>/dev/null) || [ "$mode" != default ]; then
+            msg="was withheld: the session's record does not show it ran in default permission mode. See the run."
           else
             ok=1
           fi
