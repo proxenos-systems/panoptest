@@ -37,9 +37,9 @@ section). A change to `Cargo.toml` or `Cargo.lock` also runs
 `cargo deny check licenses bans sources` (`deny.toml`); a change to
 `.github/workflows/claude-review.yml`,
 `.github/workflows/claude-review-session.yml` or `scripts/review-probe.py`
-also runs `python3 -I scripts/review-probe.py` (needs `gh`). The probe
-pins both workflow files by sha256 (`PINNED`): an edit to either updates
-its pin in the same change.
+also runs `python3 -I scripts/review-probe.py` (needs `gh` and `jq`).
+The probe pins both workflow files by sha256 (`PINNED`): an edit to
+either updates its pin in the same change.
 
 CI (`.github/workflows/ci.yml`) runs every command in the block above on
 Linux, macOS and Windows with `CARGO_TERM_COLOR=always`, then

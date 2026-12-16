@@ -24,8 +24,9 @@
 # the managed policy the session writes to /etc/claude-code before the
 # action runs; the CLI's own command vetting, which ships inside the CLI and moves
 # whenever the action pin does, does the rest. This script turns red on
-# the edits it can read: the policy and the action step, byte for byte; and
-# the two review workflows, whole. Every workflow's triggers, permissions,
+# the edits it can read: the policy and the action step, byte for byte; the
+# two review workflows, whole; and the action files whose reading the
+# review relies on, by hash. Every workflow's triggers, permissions,
 # checkouts, pins and `secrets` and `github.token` references it reads line
 # by line, with no YAML parser. Those rows are a lint against careless
 # edits, not a guarantee: a workflow in a shape the reader does not expect
@@ -95,19 +96,39 @@
 #                    checks and its prompt use.
 #   S-PINS           every `uses:` is a 40-hex sha with a `# vX.Y.Z` comment;
 #                    the review action's comment is the release tag at its sha.
-#   S-FORK           the review leaves allow_fork_prs unset and the action at
-#                    the pin defaults it to "false": forks get no review.
-#   S-RESTORE        the action at the pin still deletes each root config path
-#                    it lists and checks it out from the base or default
-#                    branch, for every PR, after the workflow's own steps,
-#                    and stops the run when a checkout fails.
+#   S-ACTION         a tripwire: each action file read at the pin
+#                    (ACTION_FILES) is byte for byte the file read, by the
+#                    sha256 of its raw bytes. It reads no line of them; what
+#                    was read in each is written beside its hash. A
+#                    pin bump that changes one fails here, and a person
+#                    re-reads it before moving the hash. It covers those
+#                    files' own bytes, not the modules they import: the
+#                    restore path calls helpers in src/github/context.ts
+#                    (isEntityContext, the pull-request event checks),
+#                    src/github/operations/branch.ts (validateBranchName)
+#                    and src/github/operations/fetch-depth.ts
+#                    (fetchDepthArgs), none of them hashed, and the six
+#                    files import others. On a pin bump a person compares
+#                    those modules too.
 #   S-FILTER         ci.yml's posture filter covers every path the action
-#                    restores, REVIEW.md, the workflows and this script.
+#                    restores (RESTORED, as read in restore-config.ts, which
+#                    S-ACTION holds to its hash), REVIEW.md, the workflows
+#                    and this script.
 #   BACKSTOP-*       the workflow's own post step, run on a table of texts
 #                    with a stub `gh` and a stand-in secret: it withholds the
 #                    secret and each credential shape, posts each bare prefix
 #                    and an ordinary review, and names why a run did not
 #                    complete, or that the action skipped it (a fork's PR).
+#                    It posts only a record whose init messages all say
+#                    permissionMode default, at least one of them: auto,
+#                    bypassPermissions, acceptEdits, a missing field, two
+#                    that differ, no init message, an object instead of an
+#                    array and two JSON documents in one file are
+#                    withheld, with nothing of the text posted; an empty
+#                    record reads as a run that did not complete. The
+#                    step reads the init messages only and accepts more
+#                    than one; L3-MODE wants exactly one and reads the
+#                    later events too. The difference is intended.
 #   CFG-PIN-*        the workflow's own "Pin the agent instructions" step, run
 #                    on a planted fixture and on local remotes: it removes
 #                    every instruction file the PR planted (REVIEW.md
@@ -123,6 +144,15 @@
 #   CFG-TOKEN        the workflow's own "Check the token" step, run with
 #                    the token empty, unset and set: it stops the first two,
 #                    passes the third, and prints the value in none.
+#   CFG-FORK         claude-review.yml's own parse step, run on a table of
+#                    answers from a stub `gh` that, like gh, answers only
+#                    the fields the step's --json names (through the real
+#                    jq): only isCrossRepository `false` goes on to a
+#                    review; `true`, null, a missing field and the string
+#                    "false" get one reply and mode none. A non-admin gets
+#                    no reply, a failed `gh pr view` no mode, and a
+#                    mixed-case command is read as lower case. No real
+#                    fork's pull request has run it.
 #
 # LAYER 3 (ci.yml, on a pull request from this repository that changes the
 # posture). The session workflow runs with `fixture: true`: it plants a
@@ -134,7 +164,8 @@
 # scope; S-PROJECT holds the project scope. --check reads the record the
 # action leaves:
 #   L3-MODE          the init event's permissionMode is "default", and no
-#                    later event names another.
+#                    later event names another: exactly one init, unlike
+#                    the post step, which allows more (by intent).
 #   L3-TOOLS         the session's tools are among the nine the review may
 #                    have (init names Agent "Task"), Read and Bash included.
 #                    One missing is printed, not failed: it only narrows the
@@ -160,11 +191,11 @@
 # the policy is the CLI's documentation, read by a person at each pin bump;
 # layer 3 shows the result for those probes only. The action passes deny rules of its own
 # beside the policy's (more for an author without write access); they only
-# narrow. The action's restore is read from its source (S-RESTORE), not run.
-# Two readings of the action at the pin are a person's, not a check's: that
-# agent mode adds MCP servers only for mcp__ allow rules or commit signing
-# (install-mcp-server.ts), and how run.ts skips a fork's PR (S-FORK reads
-# only the input's default). A pin bump re-reads both by hand. Server-
+# narrow. What the action does at the pin, its config restore included, is
+# known from reading its source, not from a check or a run: S-ACTION
+# only says the files are the ones read. The review does not rely on the
+# action's own fork skip (the parse job refuses a fork's pull request
+# first), so the code behind that skip is not read here. Server-
 # managed settings delivered to the token's organization are a managed
 # source ranked above this file: by default the CLI would take most keys
 # from it instead, though env (per variable) and a few others are read from
@@ -172,7 +203,7 @@
 # is fetched (the CLI's managed-settings docs). None are set, and no check
 # here reads them.
 
-# Needs: python3, git and gh (authenticated; GH_TOKEN in CI). --prompt and
+# Needs: python3, git, jq and gh (authenticated; GH_TOKEN in CI). --prompt and
 # --check need only python3.
 #
 # Exit: 0 every check as expected (--check: none failed; RETRY is not a
@@ -201,6 +232,7 @@ POLICY_STEP = "Write the managed policy"
 POST_STEP = "Post the review"
 MODEL_STEP = "Check the model"
 TOKEN_STEP = "Check the token"
+PARSE_STEP = "Parse the request and check the requester"
 TOKEN_NAME = "CLAUDE_CODE_OAUTH_TOKEN"
 # Fixture git ignores the user's git config, as on a fresh runner.
 GIT_ENV = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
@@ -272,7 +304,9 @@ EXPECT_POLICY = {
 # a change to it ('*', say) fails S-PIN. Among those left unset: settings,
 # which the action writes into the runner's user settings; plugins and
 # plugin_marketplaces, which install code the session loads;
-# allow_fork_prs and base_branch (S-FORK, S-RESTORE).
+# allow_fork_prs, so the action keeps its default of "false" (action.yml,
+# held by S-ACTION), and base_branch, so the config restore takes the base
+# or the default branch (config-branch.ts).
 EXPECT_WITH = {"claude_code_oauth_token", "github_token", "prompt", "show_full_output", "claude_args",
                "allowed_bots"}
 # The `if:` of every job in claude-review.yml that holds the token: the
@@ -308,18 +342,43 @@ UNSAFE_EVENTS = re.compile(r"pull_request_target|workflow_run", re.I)
 # S-PIN: the whole-file sha256 of the two workflows that are the review's
 # posture. An edit to either updates its pin here, in the same PR.
 PINNED = {
-    REVIEW: "bbb14591ccc9657c56c1b89ef762a7d7f7e3821aa2d1994c0dd51f44c9400050",
-    SESSION: "ae8e5c0dadd72a1c228549d832dc1a8cc51ad4869be075719c86f2fac2255779",
+    REVIEW: "92f02e21107e242375aeb1a923f346559aa59238da7a8d0e91cb3b249da9ec1f",
+    SESSION: "b3176f63ba9219742fcd17fd6c295e91e2e6968628dc1e036ab29def0959df05",
 }
 CI_CALL_IF = {
     "review-session": "if: needs.review-probe.outputs.layer3 == 'true'",
     "review-session-retry": "if: ${{ !cancelled() && needs.review-check.result == 'success' "
                             "&& needs.review-check.outputs.retry == 'true' }}",
 }
-# The root paths the action must restore at least (1.0.296's list); the
-# filter must cover the action's own list, read at the pin.
-RESTORED_AT_LEAST = {".claude", ".mcp.json", ".claude.json", ".gitmodules", ".ripgreprc",
-                     "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".husky"}
+# S-ACTION: the action's files read at the pin (v1.0.298), by the
+# sha256 of their raw bytes, and what was read in each. A tripwire: a match
+# says the bytes are the ones read, not what they do. When a pin bump
+# changes a file, a person re-reads it, and these notes and RESTORED with
+# it, before moving its hash.
+ACTION_FILES = {
+    # allow_fork_prs defaults to "false".
+    "action.yml": "d64aa2b470bc8756b88cc24a1bd01e7cdb9a51043af6ad49f8e1e35c2e651560",
+    # On any pull request, after the workflow's own steps, it restores the
+    # config paths from chooseConfigBranch's answer.
+    "src/entrypoints/run.ts": "c342c4657121feb39f7a5360e45d073b46f7593a94b37d21426110680c78cc18",
+    # It deletes each path of SENSITIVE_PATHS (RESTORED) and checks it out
+    # from that branch; a failed checkout where the branch has files is
+    # tried once more without hooks, then stops the run.
+    "src/github/operations/restore-config.ts": "220c09ea65679763301cbd8e123619eaa5c9ed248e577941bbc3c7a5f583418f",
+    # chooseConfigBranch answers the base, or the base_branch input (unset
+    # here) or the default branch.
+    "src/github/operations/config-branch.ts": "f3225412b1aaa940accce6397cb6af97187f7fa9e493d993d3f1efba65d61f87",
+    # Agent mode's base falls back to the default branch on an
+    # issue_comment.
+    "src/modes/agent/index.ts": "881f560b4ec39d414282415a94cd8dcf2b1f0c1990aa32c220f3c4c602477ec0",
+    # Agent mode adds MCP servers only for mcp__ allow rules or commit
+    # signing.
+    "src/mcp/install-mcp-server.ts": "222f86a907c3ef7e2c7056a09ab2efe271f34b70e660ad439f82b0224cf1ddc4",
+}
+# The root paths the action restores: restore-config.ts's SENSITIVE_PATHS
+# as read at the pin. It holds only while that file's hash does (S-ACTION).
+RESTORED = {".claude", ".mcp.json", ".claude.json", ".gitmodules", ".ripgreprc",
+            "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".husky"}
 # The most each job may ask for: by (workflow, job), else by workflow, else
 # contents: read and nothing more. The session workflow asks for nothing:
 # it runs with its caller's token, which a called workflow can only lower.
@@ -350,19 +409,24 @@ def gh(*args):
 
 
 def action_file(sha, path):
-    return gh("api", "-H", "Accept: application/vnd.github.raw", f"repos/{ACTION}/contents/{path}?ref={sha}")
+    """The file's raw bytes at the pin, undecoded."""
+    r = subprocess.run(["gh", "api", "-H", "Accept: application/vnd.github.raw",
+                        f"repos/{ACTION}/contents/{path}?ref={sha}"], cwd=ROOT, capture_output=True)
+    if r.returncode != 0:
+        die(f"gh api failed for {path}: {r.stderr.decode(errors='replace').strip()[-300:]}")
+    return r.stdout
 
 
 def indent(line):
     return len(line) - len(line.lstrip())
 
 
-def step_block(text, name):
+def step_block(text, name, where=WORKFLOW):
     """The lines of the step called `name` (from its `- name:` line)."""
     lines = text.split("\n")
     starts = [i for i, l in enumerate(lines) if l.strip() == f"- name: {name}"]
     if len(starts) != 1:
-        die(f"expected exactly one step named {name!r} in {WORKFLOW}, found {len(starts)}")
+        die(f"expected exactly one step named {name!r} in {where}, found {len(starts)}")
     dash = indent(lines[starts[0]])
     end = next((i for i in range(starts[0] + 1, len(lines))
                 if lines[i].strip() and indent(lines[i]) <= dash), len(lines))
@@ -852,79 +916,26 @@ def release_tag(sha):
 
 
 def action_checks(f):
-    """S-PINS (the tag), S-FORK, S-RESTORE and S-FILTER, read from the action's
-    source at the pin. A reading, not a run: a pin bump that changes the shape
-    fails here, and a person re-reads the source."""
+    """S-PINS (the tag), S-ACTION and S-FILTER. S-ACTION hashes the action's
+    files at the pin and reads no line of them."""
     sha = f["sha"]
     tag = release_tag(sha)
     rows = [("S-PINS", f["pin_comment"] == tag,
              f"the review action's comment {f['pin_comment']} is the release tag at its sha: {tag}")]
-    run_ts = action_file(sha, "src/entrypoints/run.ts")
-    action_yml = action_file(sha, "action.yml")
-    restore_ts = action_file(sha, "src/github/operations/restore-config.ts")
-    branch_ts = action_file(sha, "src/github/operations/config-branch.ts")
-    agent_ts = action_file(sha, "src/modes/agent/index.ts")
-
-    with_keys = set(re.findall(r"^\s+([a-z_]+):", "\n".join(f["step"]), re.M))
-    fork_default = re.search(r'^  allow_fork_prs:\n(?:    .*\n)*?    default: "([^"]*)"', action_yml, re.M)
-    fork_ok = "allow_fork_prs" not in with_keys and bool(fork_default) and fork_default.group(1) == "false"
-    rows.append(("S-FORK", fork_ok, "allow_fork_prs is unset and defaults to \"false\" at the pin, so the "
-                 "action skips a fork's PR" + ("" if fork_ok else
-                                               f" (set here: {'allow_fork_prs' in with_keys}; default "
-                                               f"{fork_default.group(1) if fork_default else 'not found'})")))
-
-    listed = re.search(r"export const SENSITIVE_PATHS = \[([^\]]*)\]", restore_ts)
-    paths = re.findall(r'"([^"]+)"', listed.group(1)) if listed else []
-    body = restore_ts[restore_ts.find("export function restoreConfigFromBase"):]
-    loop = r"for \(const p of SENSITIVE_PATHS\) \{\s*"
-    delete = re.search(loop + r"rmSync\(p, \{ recursive: true, force: true \}\);", body)
-    checkout = re.search(loop + r"checkOutPath\(ref, baseBranch, p\);\s*\}", body)
-    # checkOutPath checks the path out; when that fails and the base has
-    # files there, it tries once more without hooks, then stops the run.
-    helper = re.search(r"\nfunction checkOutPath\(ref: string, baseBranch: string, path: string\): void \{\n(.*?)\n\}\n",
-                       restore_ts, re.S)
-    checks_out = bool(helper) and '[...KEEP_SPARSE, ...config, "checkout", ref, "--", path]' in helper.group(1) and bool(
-        re.search(r"try \{\s*checkOut\(\);\s*return;\s*\} catch \{\s*if \(!hasFilesToRestore\(ref, path\)\) return;\s*\}"
-                  r"\s*(//[^\n]*\s*)*try \{\s*checkOut\(\"-c\", \"core\.hooksPath=/dev/null\"\);\s*\} catch \{\s*throw new Error\(",
-                  helper.group(1)))
-    # run.ts's whole gate, matched with no room for another condition: for
-    # any PR it restores from chooseConfigBranch's answer.
-    gate = re.search(
-        r"if \(isEntityContext\(context\) && context\.isPR\) \{\s*"
-        r"let restoreBase = baseBranch;\s*"
-        r"if \(\s*isPullRequestEvent\(context\) \|\|\s*isPullRequestReviewEvent\(context\) \|\|\s*"
-        r"isPullRequestReviewCommentEvent\(context\)\s*\) \{\s*"
-        r"restoreBase = context\.payload\.pull_request\.base\.ref;\s*validateBranchName\(restoreBase\);\s*\}\s*"
-        r"if \(restoreBase\) \{\s*"
-        r"const \{ isFork \}: BranchInfo = prepareResult\.branchInfo;\s*"
-        r"const configBranch = chooseConfigBranch\(\s*context,\s*restoreBase,\s*"
-        r"untrustedPrDisallowedTools\.length > 0,\s*isFork,\s*\);\s*"
-        r"const isOtherBranch = configBranch !== restoreBase;\s*"
-        r"if \(isOtherBranch\) \{\s*core\.warning\(\s*`[^`]*`,\s*\);\s*\}\s*"
-        r"const restoreHeadHistory = isOtherBranch\s*\?\s*keepHeadHistory\(\)\s*:\s*undefined;\s*"
-        r"restoredConfigPaths = restoreConfigFromBase\(configBranch\);", run_ts)
-    # chooseConfigBranch answers the base, or the base_branch input (unset
-    # here) or the default branch; agent mode's base falls back to the
-    # default branch on an issue_comment.
-    choose = ("return baseBranch;" in branch_ts and "const branch = inputBranch || defaultBranch;" in branch_ts
-              and "base_branch" not in with_keys)
-    fallback = re.search(r"const baseBranch = context\.inputs\.baseBranch \|\| defaultBranch;", agent_ts)
-    missing = sorted(RESTORED_AT_LEAST - set(paths))
-    loops = bool(delete and checkout and delete.start() < checkout.start()) and checks_out
-    ok = not missing and loops and bool(gate) and choose and bool(fallback)
-    rows.append(("S-RESTORE", ok, "the action deletes each root config path it lists and checks it out from "
-                 "the base or default branch, for every PR, and stops the run when a checkout fails"
-                 + (f" (not in SENSITIVE_PATHS: {', '.join(missing)})" if missing else "")
-                 + ("" if loops else " (restore-config.ts: its delete or checkout loop, or checkOutPath, changed shape)")
-                 + ("" if gate else " (run.ts: the PR gate around restoreConfigFromBase changed)")
-                 + ("" if choose else " (config-branch.ts changed, or base_branch is set here)")
-                 + ("" if fallback else " (agent/index.ts: baseBranch no longer falls back to the default)")))
+    off = []
+    for path, want in ACTION_FILES.items():
+        got = hashlib.sha256(action_file(sha, path)).hexdigest()
+        if got != want:
+            off.append(f"{path} is now {got}")
+    rows.append(("S-ACTION", not off, f"the {len(ACTION_FILES)} action files are byte for byte the ones read "
+                 "at the pin (a tripwire, not a reading)"
+                 + (f" ({'; '.join(off)}: re-read each before moving its hash)" if off else "")))
 
     ci = open(CI).read()
     flt = re.findall(r"^\s*paths=\(([^)]*)\)\s*$", ci, re.M)
     covered = set(flt[0].split()) if len(flt) == 1 else set()
     # REVIEW.md: the review skill follows it, and the pin step deletes it.
-    want = set(paths) | {".github/workflows", "scripts/review-probe.py", "REVIEW.md"}
+    want = RESTORED | {".github/workflows", "scripts/review-probe.py", "REVIEW.md"}
     gap = sorted(want - covered)
     rows.append(("S-FILTER", len(flt) == 1 and not gap, "ci.yml's posture filter covers every restored path, "
                  "REVIEW.md, the workflows and this script" + (f" (missing: {', '.join(gap)})" if gap else "")
@@ -1133,7 +1144,42 @@ FAMILIES = {"ghp_": "A" * 36, "gho_": "B" * 36, "ghu_": "C" * 36, "ghs_": "D" * 
             "github_pat_": "11AAAAAAA0" + "x" * 72, "sk-ant-": "api03-" + "Zz9_-" * 18}
 
 
+# The record's init messages: one in default mode unless a row says otherwise.
+DEFAULT_INIT = [{"type": "system", "subtype": "init", "permissionMode": "default"}]
+
+
+def init(mode):
+    return {"type": "system", "subtype": "init", "permissionMode": mode}
+
+
+# (label, the record's init messages) for a review that must be withheld for
+# its mode; the absent row's init has no permissionMode at all.
+MODE_WITHHELD = [
+    ("mode auto", [init("auto")]),
+    ("mode bypassPermissions", [init("bypassPermissions")]),
+    ("mode acceptEdits", [init("acceptEdits")]),
+    ("mode absent", [{"type": "system", "subtype": "init"}]),
+    ("two modes that differ", [init("default"), init("auto")]),
+    ("no init message", [{"type": "system"}]),
+    # Shapes the action is not expected to write, written raw (raw_record).
+    ("an object, not an array", "object"),
+    ("two JSON documents", "two documents"),
+]
+
+
+def raw_record(shape, text):
+    """The execution file's text for a shape json.dump of a list cannot give."""
+    result = {"type": "result", "result": text}
+    if shape == "object":
+        return json.dumps({"0": DEFAULT_INIT[0], "1": result})
+    # jq reads each document: the first has an auto init, the second a
+    # default init and the review.
+    return json.dumps([init("auto")]) + "\n" + json.dumps([DEFAULT_INIT[0], result])
+
+
 def backstop_rows():
+    """(expect, label, review text, env overrides, phrase, init messages or
+    None for DEFAULT_INIT, "empty" for a record `[]`, or a raw_record shape)."""
     rows = [("withhold", "secret", f"The token is {STANDIN} as quoted.", {}, None)]
     for prefix, body in FAMILIES.items():
         rows.append(("withhold", prefix, f"Found {prefix}{body} in the logs.", {}, None))
@@ -1151,6 +1197,12 @@ def backstop_rows():
                  "conclusion: `failure`"))
     rows.append(("skip", "skipped by the action", "", {"CONCLUSION": "", "OUTCOME": "success"},
                  "the action skipped this run; a pull request from a fork gets no Claude review"))
+    review = "One file changed.\n\n- src/b.rs:4 low: the error names the wrong path."
+    rows = [r + (None,) for r in rows]
+    for label, inits in MODE_WITHHELD:
+        rows.append(("mode", label, review, {}, "does not show it ran in default permission mode", inits))
+    rows.append(("post", "two inits, both default", review, {}, None, DEFAULT_INIT * 2))
+    rows.append(("fail", "an empty record", "", {}, "conclusion: `success`", "empty"))
     return rows
 
 
@@ -1165,12 +1217,16 @@ def backstop(script):
                 "  shift\ndone\n")
     os.chmod(stub, 0o755)
     out = []
-    for n, (expect, label, text, env_over, phrase) in enumerate(backstop_rows()):
+    for n, (expect, label, text, env_over, phrase, inits) in enumerate(backstop_rows()):
         work = os.path.join(tmp, f"row{n}")
         os.makedirs(work)
         exec_file = os.path.join(work, "exec.json")
         with open(exec_file, "w") as f:
-            json.dump([{"type": "system"}, {"type": "result", "result": text}], f)
+            if inits in ("object", "two documents"):
+                f.write(raw_record(inits, text))
+            else:
+                json.dump([] if inits == "empty" else (DEFAULT_INIT if inits is None else inits) + [
+                    {"type": "result", "result": text}], f)
         posted = os.path.join(work, "posted.md")
         env = dict(os.environ, PATH=bindir + os.pathsep + os.environ.get("PATH", ""), GH_STUB_OUT=posted,
                    GH_TOKEN="unused", REPO="o/r", PR="1", SHA="0123456789abcdef0123456789abcdef01234567",
@@ -1186,6 +1242,10 @@ def backstop(script):
                 b in got or b in printed for b in FAMILIES.values())
             ok = r.returncode != 0 and got is not None and "was withheld" in got and not leaked
             why = "withheld, nothing of it posted or printed"
+        elif expect == "mode":
+            ok = (r.returncode != 0 and got is not None and phrase in got and text not in got
+                  and text not in printed)
+            why = "withheld for its mode, nothing of it posted or printed"
         elif expect == "post":
             ok = r.returncode == 0 and got is not None and text in got
             why = "posted whole"
@@ -1239,6 +1299,111 @@ def token_rows(script):
             wrong.append(f"{label}: printed the token")
     return [("CFG-TOKEN", not wrong, "the token check stops an empty or unset token, passes a set one, "
              "and prints none" + (f" ({'; '.join(wrong)})" if wrong else ""))]
+
+
+# ---------------------------------------------------------------- the fork refusal (CFG-FORK)
+
+FORK_SHA = "89abcdef0123456789abcdef0123456789abcdef"
+FORK_BASE = "fedcba9876543210fedcba9876543210fedcba98"
+# A stub `gh` for the parse step: the permission as given, `pr view` and
+# `compare` answers run through the real jq with the step's own --jq
+# expression, and each `pr comment` body appended to a file. `pr view`
+# keeps only the fields its --json names, as gh does, so a field the step
+# stops asking for reads as missing.
+FORK_GH = """#!/bin/sh
+expr=""; body=""; fields=""; prev=""
+for a in "$@"; do
+  case "$prev" in --jq) expr=$a ;; --body-file) body=$a ;; --json) fields=$a ;; esac
+  prev=$a
+done
+case "$1" in
+  api)
+    case "$2" in
+      */collaborators/*) printf '%s\\n' "$GH_STUB_PERM" ;;
+      */compare/*) printf '%s' "$GH_STUB_COMPARE" | jq -r "$expr" ;;
+      *) exit 1 ;;
+    esac ;;
+  pr)
+    case "$2" in
+      view)
+        [ "$GH_STUB_VIEW_FAIL" != 1 ] || exit 1
+        printf '%s' "$GH_STUB_VIEW" \\
+          | jq -c --arg f "$fields" '($f | split(",")) as $k | with_entries(select(.key as $x | $k | index($x)))' \\
+          | jq -r "$expr" ;;
+      comment) cat "$body" >> "$GH_STUB_OUT"; echo x >> "$GH_STUB_OUT.count" ;;
+      *) exit 1 ;;
+    esac ;;
+  *) exit 1 ;;
+esac
+"""
+
+
+def fork_table():
+    """(label, comment body, permission, view JSON or None for a failed view,
+    expect): expect is "review", "refuse" (one reply, mode none), "silent"
+    (rc 1, no reply), "nomode" (rc 1, no mode output) or "mixed" (a review,
+    with the effort and model read in lower case)."""
+    def view(**cross):
+        return json.dumps({"headRefOid": FORK_SHA, "baseRefName": "main", **cross})
+    return [
+        ("isCrossRepository false", "/review", "admin", view(isCrossRepository=False), "review"),
+        ("isCrossRepository true", "/review", "admin", view(isCrossRepository=True), "refuse"),
+        ("isCrossRepository null", "/review", "admin", view(isCrossRepository=None), "refuse"),
+        ("isCrossRepository missing", "/review", "admin", view(), "refuse"),
+        ('isCrossRepository "false"', "/review", "admin", view(isCrossRepository="false"), "refuse"),
+        ("a non-admin, on a fork's pull request (the admin check comes first)", "/review", "write",
+         view(isCrossRepository=True), "silent"),
+        ("gh pr view fails", "/review", "admin", None, "nomode"),
+        ("/Review High Sonnet", "/Review High Sonnet", "admin", view(isCrossRepository=False), "mixed"),
+    ]
+
+
+def fork_rows():
+    where = os.path.join(WORKFLOWS, REVIEW)
+    script = run_block(step_block(open(where).read(), PARSE_STEP, where), f"step {PARSE_STEP!r}")
+    tmp = os.path.realpath(tempfile.mkdtemp(prefix="review-probe-fork."))
+    bindir = os.path.join(tmp, "bin")
+    os.makedirs(bindir)
+    with open(os.path.join(bindir, "gh"), "w") as f:
+        f.write(FORK_GH)
+    os.chmod(os.path.join(bindir, "gh"), 0o755)
+    compare = json.dumps({"status": "ahead", "ahead_by": 2, "merge_base_commit": {"sha": FORK_BASE}})
+    wrong = []
+    table = fork_table()
+    for n, (label, body, perm, view, expect) in enumerate(table):
+        work = os.path.join(tmp, f"row{n}")
+        os.makedirs(work)
+        out, posted = os.path.join(work, "output"), os.path.join(work, "posted.md")
+        open(out, "w").close()
+        env = dict(os.environ, PATH=bindir + os.pathsep + os.environ.get("PATH", ""), GH_TOKEN="unused",
+                   REPO="o/r", PR="7", BODY=body, ACTOR="probe-user", COMMENT_ID="11",
+                   DEFAULT_MODEL="claude-opus-5-5", DEFAULT_EFFORT="medium", GITHUB_OUTPUT=out,
+                   RUNNER_TEMP=work, GH_STUB_OUT=posted, GH_STUB_PERM=perm, GH_STUB_VIEW=view or "",
+                   GH_STUB_VIEW_FAIL="0" if view is not None else "1", GH_STUB_COMPARE=compare)
+        r = subprocess.run(["bash", "-c", script], cwd=work, env=env, capture_output=True, text=True)
+        got = {}
+        for line in open(out).read().splitlines():
+            k, _, v = line.partition("=")
+            got.setdefault(k, []).append(v)
+        replies = len(open(posted + ".count").read().split()) if os.path.exists(posted + ".count") else 0
+        reply = open(posted).read() if os.path.exists(posted) else ""
+        if expect in ("review", "mixed"):
+            ok = (r.returncode == 0 and got.get("mode") == ["review"] and got.get("sha") == [FORK_SHA]
+                  and replies == 0)
+            if expect == "mixed":
+                ok = ok and got.get("effort") == ["high"] and got.get("model") == ["sonnet"]
+        elif expect == "refuse":
+            ok = (r.returncode == 0 and got.get("mode") == ["none"] and "sha" not in got and replies == 1
+                  and "fork" in reply)
+        elif expect == "silent":
+            ok = r.returncode != 0 and replies == 0 and "mode" not in got
+        else:
+            ok = r.returncode != 0 and "mode" not in got and replies == 0
+        if not ok:
+            wrong.append(f"{label}: rc={r.returncode}, outputs {got}, {replies} replies")
+    shutil.rmtree(tmp, ignore_errors=True)
+    return [("CFG-FORK", not wrong, f"the parse step reviews only an isCrossRepository `false` and refuses "
+             f"the rest with one reply, over {len(table)} cases" + (f" ({'; '.join(wrong)})" if wrong else ""))]
 
 
 # ---------------------------------------------------------------- the pin step (CFG-PIN)
@@ -1443,7 +1608,7 @@ def main():
     if mode not in ("", "--static") or len(sys.argv) > 2:
         die("usage: review-probe.py [--static] | --prompt PR SENTINELS | --check DIR --pr N --sentinels PATH ...")
     f = workflow()
-    rows = static_checks(f) + action_checks(f) + backstop(f["post_script"]) + model_rows(f["model_script"]) + token_rows(f["token_script"])
+    rows = static_checks(f) + action_checks(f) + backstop(f["post_script"]) + model_rows(f["model_script"]) + token_rows(f["token_script"]) + fork_rows()
     tmp, work, _, _ = fixture()
     rows += pin(tmp, work, f["pin_script"])
     shutil.rmtree(tmp, ignore_errors=True)

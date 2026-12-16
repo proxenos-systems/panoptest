@@ -195,8 +195,10 @@ jobs:
   # checks the policy and claude_args byte for byte, every workflow's
   # triggers, permissions, checkouts and pins (read line by line: a lint
   # against careless edits, not a parser), the instruction-pinning step
-  # on planted fixtures, the action's restore at the pin, and the review's
-  # credential backstop on a table of texts. No model and no secret.
+  # on planted fixtures, the parse job's fork refusal on a table of
+  # answers, the action's files at the pin by hash (a tripwire, not a
+  # reading), and the review's credential and permission-mode backstop on
+  # a table of texts and records. No model and no secret.
   #
   # Layer 3, only on a pull request from this repository that changes the
   # review's posture (the filter step: any workflow, the probe, a root

@@ -162,6 +162,10 @@ First-run fixes ahead of the first public release. Records stay
     at once if the token is empty, as it is when the secret is missing.
   - The session refuses a model input that is not a model alias or ID,
     whichever workflow calls it.
+  - The review is withheld unless the session's record shows it ran in
+    default permission mode: at least one init message, and every one
+    saying `default`. The status comment says why, and quotes nothing
+    from the record.
   - The review now deletes every REVIEW.md a pull request supplies, as it
     does with CLAUDE.md and AGENTS.md, since the review skill follows
     them. The docs do not say whether the skill reads REVIEW.md from the
@@ -171,8 +175,11 @@ First-run fixes ahead of the first public release. Records stay
     the file is not a regular file.
   - The prompt says the working-tree AGENTS.md is main's copy, so a
     section a PR adds is no longer reported as missing.
-  - A pull request from a fork gets no Claude review. The status comment
-    says so, and names why any other run did not complete.
+  - A pull request from a fork gets no Claude review. The request's parse
+    job refuses one with a reply, so no review job starts and nothing of
+    the fork's is checked out; no real fork's pull request has tested the
+    refusal yet. The status comment names why any other run did not
+    complete.
   - The session runs in its own reusable workflow, which takes the calling
     job's token. CI runs it on every pull request that changes the
     review's posture, over a careless configuration planted in the
@@ -186,7 +193,11 @@ First-run fixes ahead of the first public release. Records stay
     this repository.
   - `scripts/review-probe.py` pins `claude-review.yml` and
     `claude-review-session.yml` whole, by sha256, so an edit to either
-    updates the pin in the same PR. It also lints every workflow line by
+    updates the pin in the same PR. It pins the claude-code-action files
+    whose reading the review relies on the same way, by the sha256 of
+    their bytes at the action's pin: a tripwire, not a reading, so a pin
+    bump that changes one fails until a person re-reads it. The modules
+    those files import are not hashed. It also lints every workflow line by
     line, with no YAML parser: each `secrets` or `github.token` reference
     in a one-line expression, each plain mention of `pull_request_target`
     or `workflow_run`, and each plain `write` permission. Only the

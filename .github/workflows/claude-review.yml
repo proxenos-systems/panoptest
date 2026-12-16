@@ -18,10 +18,17 @@
 # any author of a merged PR has, and which would let outsiders spend the
 # review token.
 #
-# Pull requests from forks get no Claude review: the pinned action skips
-# them before it checks anything out (its `allow_fork_prs` input is left
-# unset), and the post step says so. scripts/review-probe.py fails if the
-# input is set here or its default changes at the pin.
+# Pull requests from forks get no Claude review. The parse job asks GitHub
+# whether the pull request's head is in another repository
+# (isCrossRepository) and goes on only when the answer is a literal
+# `false`; any other answer gets a reply and no review job, so nothing
+# of the fork's is checked out, and a failed lookup fails the job
+# without a reply. The pinned action would skip a fork's pull
+# request too (its `allow_fork_prs` input is left unset), but only before
+# its own checkout: the session job's checkout of the pull request's head
+# runs before the action does. scripts/review-probe.py runs the parse
+# step on a table of answers (CFG-FORK); no real fork's pull request has
+# tested the refusal yet.
 #
 # Why the review runs on the PR head with the token present: the action
 # restores .claude/, .mcp.json, CLAUDE.md, AGENTS.md and its other root
@@ -108,7 +115,8 @@ jobs:
           # body past the pipe buffer kills printf with SIGPIPE.
           first=${BODY%%$'\n'*}
           first=${first%$'\r'}
-          first=${first,,}
+          # tr, not ${first,,}: the probe runs this step on macOS's bash 3.2.
+          first=$(printf '%s' "$first" | tr '[:upper:]' '[:lower:]')
           read -r -a toks <<< "$first"
           if [ "${toks[0]:-}" != "/review" ]; then
             echo "Not a /review command (first token '${toks[0]:-}')."
@@ -173,10 +181,17 @@ jobs:
             exit 0
           fi
 
-          read -r sha target < <(gh pr view "$PR" --repo "$REPO" --json headRefOid,baseRefName --jq '"\(.headRefOid) \(.baseRefName)"')
+          read -r sha target cross < <(gh pr view "$PR" --repo "$REPO" --json headRefOid,baseRefName,isCrossRepository --jq '"\(.headRefOid) \(.baseRefName) \(.isCrossRepository | tojson)"')
           if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || ! [[ "$target" =~ ^[A-Za-z0-9._/-]+$ ]]; then
             echo "::error::Could not resolve the head and base branch of #${PR} ('${sha}' '${target}')."
             exit 1
+          fi
+          # A fork's pull request: only a JSON `false` lets the review run, so
+          # `true`, null, a missing field or the string "false" all stop here.
+          if [ "${cross:-}" != false ]; then
+            reply "#${PR} is not known to come from this repository, and a pull request from a fork gets no Claude review. Nothing was run."
+            echo "mode=none" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
 
           # The review reads a pinned diff, `<merge-base>..<sha>`, never the
