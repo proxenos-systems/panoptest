@@ -193,7 +193,11 @@ First-run fixes ahead of the first public release. Records stay
     this repository.
   - `scripts/review-probe.py` pins `claude-review.yml` and
     `claude-review-session.yml` whole, by sha256, so an edit to either
-    updates the pin in the same PR. It also lints every workflow line by
+    updates the pin in the same PR. It pins the claude-code-action files
+    whose reading the review relies on, its config restore among them,
+    the same way, by the sha256 of their bytes at the action's pin: a
+    tripwire, not a reading, so a pin bump that changes one fails until
+    a person re-reads it. It also lints every workflow line by
     line, with no YAML parser: each `secrets` or `github.token` reference
     in a one-line expression, each plain mention of `pull_request_target`
     or `workflow_run`, and each plain `write` permission. Only the
