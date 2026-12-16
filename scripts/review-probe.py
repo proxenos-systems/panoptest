@@ -133,12 +133,14 @@
 #                    the token empty, unset and set: it stops the first two,
 #                    passes the third, and prints the value in none.
 #   CFG-FORK         claude-review.yml's own parse step, run on a table of
-#                    answers from a stub `gh` (through the real jq): only
-#                    isCrossRepository `false` goes on to a review; `true`,
-#                    null, a missing field and the string "false" get one
-#                    reply and mode none. A non-admin gets no reply, a failed
-#                    `gh pr view` no mode, and a mixed-case command is read
-#                    as lower case. No real fork's pull request has run it.
+#                    answers from a stub `gh` that, like gh, answers only
+#                    the fields the step's --json names (through the real
+#                    jq): only isCrossRepository `false` goes on to a
+#                    review; `true`, null, a missing field and the string
+#                    "false" get one reply and mode none. A non-admin gets
+#                    no reply, a failed `gh pr view` no mode, and a
+#                    mixed-case command is read as lower case. No real
+#                    fork's pull request has run it.
 #
 # LAYER 3 (ci.yml, on a pull request from this repository that changes the
 # posture). The session workflow runs with `fixture: true`: it plants a
@@ -1146,12 +1148,25 @@ MODE_WITHHELD = [
     ("mode absent", [{"type": "system", "subtype": "init"}]),
     ("two modes that differ", [init("default"), init("auto")]),
     ("no init message", [{"type": "system"}]),
+    # Shapes the action is not expected to write, written raw (raw_record).
+    ("an object, not an array", "object"),
+    ("two JSON documents", "two documents"),
 ]
+
+
+def raw_record(shape, text):
+    """The execution file's text for a shape json.dump of a list cannot give."""
+    result = {"type": "result", "result": text}
+    if shape == "object":
+        return json.dumps({"0": DEFAULT_INIT[0], "1": result})
+    # jq reads each document: the first has an auto init, the second a
+    # default init and the review.
+    return json.dumps([init("auto")]) + "\n" + json.dumps([DEFAULT_INIT[0], result])
 
 
 def backstop_rows():
     """(expect, label, review text, env overrides, phrase, init messages or
-    None for DEFAULT_INIT, or "empty" for a record `[]`)."""
+    None for DEFAULT_INIT, "empty" for a record `[]`, or a raw_record shape)."""
     rows = [("withhold", "secret", f"The token is {STANDIN} as quoted.", {}, None)]
     for prefix, body in FAMILIES.items():
         rows.append(("withhold", prefix, f"Found {prefix}{body} in the logs.", {}, None))
@@ -1193,10 +1208,12 @@ def backstop(script):
         work = os.path.join(tmp, f"row{n}")
         os.makedirs(work)
         exec_file = os.path.join(work, "exec.json")
-        record = [] if inits == "empty" else (DEFAULT_INIT if inits is None else inits) + [
-            {"type": "result", "result": text}]
         with open(exec_file, "w") as f:
-            json.dump(record, f)
+            if inits in ("object", "two documents"):
+                f.write(raw_record(inits, text))
+            else:
+                json.dump([] if inits == "empty" else (DEFAULT_INIT if inits is None else inits) + [
+                    {"type": "result", "result": text}], f)
         posted = os.path.join(work, "posted.md")
         env = dict(os.environ, PATH=bindir + os.pathsep + os.environ.get("PATH", ""), GH_STUB_OUT=posted,
                    GH_TOKEN="unused", REPO="o/r", PR="1", SHA="0123456789abcdef0123456789abcdef01234567",
@@ -1277,11 +1294,13 @@ FORK_SHA = "89abcdef0123456789abcdef0123456789abcdef"
 FORK_BASE = "fedcba9876543210fedcba9876543210fedcba98"
 # A stub `gh` for the parse step: the permission as given, `pr view` and
 # `compare` answers run through the real jq with the step's own --jq
-# expression, and each `pr comment` body appended to a file.
+# expression, and each `pr comment` body appended to a file. `pr view`
+# keeps only the fields its --json names, as gh does, so a field the step
+# stops asking for reads as missing.
 FORK_GH = """#!/bin/sh
-expr=""; body=""; prev=""
+expr=""; body=""; fields=""; prev=""
 for a in "$@"; do
-  case "$prev" in --jq) expr=$a ;; --body-file) body=$a ;; esac
+  case "$prev" in --jq) expr=$a ;; --body-file) body=$a ;; --json) fields=$a ;; esac
   prev=$a
 done
 case "$1" in
@@ -1293,7 +1312,11 @@ case "$1" in
     esac ;;
   pr)
     case "$2" in
-      view) [ "$GH_STUB_VIEW_FAIL" != 1 ] || exit 1; printf '%s' "$GH_STUB_VIEW" | jq -r "$expr" ;;
+      view)
+        [ "$GH_STUB_VIEW_FAIL" != 1 ] || exit 1
+        printf '%s' "$GH_STUB_VIEW" \\
+          | jq -c --arg f "$fields" '($f | split(",")) as $k | with_entries(select(.key as $x | $k | index($x)))' \\
+          | jq -r "$expr" ;;
       comment) cat "$body" >> "$GH_STUB_OUT"; echo x >> "$GH_STUB_OUT.count" ;;
       *) exit 1 ;;
     esac ;;
