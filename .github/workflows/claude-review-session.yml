@@ -314,19 +314,22 @@ jobs:
       #   is code execution in later steps). Without a rule, the CLI's own
       #   read-only vetting still runs plain `git diff`/`log`/`show`. The
       #   two `gh pr` rules are how the review reads the PR.
-      # - deny: the four git denies keep the remote URL, which carries the
-      #   job token, out of casual output. The action writes the job token
-      #   into .git/config, in the origin URL, so `Read(./.git/config)`
-      #   denies that one file. It holds for Read; for Grep and Glob the
-      #   permissions docs call it best-effort, and a search from a
-      #   directory above .git may not be caught. The rest of .git stays
-      #   readable: with Read denied on all of .git, git in the session
-      #   found no repository. The Grep and Glob `.git` entries match
-      #   nothing (see allow, above). The deny on all of .git reached git
-      #   in Bash; whether this one hides .git/config from Bash is
-      #   untested, so the job token in it stays the stated ceiling. Each
-      #   bare tool name removes
-      #   that built-in tool from the session: every tool the CLI
+      # - deny: no Read deny on .git, because git in the session needs it:
+      #   with Read denied on all of .git, or only on .git/config, git in
+      #   the session stopped (layer 3). With allowed_bots set (see the
+      #   action step), .git/config holds no token. The five git denies:
+      #   `git credential` would run the action's credential helper, which
+      #   prints the job token; `git config` and `git var` would show the
+      #   helper and git's settings, and `git config` can change them;
+      #   `git remote` and `git ls-remote` can reach the remote, which git
+      #   authenticates through the helper. The `git credential` deny is
+      #   checked by the static rows only, not by a layer-3 probe: a probe
+      #   whose deny failed would put the token in the record. By the
+      #   action's source, the job token is still in the session's
+      #   environment, as GH_TOKEN and GITHUB_TOKEN, for gh: it moved out
+      #   of .git/config, but the stated ceiling stays. The Grep and Glob
+      #   `.git` entries match nothing (see allow, above). Each bare tool
+      #   name removes that built-in tool from the session: every tool the CLI
       #   documents, and every one a 2.1.337 session listed, except the nine
       #   the review uses (Read, Grep, Glob, Bash, Agent, TaskCreate,
       #   TaskUpdate, TaskList, TaskGet). TodoWrite is denied although the
@@ -392,8 +395,9 @@ jobs:
                 "Bash(gh pr diff:*)", "Bash(gh pr view:*)"
               ],
               "deny": [
-                "Read(./.git/config)", "Grep(./.git/**)", "Glob(./.git/**)",
+                "Grep(./.git/**)", "Glob(./.git/**)",
                 "Bash(git config:*)", "Bash(git remote:*)", "Bash(git ls-remote:*)", "Bash(git var:*)",
+                "Bash(git credential:*)",
                 "Artifact", "AskUserQuestion", "CronCreate", "CronDelete", "CronList", "DesignSync",
                 "Edit", "EndConversation", "EnterPlanMode", "EnterWorktree", "ExitPlanMode",
                 "ExitWorktree", "ListAgents", "ListMcpResourcesTool", "ListPlugins", "ListSkills",
@@ -448,9 +452,26 @@ jobs:
       # CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: a background agent outliving
       # the session's last turn would end the review with nothing to post.
       #
-      # GH_REPO: gh would otherwise look for the repository in the origin
-      # remote in .git/config. The policy denies Read on that file, which
-      # may hide it from gh too, so the repository is named here.
+      # GH_REPO: names the repository for gh, so gh does not depend on
+      # reading the origin remote from .git/config, which earlier versions
+      # of this policy hid from it, or on how the action rewrites that URL.
+      #
+      # allowed_bots: github-actions. With a bot allowed, the action keeps
+      # the job token out of .git/config: origin's URL names the user
+      # x-access-token with no password, and git asks a credential helper,
+      # a script that holds no token and prints GH_TOKEN from the
+      # environment. It is set for both callers, the review and layer 3.
+      # What it loosens, for github-actions only:
+      # - the action's human-actor and write-access checks, in both. A
+      #   review can't be started by a bot anyway: claude-review.yml's
+      #   parse job refuses a commenter of type Bot, then checks for a
+      #   repository admin. Layer 3 waits for the admin's approval of the
+      #   review-probe environment.
+      # - the action's pull-request-author check, which runs only on
+      #   pull_request events. A review runs on issue_comment, so there it
+      #   does nothing either way; it matters for layer 3 only.
+      # It also turns off the action's auto-mode default, which
+      # disableAutoMode already does. Never '*'.
       - id: claude
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         env:
@@ -471,6 +492,27 @@ jobs:
           # goes public, a maintainer deletes the review runs' logs by hand.
           show_full_output: ${{ github.event.repository.private && !inputs.fixture }}
           claude_args: --model ${{ inputs.model }}
+          allowed_bots: github-actions
+
+      # With allowed_bots set, origin's URL is
+      # https://x-access-token@<host>/<owner>/<repo>.git, a user name with
+      # no password. The token form is `x-access-token:<token>@`. This step
+      # fails the job if the URL holds `x-access-token:`, with the colon,
+      # after the session. It detects a token left in .git/config; it does
+      # not prevent one. It never prints the URL, and a URL it cannot read
+      # fails it too.
+      - name: Check the remote URL holds no token
+        if: always() && steps.claude.outcome != 'skipped'
+        run: |
+          set -euo pipefail
+          url=$(git config --get remote.origin.url) || {
+            echo "::error::Could not read the origin remote URL, so it was not checked for a token."
+            exit 1
+          }
+          if grep -qF 'x-access-token:' <<<"$url"; then
+            echo "::error::The origin remote URL holds a password part (x-access-token:) after the session."
+            exit 1
+          fi
 
       # Exactly one status comment per review that started, pass or fail,
       # naming the commit, model and effort. scripts/review-probe.py runs

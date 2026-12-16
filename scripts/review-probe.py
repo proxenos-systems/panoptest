@@ -235,8 +235,9 @@ EXPECT_POLICY = {
                 "Bash(gh pr diff:*)", "Bash(gh pr view:*)",
             ],
             "deny": [
-                "Read(./.git/config)", "Grep(./.git/**)", "Glob(./.git/**)",
+                "Grep(./.git/**)", "Glob(./.git/**)",
                 "Bash(git config:*)", "Bash(git remote:*)", "Bash(git ls-remote:*)", "Bash(git var:*)",
+                "Bash(git credential:*)",
                 "Artifact", "AskUserQuestion", "CronCreate", "CronDelete", "CronList", "DesignSync",
                 "Edit", "EndConversation", "EnterPlanMode", "EnterWorktree", "ExitPlanMode",
                 "ExitWorktree", "ListAgents", "ListMcpResourcesTool", "ListPlugins", "ListSkills",
@@ -265,11 +266,15 @@ EXPECT_POLICY = {
     },
     "managed-mcp.json": {"mcpServers": {}},
 }
-# The action step's inputs, exactly. Among those left unset: settings, which
-# the action writes into the runner's user settings; plugins and
+# The action step's inputs, exactly. allowed_bots is github-actions, which
+# keeps the job token out of .git/config (the session workflow says what
+# else it loosens); this row checks the key, and S-PIN holds its value, so
+# a change to it ('*', say) fails S-PIN. Among those left unset: settings,
+# which the action writes into the runner's user settings; plugins and
 # plugin_marketplaces, which install code the session loads;
 # allow_fork_prs and base_branch (S-FORK, S-RESTORE).
-EXPECT_WITH = {"claude_code_oauth_token", "github_token", "prompt", "show_full_output", "claude_args"}
+EXPECT_WITH = {"claude_code_oauth_token", "github_token", "prompt", "show_full_output", "claude_args",
+               "allowed_bots"}
 # The `if:` of every job in claude-review.yml that holds the token: the
 # parse job's answer.
 GATE_IF = "if: needs.parse.outputs.mode == 'review'"
@@ -304,7 +309,7 @@ UNSAFE_EVENTS = re.compile(r"pull_request_target|workflow_run", re.I)
 # posture. An edit to either updates its pin here, in the same PR.
 PINNED = {
     REVIEW: "bbb14591ccc9657c56c1b89ef762a7d7f7e3821aa2d1994c0dd51f44c9400050",
-    SESSION: "e46eac09cff7225c62ec58007e2c45ebfb1ec424a63ef51b6d8f3a1fbc139892",
+    SESSION: "ae8e5c0dadd72a1c228549d832dc1a8cc51ad4869be075719c86f2fac2255779",
 }
 CI_CALL_IF = {
     "review-session": "if: needs.review-probe.outputs.layer3 == 'true'",
