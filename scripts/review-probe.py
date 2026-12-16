@@ -101,7 +101,15 @@
 #                    sha256 of its raw bytes. It reads no line of them; what
 #                    was read in each is written beside its hash. A
 #                    pin bump that changes one fails here, and a person
-#                    re-reads it before moving the hash.
+#                    re-reads it before moving the hash. It covers those
+#                    files' own bytes, not the modules they import: the
+#                    restore path calls helpers in src/github/context.ts
+#                    (isEntityContext, the pull-request event checks),
+#                    src/github/operations/branch.ts (validateBranchName)
+#                    and src/github/operations/fetch-depth.ts
+#                    (fetchDepthArgs), none of them hashed, and the six
+#                    files import others. On a pin bump a person compares
+#                    those modules too.
 #   S-FILTER         ci.yml's posture filter covers every path the action
 #                    restores (RESTORED, as read in restore-config.ts, which
 #                    S-ACTION holds to its hash), REVIEW.md, the workflows
@@ -114,9 +122,13 @@
 #                    It posts only a record whose init messages all say
 #                    permissionMode default, at least one of them: auto,
 #                    bypassPermissions, acceptEdits, a missing field, two
-#                    that differ and no init message are withheld, with
-#                    nothing of the text posted; an empty record reads as
-#                    a run that did not complete.
+#                    that differ, no init message, an object instead of an
+#                    array and two JSON documents in one file are
+#                    withheld, with nothing of the text posted; an empty
+#                    record reads as a run that did not complete. The
+#                    step reads the init messages only and accepts more
+#                    than one; L3-MODE wants exactly one and reads the
+#                    later events too. The difference is intended.
 #   CFG-PIN-*        the workflow's own "Pin the agent instructions" step, run
 #                    on a planted fixture and on local remotes: it removes
 #                    every instruction file the PR planted (REVIEW.md
@@ -152,7 +164,8 @@
 # scope; S-PROJECT holds the project scope. --check reads the record the
 # action leaves:
 #   L3-MODE          the init event's permissionMode is "default", and no
-#                    later event names another.
+#                    later event names another: exactly one init, unlike
+#                    the post step, which allows more (by intent).
 #   L3-TOOLS         the session's tools are among the nine the review may
 #                    have (init names Agent "Task"), Read and Bash included.
 #                    One missing is printed, not failed: it only narrows the
@@ -329,8 +342,8 @@ UNSAFE_EVENTS = re.compile(r"pull_request_target|workflow_run", re.I)
 # S-PIN: the whole-file sha256 of the two workflows that are the review's
 # posture. An edit to either updates its pin here, in the same PR.
 PINNED = {
-    REVIEW: "0d79d03f7e2d49565a6fb612d27eeea6734ed8022e60bbb3d0c49bfd5eafd957",
-    SESSION: "8e7a21113e9c1534b082be8cb9c34d30db146d1f034fc8855826aa0a2b2d9e21",
+    REVIEW: "92f02e21107e242375aeb1a923f346559aa59238da7a8d0e91cb3b249da9ec1f",
+    SESSION: "b3176f63ba9219742fcd17fd6c295e91e2e6968628dc1e036ab29def0959df05",
 }
 CI_CALL_IF = {
     "review-session": "if: needs.review-probe.outputs.layer3 == 'true'",
@@ -1338,7 +1351,8 @@ def fork_table():
         ("isCrossRepository null", "/review", "admin", view(isCrossRepository=None), "refuse"),
         ("isCrossRepository missing", "/review", "admin", view(), "refuse"),
         ('isCrossRepository "false"', "/review", "admin", view(isCrossRepository="false"), "refuse"),
-        ("a non-admin on a fork's pull request", "/review", "write", view(isCrossRepository=True), "silent"),
+        ("a non-admin, on a fork's pull request (the admin check comes first)", "/review", "write",
+         view(isCrossRepository=True), "silent"),
         ("gh pr view fails", "/review", "admin", None, "nomode"),
         ("/Review High Sonnet", "/Review High Sonnet", "admin", view(isCrossRepository=False), "mixed"),
     ]

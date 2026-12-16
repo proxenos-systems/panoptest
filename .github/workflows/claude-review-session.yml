@@ -547,9 +547,10 @@ jobs:
       # one says `default`; a missing field, any other mode, no init
       # message or a record jq cannot read withholds the review, and the
       # message quotes nothing from the record. It reads the init messages
-      # only; layer 3 (L3-MODE) also looks at the later events of its own
-      # record. A run with no review text keeps the did-not-complete
-      # message, which comes first.
+      # only and accepts more than one; layer 3's L3-MODE wants exactly one
+      # and also looks at the later events of its own record. The
+      # difference is intended. A run with no review text keeps the
+      # did-not-complete message, which comes first.
       #
       # The action sets its conclusion output after a session that
       # succeeds, and to `failure` when the step is cancelled or times out

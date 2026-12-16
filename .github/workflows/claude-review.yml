@@ -21,8 +21,9 @@
 # Pull requests from forks get no Claude review. The parse job asks GitHub
 # whether the pull request's head is in another repository
 # (isCrossRepository) and goes on only when the answer is a literal
-# `false`; anything else gets a reply and no review job, so nothing of
-# the fork's is checked out. The pinned action would skip a fork's pull
+# `false`; any other answer gets a reply and no review job, so nothing
+# of the fork's is checked out, and a failed lookup fails the job
+# without a reply. The pinned action would skip a fork's pull
 # request too (its `allow_fork_prs` input is left unset), but only before
 # its own checkout: the session job's checkout of the pull request's head
 # runs before the action does. scripts/review-probe.py runs the parse
