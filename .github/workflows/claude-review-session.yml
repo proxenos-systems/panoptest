@@ -575,7 +575,8 @@ jobs:
               msg="did not complete (no CLAUDE_CODE_OAUTH_TOKEN reached this run); nothing was reviewed. A pull request from a fork gets no Claude review. See the run."
             elif [ -z "${CONCLUSION:-}" ] && [ "${OUTCOME:-}" = success ]; then
               # The action ended cleanly without starting Claude: it skips a
-              # pull request from a fork (allow_fork_prs is unset).
+              # pull request from a fork (allow_fork_prs is unset), though
+              # claude-review.yml's parse job refuses one before this job.
               msg="did not run: the action skipped this run; a pull request from a fork gets no Claude review. Nothing was reviewed. See the run."
             else
               msg="did not complete (conclusion: \`${CONCLUSION:-${OUTCOME:-unknown}}\`); nothing was reviewed. A pull request from a fork gets no Claude review. See the run."

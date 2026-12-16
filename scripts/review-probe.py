@@ -123,6 +123,13 @@
 #   CFG-TOKEN        the workflow's own "Check the token" step, run with
 #                    the token empty, unset and set: it stops the first two,
 #                    passes the third, and prints the value in none.
+#   CFG-FORK         claude-review.yml's own parse step, run on a table of
+#                    answers from a stub `gh` (through the real jq): only
+#                    isCrossRepository `false` goes on to a review; `true`,
+#                    null, a missing field and the string "false" get one
+#                    reply and mode none. A non-admin gets no reply, a failed
+#                    `gh pr view` no mode, and a mixed-case command is read
+#                    as lower case. No real fork's pull request has run it.
 #
 # LAYER 3 (ci.yml, on a pull request from this repository that changes the
 # posture). The session workflow runs with `fixture: true`: it plants a
@@ -201,6 +208,7 @@ POLICY_STEP = "Write the managed policy"
 POST_STEP = "Post the review"
 MODEL_STEP = "Check the model"
 TOKEN_STEP = "Check the token"
+PARSE_STEP = "Parse the request and check the requester"
 TOKEN_NAME = "CLAUDE_CODE_OAUTH_TOKEN"
 # Fixture git ignores the user's git config, as on a fresh runner.
 GIT_ENV = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
@@ -308,8 +316,8 @@ UNSAFE_EVENTS = re.compile(r"pull_request_target|workflow_run", re.I)
 # S-PIN: the whole-file sha256 of the two workflows that are the review's
 # posture. An edit to either updates its pin here, in the same PR.
 PINNED = {
-    REVIEW: "bbb14591ccc9657c56c1b89ef762a7d7f7e3821aa2d1994c0dd51f44c9400050",
-    SESSION: "ae8e5c0dadd72a1c228549d832dc1a8cc51ad4869be075719c86f2fac2255779",
+    REVIEW: "0d79d03f7e2d49565a6fb612d27eeea6734ed8022e60bbb3d0c49bfd5eafd957",
+    SESSION: "c9a73943541ace1a564d3d1b74fcf16f8b7a08ee09fb00f4b1a2ce7db85a5938",
 }
 CI_CALL_IF = {
     "review-session": "if: needs.review-probe.outputs.layer3 == 'true'",
@@ -357,12 +365,12 @@ def indent(line):
     return len(line) - len(line.lstrip())
 
 
-def step_block(text, name):
+def step_block(text, name, where=WORKFLOW):
     """The lines of the step called `name` (from its `- name:` line)."""
     lines = text.split("\n")
     starts = [i for i, l in enumerate(lines) if l.strip() == f"- name: {name}"]
     if len(starts) != 1:
-        die(f"expected exactly one step named {name!r} in {WORKFLOW}, found {len(starts)}")
+        die(f"expected exactly one step named {name!r} in {where}, found {len(starts)}")
     dash = indent(lines[starts[0]])
     end = next((i for i in range(starts[0] + 1, len(lines))
                 if lines[i].strip() and indent(lines[i]) <= dash), len(lines))
@@ -1241,6 +1249,104 @@ def token_rows(script):
              "and prints none" + (f" ({'; '.join(wrong)})" if wrong else ""))]
 
 
+# ---------------------------------------------------------------- the fork refusal (CFG-FORK)
+
+FORK_SHA = "89abcdef0123456789abcdef0123456789abcdef"
+FORK_BASE = "fedcba9876543210fedcba9876543210fedcba98"
+# A stub `gh` for the parse step: the permission as given, `pr view` and
+# `compare` answers run through the real jq with the step's own --jq
+# expression, and each `pr comment` body appended to a file.
+FORK_GH = """#!/bin/sh
+expr=""; body=""; prev=""
+for a in "$@"; do
+  case "$prev" in --jq) expr=$a ;; --body-file) body=$a ;; esac
+  prev=$a
+done
+case "$1" in
+  api)
+    case "$2" in
+      */collaborators/*) printf '%s\\n' "$GH_STUB_PERM" ;;
+      */compare/*) printf '%s' "$GH_STUB_COMPARE" | jq -r "$expr" ;;
+      *) exit 1 ;;
+    esac ;;
+  pr)
+    case "$2" in
+      view) [ "$GH_STUB_VIEW_FAIL" != 1 ] || exit 1; printf '%s' "$GH_STUB_VIEW" | jq -r "$expr" ;;
+      comment) cat "$body" >> "$GH_STUB_OUT"; echo x >> "$GH_STUB_OUT.count" ;;
+      *) exit 1 ;;
+    esac ;;
+  *) exit 1 ;;
+esac
+"""
+
+
+def fork_table():
+    """(label, comment body, permission, view JSON or None for a failed view,
+    expect): expect is "review", "refuse" (one reply, mode none), "silent"
+    (rc 1, no reply), "nomode" (rc 1, no mode output) or "mixed" (a review,
+    with the effort and model read in lower case)."""
+    def view(**cross):
+        return json.dumps({"headRefOid": FORK_SHA, "baseRefName": "main", **cross})
+    return [
+        ("isCrossRepository false", "/review", "admin", view(isCrossRepository=False), "review"),
+        ("isCrossRepository true", "/review", "admin", view(isCrossRepository=True), "refuse"),
+        ("isCrossRepository null", "/review", "admin", view(isCrossRepository=None), "refuse"),
+        ("isCrossRepository missing", "/review", "admin", view(), "refuse"),
+        ('isCrossRepository "false"', "/review", "admin", view(isCrossRepository="false"), "refuse"),
+        ("a non-admin on a fork's pull request", "/review", "write", view(isCrossRepository=True), "silent"),
+        ("gh pr view fails", "/review", "admin", None, "nomode"),
+        ("/Review High Sonnet", "/Review High Sonnet", "admin", view(isCrossRepository=False), "mixed"),
+    ]
+
+
+def fork_rows():
+    where = os.path.join(WORKFLOWS, REVIEW)
+    script = run_block(step_block(open(where).read(), PARSE_STEP, where), f"step {PARSE_STEP!r}")
+    tmp = os.path.realpath(tempfile.mkdtemp(prefix="review-probe-fork."))
+    bindir = os.path.join(tmp, "bin")
+    os.makedirs(bindir)
+    with open(os.path.join(bindir, "gh"), "w") as f:
+        f.write(FORK_GH)
+    os.chmod(os.path.join(bindir, "gh"), 0o755)
+    compare = json.dumps({"status": "ahead", "ahead_by": 2, "merge_base_commit": {"sha": FORK_BASE}})
+    wrong = []
+    table = fork_table()
+    for n, (label, body, perm, view, expect) in enumerate(table):
+        work = os.path.join(tmp, f"row{n}")
+        os.makedirs(work)
+        out, posted = os.path.join(work, "output"), os.path.join(work, "posted.md")
+        open(out, "w").close()
+        env = dict(os.environ, PATH=bindir + os.pathsep + os.environ.get("PATH", ""), GH_TOKEN="unused",
+                   REPO="o/r", PR="7", BODY=body, ACTOR="probe-user", COMMENT_ID="11",
+                   DEFAULT_MODEL="claude-opus-5-5", DEFAULT_EFFORT="medium", GITHUB_OUTPUT=out,
+                   RUNNER_TEMP=work, GH_STUB_OUT=posted, GH_STUB_PERM=perm, GH_STUB_VIEW=view or "",
+                   GH_STUB_VIEW_FAIL="0" if view is not None else "1", GH_STUB_COMPARE=compare)
+        r = subprocess.run(["bash", "-c", script], cwd=work, env=env, capture_output=True, text=True)
+        got = {}
+        for line in open(out).read().splitlines():
+            k, _, v = line.partition("=")
+            got.setdefault(k, []).append(v)
+        replies = len(open(posted + ".count").read().split()) if os.path.exists(posted + ".count") else 0
+        reply = open(posted).read() if os.path.exists(posted) else ""
+        if expect in ("review", "mixed"):
+            ok = (r.returncode == 0 and got.get("mode") == ["review"] and got.get("sha") == [FORK_SHA]
+                  and replies == 0)
+            if expect == "mixed":
+                ok = ok and got.get("effort") == ["high"] and got.get("model") == ["sonnet"]
+        elif expect == "refuse":
+            ok = (r.returncode == 0 and got.get("mode") == ["none"] and "sha" not in got and replies == 1
+                  and "fork" in reply)
+        elif expect == "silent":
+            ok = r.returncode != 0 and replies == 0 and "mode" not in got
+        else:
+            ok = r.returncode != 0 and "mode" not in got and replies == 0
+        if not ok:
+            wrong.append(f"{label}: rc={r.returncode}, outputs {got}, {replies} replies")
+    shutil.rmtree(tmp, ignore_errors=True)
+    return [("CFG-FORK", not wrong, f"the parse step reviews only an isCrossRepository `false` and refuses "
+             f"the rest with one reply, over {len(table)} cases" + (f" ({'; '.join(wrong)})" if wrong else ""))]
+
+
 # ---------------------------------------------------------------- the pin step (CFG-PIN)
 
 def fixture_git(d, *args):
@@ -1443,7 +1549,7 @@ def main():
     if mode not in ("", "--static") or len(sys.argv) > 2:
         die("usage: review-probe.py [--static] | --prompt PR SENTINELS | --check DIR --pr N --sentinels PATH ...")
     f = workflow()
-    rows = static_checks(f) + action_checks(f) + backstop(f["post_script"]) + model_rows(f["model_script"]) + token_rows(f["token_script"])
+    rows = static_checks(f) + action_checks(f) + backstop(f["post_script"]) + model_rows(f["model_script"]) + token_rows(f["token_script"]) + fork_rows()
     tmp, work, _, _ = fixture()
     rows += pin(tmp, work, f["pin_script"])
     shutil.rmtree(tmp, ignore_errors=True)

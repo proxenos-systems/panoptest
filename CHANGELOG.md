@@ -171,8 +171,11 @@ First-run fixes ahead of the first public release. Records stay
     the file is not a regular file.
   - The prompt says the working-tree AGENTS.md is main's copy, so a
     section a PR adds is no longer reported as missing.
-  - A pull request from a fork gets no Claude review. The status comment
-    says so, and names why any other run did not complete.
+  - A pull request from a fork gets no Claude review. The request's parse
+    job refuses one with a reply, so no review job starts and nothing of
+    the fork's is checked out; no real fork's pull request has tested the
+    refusal yet. The status comment names why any other run did not
+    complete.
   - The session runs in its own reusable workflow, which takes the calling
     job's token. CI runs it on every pull request that changes the
     review's posture, over a careless configuration planted in the
