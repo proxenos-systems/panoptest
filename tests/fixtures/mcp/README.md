@@ -16,6 +16,11 @@ copying the JSON files it leaves in `target/tmp/mcp-surface-actual/`:
 cargo nextest run --locked --test mcp -E 'test(=mcp_surface_matches_the_snapshot)'
 ```
 
+The move to rmcp 3.16.0 changed four files, recaptured 2026-12-19 the same
+way: `initialize-2026-07-28.json`, `list_suites-2026-07-28.json`,
+`resources-list.json` and `tools-list.json`. `CHANGELOG.md` names each
+change.
+
 - `initialize-2025-11-25.json`, `initialize-2026-07-28.json` — the
   handshake, named for the protocol version the client asks for.
 - `server-discover.json` — the 2026-07-28 opening that has no handshake.
@@ -24,7 +29,7 @@ cargo nextest run --locked --test mcp -E 'test(=mcp_surface_matches_the_snapshot
 - `resources-list.json` — a method panoptest does not offer.
 - One reply from each tool, in a file of its name, to a client on
   2025-11-25. `list_suites-2026-07-28.json` is the same call after asking
-  for 2026-07-28.
+  `initialize` for 2026-07-28.
 
 The replies are real, from the built binary over stdio. The run and the
 ledger entry behind `run_status`, `get_output`, `get_violations` and

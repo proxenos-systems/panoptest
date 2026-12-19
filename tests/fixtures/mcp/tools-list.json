@@ -133,8 +133,10 @@
                 "gap",
                 "kind",
                 "count",
+                "tree_changed",
                 "opened",
                 "closed",
+                "secs_to_close",
                 "suite",
                 "run_id",
                 "repeat"
@@ -255,6 +257,7 @@
                 "caught_elsewhere",
                 "caught_unchanged",
                 "unverified",
+                "median_secs_to_close",
                 "closures",
                 "closures_total"
               ],
@@ -542,7 +545,8 @@
           "required": [
             "text",
             "truncated",
-            "total_bytes"
+            "total_bytes",
+            "next_offset"
           ],
           "type": "object"
         }
@@ -620,6 +624,7 @@
           "required": [
             "items",
             "total",
+            "next_offset",
             "truncated"
           ],
           "type": "object"
@@ -661,7 +666,8 @@
               "required": [
                 "name",
                 "suites",
-                "params"
+                "params",
+                "description"
               ],
               "type": "object"
             }
@@ -719,7 +725,8 @@
                 "name",
                 "parser",
                 "expect",
-                "params"
+                "params",
+                "description"
               ],
               "type": "object"
             }

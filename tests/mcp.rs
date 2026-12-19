@@ -82,11 +82,9 @@ impl McpClient {
         env: &[(&str, &OsStr)],
     ) -> Self {
         let mut client = Self::connect(dir, roots, extra, env);
-        // 2026-07-28, matching what real hosts negotiate. Load-bearing:
-        // SEP-2260 only restricts server-to-client requests from this
-        // version on, so an older spelling here would silently skip the
-        // enforcement that governs `roots/list` in production — and a
-        // roots test that never meets the rule proves nothing about it.
+        // What a host on the newest protocol asks for. The server answers
+        // 2025-11-25: 2026-07-28 has no `initialize`, and a session opened
+        // its own way (`server/discover`) may not be sent `roots/list`.
         client.initialize("2026-07-28");
         client
     }

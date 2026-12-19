@@ -126,6 +126,19 @@ First-run fixes ahead of the first public release. Records stay
   0.2.17. `Cargo.toml` now requires time 0.3.18 or later and serde_json
   1.0.157 or later, so a build without the lockfile cannot resolve older
   ones. A valid registry parses as before.
+- The MCP server moves to rmcp 3.16.0 (RUSTSEC-2026-0457, -0461 and -0462),
+  which changes what a client sees in four ways. Tool names, descriptions,
+  inputs and structured results are unchanged.
+  - `initialize` asking for protocol 2026-07-28 is answered 2025-11-25:
+    that version has no `initialize`, and a client opens it with
+    `server/discover`, which works as before.
+  - Replies in those sessions no longer carry `resultType`, `ttlMs` or
+    `cacheScope`, which belong to 2026-07-28.
+  - The output schemas of `get_output`, `get_violations`, `list_suites`,
+    `list_gates` and `get_metrics` list their nullable fields as required.
+    panoptest always sent them.
+  - `resources/list` and `prompts/list`, which panoptest does not offer,
+    answer "method not found" instead of an empty list.
 - CI (contributors): every action is pinned to a commit.
   - One `ci-gate` job passes only when every other job succeeded. It is the
     job for a branch ruleset to require.

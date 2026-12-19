@@ -1,6 +1,7 @@
 {
-  "jsonrpc": "2.0",
-  "result": {
-    "resources": []
-  }
+  "error": {
+    "code": -32601,
+    "message": "resources/list"
+  },
+  "jsonrpc": "2.0"
 }

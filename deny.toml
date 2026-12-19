@@ -54,6 +54,4 @@ unmaintained = "all"
 yanked = "deny"
 # Each entry: { id = "RUSTSEC-YYYY-NNNN", reason = "<why it does not
 # apply> Revisit: <the event that ends it>" }.
-ignore = [
-    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained: an informational notice with no vulnerability and no patched version. panoptest does not use chrono itself; rmcp and schemars pull it in, so no change here removes it, and a vulnerability in chrono would come as its own advisory, which this entry does not cover. Revisit: when `cargo tree -i chrono` comes back empty (rmcp and schemars drop it), or when it is time to replace either crate." },
-]
+ignore = []
