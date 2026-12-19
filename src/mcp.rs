@@ -57,16 +57,18 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use rmcp::{
     ErrorData, Json, Peer, RoleServer, ServerHandler, ServiceExt,
     handler::server::{router::tool::ToolRouter, tool::IntoCallToolResult, wrapper::Parameters},
     model::{
-        CallToolResponse, CallToolResult, ContentBlock, Implementation, ServerCapabilities,
-        ServerConfig,
+        CallToolResponse, CallToolResult, ContentBlock, DiscoverResult, Implementation,
+        ServerCapabilities, ServerConfig,
     },
+    service::{RequestContext, ServerInitializeError},
     tool, tool_handler, tool_router,
     transport::stdio,
 };
@@ -631,6 +633,10 @@ pub struct PanoptestMcp {
     /// therefore re-read every call — caching that is the bug this module
     /// exists to prevent.
     roots_refusal: Mutex<Option<RootsOutcome>>,
+    /// Set once `server/discover` is answered. rmcp answers it before any
+    /// session exists, so a client that asks and leaves ends in
+    /// `ConnectionClosed`; [`serve`] reads this to call that clean.
+    discovered: Arc<AtomicBool>,
 }
 
 impl Default for PanoptestMcp {
@@ -1107,6 +1113,7 @@ impl PanoptestMcp {
             tool_router: Self::tool_router(),
             children: Mutex::new(HashMap::new()),
             roots_refusal: Mutex::new(None),
+            discovered: Arc::default(),
             pinned_root,
         }
     }
@@ -1447,6 +1454,18 @@ impl ServerHandler for PanoptestMcp {
                  verdicts (met | violated | instrument_error) with bounded output.",
             )
     }
+
+    /// The trait's own answer, noted for [`serve`].
+    async fn discover(
+        &self,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<DiscoverResult, ErrorData> {
+        self.discovered.store(true, Ordering::Relaxed);
+        Ok(DiscoverResult::from_server_info(
+            self.supported_protocol_versions().into_owned(),
+            self.get_info(),
+        ))
+    }
 }
 
 /// Serve stdio MCP until the client disconnects — the synchronous entry the
@@ -1458,10 +1477,17 @@ pub fn serve(pinned_root: Option<PathBuf>) -> Result<(), String> {
         .build()
         .map_err(|e| format!("cannot build the async runtime: {e}"))?;
     rt.block_on(async {
-        let running = PanoptestMcp::new(pinned_root)
-            .serve(stdio())
-            .await
-            .map_err(|e| format!("mcp serve failed: {e}"))?;
+        let server = PanoptestMcp::new(pinned_root);
+        let discovered = Arc::clone(&server.discovered);
+        let running = match server.serve(stdio()).await {
+            Ok(running) => running,
+            Err(ServerInitializeError::ConnectionClosed(_))
+                if discovered.load(Ordering::Relaxed) =>
+            {
+                return Ok(());
+            }
+            Err(e) => return Err(format!("mcp serve failed: {e}")),
+        };
         running
             .waiting()
             .await
