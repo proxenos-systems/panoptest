@@ -470,6 +470,18 @@ fn mcp_surface_matches_the_snapshot() {
         "resources-list",
         client.request("resources/list", json!({})),
     ));
+    // Requests a client should not send, which the library answers alone.
+    for (file, method, params) in [
+        ("tools-list-cursor", "tools/list", json!({"cursor": "x"})),
+        (
+            "call-arguments-null",
+            "tools/call",
+            json!({"name": "list_suites", "arguments": null}),
+        ),
+        ("call-without-name", "tools/call", json!({"arguments": {}})),
+    ] {
+        frames.push((file, client.request(method, params)));
+    }
     for (file, tool, args) in [
         // First, while the ledger holds only the seeded entry: the live
         // runs below add their own.
@@ -531,8 +543,14 @@ fn mcp_surface_matches_the_snapshot() {
     });
     frames.push((
         "server-discover",
-        client.request("server/discover", json!({"_meta": meta})),
+        client.request("server/discover", json!({"_meta": meta.clone()})),
     ));
+    // The tools are the ones in `tools-list`, so only the rest is kept.
+    let mut listed = client.request("tools/list", json!({"_meta": meta}));
+    let tools = listed["result"].as_object_mut().unwrap().remove("tools");
+    let (_, handshake) = frames.iter().find(|(n, _)| *n == "tools-list").unwrap();
+    assert_eq!(tools.as_ref(), Some(&handshake["result"]["tools"]));
+    frames.push(("tools-list-discover", listed));
 
     // Longest first: the repository's git directory is inside the root.
     let mut known = vec![
@@ -1061,23 +1079,26 @@ fn mcp_violation_pages_are_item_and_byte_bounded() {
         10
     );
 
-    // 1024-byte entries: the hard byte cap admits exactly eight, and the
-    // default exactly four, before either item limit is reached.
-    let wide = "20260101-000000Z-7-000002";
-    seed_finished_run(scratch.path(), wide, "");
-    let mut record = store.read_record(wide).unwrap();
-    let verdict = record.verdict.as_mut().unwrap();
-    verdict.kind = VerdictKind::Violated;
-    verdict.violations_total = 20;
-    verdict.violations = vec!["x".repeat(1024); 20];
-    store.write_record(&record).unwrap();
-    for (args, fit) in [
+    // Entries that fill the byte cap exactly, then one-byte entries: a cap
+    // one byte higher would admit one more.
+    for (id, args, fit) in [
         (
-            json!({"run_id": wide, "limit": 50, "max_bytes": 999_999}),
+            "20260101-000000Z-7-000002",
+            json!({"limit": 50, "max_bytes": 999_999}),
             8,
         ),
-        (json!({"run_id": wide}), 4),
+        ("20260101-000000Z-7-000003", json!({}), 4),
     ] {
+        seed_finished_run(scratch.path(), id, "");
+        let mut record = store.read_record(id).unwrap();
+        let verdict = record.verdict.as_mut().unwrap();
+        verdict.kind = VerdictKind::Violated;
+        verdict.violations = vec!["x".repeat(1024); fit];
+        verdict.violations.resize(20, "x".to_string());
+        verdict.violations_total = 20;
+        store.write_record(&record).unwrap();
+        let mut args = args;
+        args["run_id"] = json!(id);
         let page = client.call_tool("get_violations", args);
         let body = &page["result"]["structuredContent"];
         assert_eq!(body["items"].as_array().unwrap().len(), fit, "{page}");

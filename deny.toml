@@ -27,7 +27,7 @@ allow = [
     "MIT",
     # atomic-write-file
     "BSD-3-Clause",
-    # unicode-ident: (MIT OR Apache-2.0) AND Unicode-3.0
+    # unicode-ident, unicode-normalization: (MIT OR Apache-2.0) AND Unicode-3.0
     "Unicode-3.0",
 ]
 confidence-threshold = 0.93
