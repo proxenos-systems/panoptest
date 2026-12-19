@@ -1,0 +1,24 @@
+{
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": "{\"gates\":[{\"description\":\"a described gate\",\"name\":\"verify\",\"params\":[],\"suites\":[\"ok\"]}]}",
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "structuredContent": {
+      "gates": [
+        {
+          "description": "a described gate",
+          "name": "verify",
+          "params": [],
+          "suites": [
+            "ok"
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -81,6 +81,23 @@ impl McpClient {
         extra: &[&OsStr],
         env: &[(&str, &OsStr)],
     ) -> Self {
+        let mut client = Self::connect(dir, roots, extra, env);
+        // 2026-07-28, matching what real hosts negotiate. Load-bearing:
+        // SEP-2260 only restricts server-to-client requests from this
+        // version on, so an older spelling here would silently skip the
+        // enforcement that governs `roots/list` in production — and a
+        // roots test that never meets the rule proves nothing about it.
+        client.initialize("2026-07-28");
+        client
+    }
+
+    /// The server's process and pipes, before any handshake.
+    fn connect(
+        dir: &std::path::Path,
+        roots: Vec<String>,
+        extra: &[&OsStr],
+        env: &[(&str, &OsStr)],
+    ) -> Self {
         // Metrics off unless a test opts in (`env`): the server's runs
         // inherit its environment, and scratch repos sit under target/tmp,
         // inside this repository, whose real ledger they must never touch.
@@ -108,12 +125,7 @@ impl McpClient {
                 }
             }
         });
-        let declared = if roots.is_empty() {
-            json!({})
-        } else {
-            json!({"roots": {"listChanged": true}})
-        };
-        let mut client = McpClient {
+        McpClient {
             child,
             stdin: Some(stdin),
             lines: rx,
@@ -122,22 +134,25 @@ impl McpClient {
             roots,
             roots_requests: 0,
             refuse_roots: false,
+        }
+    }
+
+    /// The `initialize` handshake, asking for protocol `version`.
+    fn initialize(&mut self, version: &str) {
+        let declared = if self.roots.is_empty() {
+            json!({})
+        } else {
+            json!({"roots": {"listChanged": true}})
         };
-        // 2026-07-28, matching what real hosts negotiate. Load-bearing:
-        // SEP-2260 only restricts server-to-client requests from this
-        // version on, so an older spelling here would silently skip the
-        // enforcement that governs `roots/list` in production — and a
-        // roots test that never meets the rule proves nothing about it.
-        client.init = client.request(
+        self.init = self.request(
             "initialize",
             json!({
-                "protocolVersion": "2026-07-28",
+                "protocolVersion": version,
                 "capabilities": declared,
                 "clientInfo": {"name": "panoptest-tests", "version": "0"}
             }),
         );
-        client.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
-        client
+        self.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
     }
 
     fn send(&mut self, value: Value) {
@@ -349,6 +364,232 @@ fn mcp_initialize_names_the_server_and_lists_tools() {
 
     // A clean client disconnect is exit 0 (EXPECTATION_MET), never an error.
     assert_eq!(client.close(), Some(0));
+}
+
+/// Replace each known value with its placeholder in every string of
+/// `value`. A reply's `text` is JSON inside a string, so a Windows path
+/// also appears there with its backslashes escaped.
+fn normalise(value: &mut Value, known: &[(String, &str)]) {
+    match value {
+        Value::String(text) => {
+            for (real, placeholder) in known {
+                let quoted = json!(real).to_string();
+                *text = text
+                    .replace(quoted.trim_matches('"'), placeholder)
+                    .replace(real.as_str(), placeholder);
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| normalise(item, known)),
+        Value::Object(fields) => fields
+            .values_mut()
+            .for_each(|field| normalise(field, known)),
+        _ => {}
+    }
+}
+
+/// What a client sees, compared with files captured from the server
+/// (`tests/fixtures/mcp`): the handshakes, the whole `tools/list`, and one
+/// reply from each tool. The tool shapes are frozen (README, "Stability"),
+/// and much of each frame is written by the MCP library rather than by this
+/// crate, so a library bump is the change this is here to catch.
+///
+/// A difference is a contract change to decide on, not a file to refresh:
+/// nothing here rewrites the snapshot. The README beside the files lists
+/// what is normalised.
+#[test]
+fn mcp_surface_matches_the_snapshot() {
+    use panoptest::metrics::{Entry, append};
+    use panoptest::provenance::{RootSource, capture};
+
+    let scratch = Scratch::new("mcp-surface");
+    let metrics = Scratch::new("mcp-surface-ledger");
+    let root = scratch.path();
+    let sleeper = if cfg!(windows) {
+        "[\"ping\", \"-n\", \"60\", \"127.0.0.1\"]"
+    } else {
+        "[\"sh\", \"-c\", \"sleep 60\"]"
+    };
+    std::fs::write(root.join(".gitignore"), ".panoptest/\n").unwrap();
+    commit_repo(
+        root,
+        &format!(
+            "{}\n[suite.slow]\ncmd = {sleeper}\nparser = \"generic\"\n\
+             description = \"a described suite\"\n\n\
+             [gate.verify]\nsuites = [\"ok\"]\ndescription = \"a described gate\"\n",
+            suite("ok")
+        ),
+    );
+
+    // One finished run and one ledger entry, every field fixed.
+    let seeded = "20260101-000000Z-1-000001";
+    seed_finished_run(root, seeded, "first line\nsecond line\n");
+    let store = Store::open(root);
+    let mut record = store.read_record(seeded).unwrap();
+    record.context = Some(capture(root, RootSource::Cwd));
+    record.started = "2026-01-01T00:00:00Z".to_string();
+    record.finished = Some("2026-01-01T00:00:01Z".to_string());
+    record.duration_secs = Some(1.0);
+    let verdict = record.verdict.as_mut().unwrap();
+    verdict.kind = VerdictKind::Violated;
+    verdict.violations = (0..7).map(|n| format!("t::failed_{n}")).collect();
+    verdict.violations_total = 7;
+    store.write_record(&record).unwrap();
+    let repo = reported(&root.join(".git"));
+    let entry = Entry {
+        v: 1,
+        repo: repo.clone(),
+        run_id: seeded.to_string(),
+        parent_run_id: None,
+        suite: "ok".to_string(),
+        parser: "generic".to_string(),
+        started: "2026-01-01T00:00:00Z".to_string(),
+        finished: "2026-01-01T00:00:01Z".to_string(),
+        verdict: "met".to_string(),
+        reason: None,
+        git: None,
+        mutants: None,
+    };
+    append(metrics.path(), &entry, time::OffsetDateTime::now_utc()).unwrap();
+
+    let connect = || {
+        McpClient::connect(
+            root,
+            Vec::new(),
+            &[],
+            &[
+                ("PANOPTEST_METRICS", OsStr::new("on")),
+                ("PANOPTEST_METRICS_DIR", metrics.path().as_os_str()),
+            ],
+        )
+    };
+    let mut frames: Vec<(&str, Value)> = Vec::new();
+
+    let mut client = connect();
+    client.initialize("2025-11-25");
+    frames.push(("initialize-2025-11-25", client.init.clone()));
+    frames.push(("tools-list", client.request("tools/list", json!({}))));
+    frames.push((
+        "resources-list",
+        client.request("resources/list", json!({})),
+    ));
+    for (file, tool, args) in [
+        // First, while the ledger holds only the seeded entry: the live
+        // runs below add their own.
+        ("get_metrics", "get_metrics", json!({})),
+        ("list_suites", "list_suites", json!({})),
+        ("list_gates", "list_gates", json!({})),
+        ("run_status", "run_status", json!({"run_id": seeded})),
+        (
+            "get_output",
+            "get_output",
+            json!({"run_id": seeded, "head": 1}),
+        ),
+        (
+            "get_violations",
+            "get_violations",
+            json!({"run_id": seeded, "limit": 2}),
+        ),
+    ] {
+        frames.push((file, client.call_tool(tool, args)));
+    }
+    let mut live = Vec::new();
+    for (file, tool, args) in [
+        ("start_run", "start_run", json!({"suite": "ok"})),
+        ("start_gate", "start_gate", json!({"gate": "verify"})),
+    ] {
+        let started = client.call_tool(tool, args);
+        let id = started["result"]["structuredContent"]["run_id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{tool} must start: {started}"))
+            .to_string();
+        poll_until_state(&mut client, &id, "finished");
+        live.push(id);
+        frames.push((file, started));
+    }
+    let slow = client.call_tool("start_run", json!({"suite": "slow"}));
+    let id = slow["result"]["structuredContent"]["run_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the slow suite must start: {slow}"))
+        .to_string();
+    frames.push((
+        "cancel_run",
+        client.call_tool("cancel_run", json!({"run_id": id})),
+    ));
+    live.push(id);
+
+    // The same server asked for 2026-07-28, both ways a client can ask.
+    let mut client = connect();
+    client.initialize("2026-07-28");
+    frames.push(("initialize-2026-07-28", client.init.clone()));
+    frames.push((
+        "list_suites-2026-07-28",
+        client.call_tool("list_suites", json!({})),
+    ));
+    let mut client = connect();
+    let meta = json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": {"name": "panoptest-tests", "version": "0"},
+        "io.modelcontextprotocol/clientCapabilities": {},
+    });
+    frames.push((
+        "server-discover",
+        client.request("server/discover", json!({"_meta": meta})),
+    ));
+
+    // Longest first: the repository's git directory is inside the root.
+    let mut known = vec![
+        (repo, "<GIT_DIR>"),
+        (reported(metrics.path()), "<METRICS_DIR>"),
+        (reported(root), "<ROOT>"),
+        (
+            record.context.unwrap().git.expect("a git tree").head,
+            "<HEAD>",
+        ),
+    ];
+    known.extend(live.into_iter().map(|id| (id, "<RUN_ID>")));
+
+    let actual = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("mcp-surface-actual");
+    std::fs::create_dir_all(&actual).unwrap();
+    let expected = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mcp"));
+    let mut changed = Vec::new();
+    for (name, mut frame) in frames {
+        // The request id counts calls, polls included.
+        frame.as_object_mut().unwrap().remove("id");
+        for pointer in [
+            "/result/serverInfo/version",
+            "/result/_meta/io.modelcontextprotocol~1serverInfo/version",
+        ] {
+            if let Some(version) = frame.pointer_mut(pointer) {
+                assert_eq!(*version, env!("CARGO_PKG_VERSION"), "{name}{pointer}");
+                *version = json!("<VERSION>");
+            }
+        }
+        normalise(&mut frame, &known);
+        let got = serde_json::to_string_pretty(&frame).unwrap() + "\n";
+        let file = format!("{name}.json");
+        std::fs::write(actual.join(&file), &got).unwrap();
+        let want = std::fs::read_to_string(expected.join(&file)).unwrap_or_default();
+        if got != want {
+            let line = got
+                .lines()
+                .zip(want.lines())
+                .take_while(|(g, w)| g == w)
+                .count();
+            changed.push(format!(
+                "{file}:{}\n  snapshot: {}\n  server:   {}",
+                line + 1,
+                want.lines().nth(line).unwrap_or("<end of file>"),
+                got.lines().nth(line).unwrap_or("<end of file>"),
+            ));
+        }
+    }
+    assert!(
+        changed.is_empty(),
+        "the MCP surface differs from tests/fixtures/mcp (first differing line of each file; \
+         the server's frames are in {}):\n{}",
+        actual.display(),
+        changed.join("\n")
+    );
 }
 
 /// MCP specifies `structuredContent` as a JSON *object*. A tool that answers
@@ -685,15 +926,16 @@ fn mcp_get_output_clamps_both_caps() {
     let huge = client.call_tool("get_output", json!({"run_id": id, "max_bytes": 999_999}));
     let body = &huge["result"]["structuredContent"];
     let text = body["text"].as_str().unwrap();
-    assert!(text.len() <= 8192, "hard cap breached: {}", text.len());
+    assert_eq!(text.len(), 8192, "the hard cap, to the byte");
     assert_eq!(body["truncated"], true, "{huge}");
     assert_eq!(body["total_bytes"], 20_000, "{huge}");
 
     let default = client.call_tool("get_output", json!({"run_id": id}));
     let body = &default["result"]["structuredContent"];
-    assert!(
-        body["text"].as_str().unwrap().len() <= 4096,
-        "default cap breached"
+    assert_eq!(
+        body["text"].as_str().unwrap().len(),
+        4096,
+        "the default cap, to the byte"
     );
     assert_eq!(body["truncated"], true, "{default}");
 }
@@ -820,6 +1062,29 @@ fn mcp_violation_pages_are_item_and_byte_bounded() {
             .len(),
         10
     );
+
+    // 1024-byte entries: the hard byte cap admits exactly eight, and the
+    // default exactly four, before either item limit is reached.
+    let wide = "20260101-000000Z-7-000002";
+    seed_finished_run(scratch.path(), wide, "");
+    let mut record = store.read_record(wide).unwrap();
+    let verdict = record.verdict.as_mut().unwrap();
+    verdict.kind = VerdictKind::Violated;
+    verdict.violations_total = 20;
+    verdict.violations = vec!["x".repeat(1024); 20];
+    store.write_record(&record).unwrap();
+    for (args, fit) in [
+        (
+            json!({"run_id": wide, "limit": 50, "max_bytes": 999_999}),
+            8,
+        ),
+        (json!({"run_id": wide}), 4),
+    ] {
+        let page = client.call_tool("get_violations", args);
+        let body = &page["result"]["structuredContent"];
+        assert_eq!(body["items"].as_array().unwrap().len(), fit, "{page}");
+        assert_eq!(body["next_offset"], fit, "{page}");
+    }
 }
 
 /// The traversal guard holds over the wire, not just in the CLI.

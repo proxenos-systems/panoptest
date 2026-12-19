@@ -1,0 +1,1284 @@
+{
+  "jsonrpc": "2.0",
+  "result": {
+    "tools": [
+      {
+        "description": "Cancel a run started by this server: kills the runner and the tool's whole process group; the run then reads as interrupted",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "run_id": {
+              "description": "A run id returned by this server's start_run",
+              "type": "string"
+            }
+          },
+          "required": [
+            "run_id"
+          ],
+          "type": "object"
+        },
+        "name": "cancel_run",
+        "outputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "result": {
+              "type": "string"
+            },
+            "run_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "run_id",
+            "result"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Experimental: what panoptest has caught in this repository, across all its worktrees — runs by verdict, instrument errors by reason (a run that would have read green while measuring nothing), and mutation gaps found and closed. Quote `gaps.closed` (the scope that missed a mutant caught it at the same position after the code changed) together with `gaps.closed_any_scope`, never alone: the strict count runs low by design. Capped at 8192 bytes; `*_total` fields show any cut.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "root": {
+              "description": "Absolute path of the directory you are working in right now. Every\nworktree of one repository shares its metrics, so any of them\nanswers for the repository.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "since": {
+              "description": "Only count runs that finished at or after this time: RFC 3339, or\nYYYY-MM-DD for midnight UTC. Omit it for all recorded history.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "name": "get_metrics",
+        "outputSchema": {
+          "$defs": {
+            "Closure": {
+              "description": "One gap leaving the open set.",
+              "properties": {
+                "closed": {
+                  "type": "string"
+                },
+                "closed_branch": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "closed_head": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "count": {
+                  "description": "How many identical occurrences closed together.",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "gap": {
+                  "type": "string"
+                },
+                "kind": {
+                  "$ref": "#/$defs/ClosureKind"
+                },
+                "opened": {
+                  "description": "When the sweep that opened it finished.",
+                  "type": "string"
+                },
+                "opened_head": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "repeat": {
+                  "description": "An earlier closure of the same gap is in the same summary — counted\nonce in the distinct totals.",
+                  "type": "boolean"
+                },
+                "run_id": {
+                  "type": "string"
+                },
+                "secs_to_close": {
+                  "description": "From the start of the sweep that found it to the end of the one\nthat closed it: never negative, however the two overlapped.",
+                  "format": "int64",
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "suite": {
+                  "description": "The suite that closed it, and its run.",
+                  "type": "string"
+                },
+                "tree_changed": {
+                  "description": "Whether the content changed since the gap was last missed; `None`\nwhen a fingerprint is missing.",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "gap",
+                "kind",
+                "count",
+                "opened",
+                "closed",
+                "suite",
+                "run_id",
+                "repeat"
+              ],
+              "type": "object"
+            },
+            "ClosureKind": {
+              "description": "How a gap left the open set.",
+              "oneOf": [
+                {
+                  "const": "closed",
+                  "description": "The scope that last missed it caught it, at the same `line:col`, on\ndifferent content: the tree changed, and the same mutant is now\ncaught.",
+                  "type": "string"
+                },
+                {
+                  "const": "caught_other_scope",
+                  "description": "A different suite or argv caught it — a broader or narrower set of\ntests. Not evidence of a fix on its own; counted in\n`closed_any_scope` when the content changed.",
+                  "type": "string"
+                },
+                {
+                  "const": "caught_elsewhere",
+                  "description": "The same scope caught it after the content changed, but not where it\nwas last missed: the code moved, or this is another occurrence of\nthe same name (a diff-scoped sweep covers different mutants each\nrun). Counted in `closed_any_scope`, never in `closed`.",
+                  "type": "string"
+                },
+                {
+                  "const": "unverified",
+                  "description": "Same scope, but a fingerprint, or the mutant's position, is missing\non one side.",
+                  "type": "string"
+                },
+                {
+                  "const": "caught_unchanged",
+                  "description": "Same scope, same content: a flaky test, never a fix.",
+                  "type": "string"
+                }
+              ]
+            },
+            "GapSummary": {
+              "description": "Gap counts are of *distinct gap names* in the window; `closures` lists\nthe events, newest first.",
+              "properties": {
+                "caught_elsewhere": {
+                  "description": "Same scope, after a change, but not where it was last missed.",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "caught_other_scope": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "caught_unchanged": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "closed": {
+                  "description": "Closed by a change: the scope that missed it caught it at the same\nposition after the tree's content changed. The strict count — quote\nit with `closed_any_scope`, never alone.",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "closed_any_scope": {
+                  "description": "`closed`, plus catches after the content changed by another scope,\nor by the same scope at another position.",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "closures": {
+                  "items": {
+                    "$ref": "#/$defs/Closure"
+                  },
+                  "type": "array"
+                },
+                "closures_total": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "found": {
+                  "description": "Gaps that opened in the window.",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "median_secs_to_close": {
+                  "description": "Lower median over `closed` events.",
+                  "format": "int64",
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "not_closed": {
+                  "description": "Found in the window and not closed (any scope) in it.",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "sweeps": {
+                  "description": "Mutation sweeps in the window (observations or not).",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "unverified": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "sweeps",
+                "found",
+                "closed",
+                "closed_any_scope",
+                "not_closed",
+                "caught_other_scope",
+                "caught_elsewhere",
+                "caught_unchanged",
+                "unverified",
+                "closures",
+                "closures_total"
+              ],
+              "type": "object"
+            },
+            "SuiteTally": {
+              "description": "Run counts by verdict.",
+              "properties": {
+                "instrument_error": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "met": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "other": {
+                  "description": "Verdicts this build does not know (a later panoptest wrote them):\nin `total` and here, never folded away unseen. `default` makes the\nadvertised output schema optional too, so an answer without it\nstill validates.",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "suite": {
+                  "type": "string"
+                },
+                "total": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "violated": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "suite",
+                "total",
+                "met",
+                "violated",
+                "instrument_error"
+              ],
+              "type": "object"
+            },
+            "Tally": {
+              "description": "Run counts by verdict.",
+              "properties": {
+                "instrument_error": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "met": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "other": {
+                  "description": "Verdicts this build does not know (a later panoptest wrote them):\nin `total` and here, never folded away unseen. `default` makes the\nadvertised output schema optional too, so an answer without it\nstill validates.",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "total": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "violated": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "total",
+                "met",
+                "violated",
+                "instrument_error"
+              ],
+              "type": "object"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "damaged_segments": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "experimental": {
+              "description": "Always true until the shape is frozen (README, \"Stability\").",
+              "type": "boolean"
+            },
+            "first": {
+              "description": "Earliest and latest finish in the window.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "gaps": {
+              "$ref": "#/$defs/GapSummary"
+            },
+            "instrument_errors": {
+              "additionalProperties": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "description": "`instrument_error` runs by reason — e.g. `zero_selected`: a run that\nwould have read green while testing nothing.",
+              "type": "object"
+            },
+            "last": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "metrics_dir": {
+              "type": "string"
+            },
+            "other_repos": {
+              "description": "Entries in a shared metrics directory keyed to another repository\npath — other repositories, or this one before a move — and so not\ncounted. Always 0 in a repository's own directory.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "repo": {
+              "type": "string"
+            },
+            "runs": {
+              "$ref": "#/$defs/Tally"
+            },
+            "since": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "skipped_lines": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "suites": {
+              "description": "Largest first; cut last when the summary must fit a cap.",
+              "items": {
+                "$ref": "#/$defs/SuiteTally"
+              },
+              "type": "array"
+            },
+            "suites_total": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "warning": {
+              "description": "Set when `metrics_dir` is the fallback beside the registry although\na `.git` sits at or above it ([`fallback_warning`]): the shared\nledger, wherever it is, is not what this summary read.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "experimental",
+            "metrics_dir",
+            "repo",
+            "runs",
+            "instrument_errors",
+            "suites",
+            "suites_total",
+            "gaps",
+            "skipped_lines",
+            "damaged_segments",
+            "other_repos"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Bounded excerpt from a stored run's stdout, stderr, or an artifact file (grep/head/tail selection; default 4096 bytes, hard cap 8192). A read that stops short returns `next_offset`; pass it back as `offset` to page through the whole stream.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "grep": {
+              "description": "Keep only lines matching this regex",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "head": {
+              "description": "Keep only the first N lines",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "max_bytes": {
+              "description": "Byte cap on the excerpt (default 4096; hard cap 8192)",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "offset": {
+              "description": "Byte position in the stream to start reading from (default 0). Pass\nthe previous reply's `next_offset` to read the next page: without\ngrep the pages concatenate to the whole stream, with grep to every\nmatching line. Not with `tail`.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "Artifact path relative to the run's artifacts/ dir (stream = artifact only)",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "run_id": {
+              "description": "A run id as returned by start_run (or `panoptest runs`)",
+              "type": "string"
+            },
+            "stream": {
+              "description": "Which stored stream to read: stdout | stderr | artifact (default stdout)",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "tail": {
+              "description": "Keep only the last N lines",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "run_id"
+          ],
+          "type": "object"
+        },
+        "name": "get_output",
+        "outputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "next_offset": {
+              "description": "Where this read stopped short of the end of the stream (the byte cap\nor `head`): pass it as `offset` to read on. `null` once the read\nreached the end.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "text": {
+              "type": "string"
+            },
+            "total_bytes": {
+              "description": "Size of the whole source stream before selection — what you are NOT\nseeing.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "truncated": {
+              "description": "The excerpt was cut at the byte cap (on a char boundary).",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "text",
+            "truncated",
+            "total_bytes"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Page through a run's immutable violations (default 10 items/4096 bytes; hard caps 50 items/8192 bytes)",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "limit": {
+              "description": "Item limit (default 10; hard cap 50)",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "max_bytes": {
+              "description": "Violation payload byte cap (default 4096; hard cap 8192)",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "offset": {
+              "description": "Zero-based item offset (default 0)",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "run_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "run_id"
+          ],
+          "type": "object"
+        },
+        "name": "get_violations",
+        "outputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "next_offset": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "total": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "truncated": {
+              "description": "True when an individual entry had to be shortened to honor max_bytes.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "items",
+            "total",
+            "truncated"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "List the named gates registered in panoptest.toml",
+        "inputSchema": {
+          "properties": {},
+          "type": "object"
+        },
+        "name": "list_gates",
+        "outputSchema": {
+          "$defs": {
+            "GateInfo": {
+              "properties": {
+                "description": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "name": {
+                  "type": "string"
+                },
+                "params": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "suites": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "name",
+                "suites",
+                "params"
+              ],
+              "type": "object"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "gates": {
+              "items": {
+                "$ref": "#/$defs/GateInfo"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "gates"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "List the suites registered in panoptest.toml",
+        "inputSchema": {
+          "properties": {},
+          "type": "object"
+        },
+        "name": "list_suites",
+        "outputSchema": {
+          "$defs": {
+            "SuiteInfo": {
+              "description": "One suite as `list_suites` reports it — the frozen shape.",
+              "properties": {
+                "description": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "expect": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "params": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "parser": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "parser",
+                "expect",
+                "params"
+              ],
+              "type": "object"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "suites": {
+              "items": {
+                "$ref": "#/$defs/SuiteInfo"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "suites"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "State of a run (running | finished | interrupted) plus, once a record exists, the same canonical verdict JSON `panoptest show --json` prints. The record's violations are a preview (at most 5 items / 2 KiB); when it is shorter than `violations_total`, `more_violations` says so and get_violations pages the rest.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "run_id": {
+              "description": "A run id as returned by start_run (or `panoptest runs`)",
+              "type": "string"
+            }
+          },
+          "required": [
+            "run_id"
+          ],
+          "type": "object"
+        },
+        "name": "run_status"
+      },
+      {
+        "description": "Start a named gate; returns {run_id} immediately while it runs. Pass `root` = the directory you are working in, so the gate binds to your tree: this server may have been launched in a different checkout.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "expected_branch": {
+              "description": "Refuse to start unless the bound tree has this branch checked out.\nThe refusal names the expected branch, the actual one, and the root.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "gate": {
+              "description": "Name of a gate registered in panoptest.toml",
+              "type": "string"
+            },
+            "params": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "default": {},
+              "description": "Gate parameters, forwarded only to member suites that declare them",
+              "type": "object"
+            },
+            "root": {
+              "description": "Absolute path of the directory you are working in right now — your\ncurrent working directory. Pass it: it binds this gate to that tree's\nregistry even though this server may have been launched in a\ndifferent checkout, which is what happens after moving into a git\nworktree. A path with no registry is a named error, never a silent\nbind to some other tree.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "gate"
+          ],
+          "type": "object"
+        },
+        "name": "start_gate",
+        "outputSchema": {
+          "$defs": {
+            "GitContext": {
+              "description": "Git identity of the tree at the config root.",
+              "properties": {
+                "branch": {
+                  "description": "`None` on a detached HEAD.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "common_dir": {
+                  "description": "The shared git directory. Two worktrees of one repository share this\nand differ in `worktree_root`, so the pair names a checkout exactly —\nwhich is the whole point of recording it.",
+                  "type": "string"
+                },
+                "dirty": {
+                  "description": "The working tree differs from `HEAD`. Load-bearing: panoptest\nmeasures the working tree, not the commit, so a sha recorded without\nthis would claim a precision the run does not have.",
+                  "type": "boolean"
+                },
+                "head": {
+                  "description": "Full commit sha of `HEAD`.",
+                  "type": "string"
+                },
+                "worktree_root": {
+                  "description": "Root of the enclosing worktree.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "head",
+                "dirty",
+                "worktree_root",
+                "common_dir"
+              ],
+              "type": "object"
+            },
+            "RootSource": {
+              "description": "How the config root was chosen.\n\nThe distinction is the audit trail. `ClientRoot` and `Call` both mean the\ncaller's own location decided the binding — asked for over the roots\nprotocol, or stated outright in the tool call; `Cwd` means the server\nused the directory it happened to be launched in, which goes stale the\nmoment a session moves. A record that cannot tell those apart cannot\nanswer the only question that matters after a wrong verdict: was the\nbinding ever checked?",
+              "oneOf": [
+                {
+                  "const": "cwd",
+                  "description": "Walked up from the process working directory.",
+                  "type": "string"
+                },
+                {
+                  "const": "flag",
+                  "description": "Named explicitly by `--root`.",
+                  "type": "string"
+                },
+                {
+                  "const": "client_root",
+                  "description": "Taken from the MCP client's declared roots.",
+                  "type": "string"
+                },
+                {
+                  "const": "call",
+                  "description": "Named by the caller in the tool call itself. The binding follows the\nsession because the session said where it is — over the one channel\nevery client supports, whatever it does about `roots`.",
+                  "type": "string"
+                }
+              ]
+            },
+            "RootsReport": {
+              "description": "What happened when the client was asked where it is working.",
+              "oneOf": [
+                {
+                  "description": "Asked, and a client root resolved a registry.",
+                  "properties": {
+                    "outcome": {
+                      "const": "used",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "outcome"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A `--root` given at launch outranked them; the client was not asked.",
+                  "properties": {
+                    "outcome": {
+                      "const": "pinned",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "outcome"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "The call named its own `root`; the client was not asked.",
+                  "properties": {
+                    "outcome": {
+                      "const": "call",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "outcome"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "Asked and refused — the client rejected the request, or an SDK rule\nstopped it before the wire. `detail` carries the reason verbatim.",
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "outcome": {
+                      "const": "refused",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "outcome",
+                    "detail"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "Asked, and no answer arrived in time.",
+                  "properties": {
+                    "outcome": {
+                      "const": "timed_out",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "outcome"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "The client advertised no `roots` capability, so it was not asked.",
+                  "properties": {
+                    "outcome": {
+                      "const": "not_declared",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "outcome"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "Answered, but with nothing this server can read as a local path\n(a remote URI, or an empty list).",
+                  "properties": {
+                    "outcome": {
+                      "const": "no_local_root",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "outcome"
+                  ],
+                  "type": "object"
+                }
+              ],
+              "properties": {
+                "declared": {
+                  "description": "Whether the client advertised the `roots` capability at initialize.\n\nReported beside the outcome because this is what decided whether\nthe client was asked at all, and the pair is the whole diagnosis\nwhen a binding looks wrong. Measured against Claude Code 2.1.234:\n`{declared: false, outcome: not_declared}` — it advertises no\n`roots` capability, and asking past that buys nothing: it never\nanswers `roots/list` either (anthropics/claude-code#3315). Roots\ncannot rebind a session that moves there; the working directory\nis all there is.",
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "declared"
+              ],
+              "type": "object"
+            },
+            "RunContext": {
+              "description": "The tree a run measured, as the record states it.",
+              "properties": {
+                "config_root": {
+                  "description": "The directory holding the resolved `panoptest.toml`.",
+                  "type": "string"
+                },
+                "git": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/GitContext"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "root_source": {
+                  "$ref": "#/$defs/RootSource"
+                }
+              },
+              "required": [
+                "config_root",
+                "root_source"
+              ],
+              "type": "object"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "context": {
+              "$ref": "#/$defs/RunContext",
+              "description": "The tree this run measures, captured at bind time — so a wrong\nbinding is visible immediately, not only once a verdict arrives."
+            },
+            "roots": {
+              "$ref": "#/$defs/RootsReport",
+              "description": "How the client's roots figured in that choice. Present even when\nthey were used, so \"the caller's location was consulted\" is an\nobservation rather than an assumption."
+            },
+            "run_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "run_id",
+            "context",
+            "roots"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Start a suite run; returns {run_id} immediately while the run continues. Pass `root` = the directory you are working in, so the run binds to your tree: this server may have been launched in a different checkout.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "expected_branch": {
+              "description": "Refuse to start unless the bound tree has this branch checked out.\nThe refusal names the expected branch, the actual one, and the root.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "params": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "default": {},
+              "description": "Suite parameters, e.g. {\"package\": \"scanner\"}",
+              "type": "object"
+            },
+            "root": {
+              "description": "Absolute path of the directory you are working in right now — your\ncurrent working directory. Pass it: it binds this run to that tree's\nregistry even though this server may have been launched in a\ndifferent checkout, which is what happens after moving into a git\nworktree. A path with no registry is a named error, never a silent\nbind to some other tree.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "suite": {
+              "description": "Name of a suite registered in panoptest.toml",
+              "type": "string"
+            }
+          },
+          "required": [
+            "suite"
+          ],
+          "type": "object"
+        },
+        "name": "start_run",
+        "outputSchema": {
+          "$defs": {
+            "GitContext": {
+              "description": "Git identity of the tree at the config root.",
+              "properties": {
+                "branch": {
+                  "description": "`None` on a detached HEAD.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "common_dir": {
+                  "description": "The shared git directory. Two worktrees of one repository share this\nand differ in `worktree_root`, so the pair names a checkout exactly —\nwhich is the whole point of recording it.",
+                  "type": "string"
+                },
+                "dirty": {
+                  "description": "The working tree differs from `HEAD`. Load-bearing: panoptest\nmeasures the working tree, not the commit, so a sha recorded without\nthis would claim a precision the run does not have.",
+                  "type": "boolean"
+                },
+                "head": {
+                  "description": "Full commit sha of `HEAD`.",
+                  "type": "string"
+                },
+                "worktree_root": {
+                  "description": "Root of the enclosing worktree.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "head",
+                "dirty",
+                "worktree_root",
+                "common_dir"
+              ],
+              "type": "object"
+            },
+            "RootSource": {
+              "description": "How the config root was chosen.\n\nThe distinction is the audit trail. `ClientRoot` and `Call` both mean the\ncaller's own location decided the binding — asked for over the roots\nprotocol, or stated outright in the tool call; `Cwd` means the server\nused the directory it happened to be launched in, which goes stale the\nmoment a session moves. A record that cannot tell those apart cannot\nanswer the only question that matters after a wrong verdict: was the\nbinding ever checked?",
+              "oneOf": [
+                {
+                  "const": "cwd",
+                  "description": "Walked up from the process working directory.",
+                  "type": "string"
+                },
+                {
+                  "const": "flag",
+                  "description": "Named explicitly by `--root`.",
+                  "type": "string"
+                },
+                {
+                  "const": "client_root",
+                  "description": "Taken from the MCP client's declared roots.",
+                  "type": "string"
+                },
+                {
+                  "const": "call",
+                  "description": "Named by the caller in the tool call itself. The binding follows the\nsession because the session said where it is — over the one channel\nevery client supports, whatever it does about `roots`.",
+                  "type": "string"
+                }
+              ]
+            },
+            "RootsReport": {
+              "description": "What happened when the client was asked where it is working.",
+              "oneOf": [
+                {
+                  "description": "Asked, and a client root resolved a registry.",
+                  "properties": {
+                    "outcome": {
+                      "const": "used",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "outcome"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A `--root` given at launch outranked them; the client was not asked.",
+                  "properties": {
+                    "outcome": {
+                      "const": "pinned",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "outcome"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "The call named its own `root`; the client was not asked.",
+                  "properties": {
+                    "outcome": {
+                      "const": "call",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "outcome"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "Asked and refused — the client rejected the request, or an SDK rule\nstopped it before the wire. `detail` carries the reason verbatim.",
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "outcome": {
+                      "const": "refused",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "outcome",
+                    "detail"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "Asked, and no answer arrived in time.",
+                  "properties": {
+                    "outcome": {
+                      "const": "timed_out",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "outcome"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "The client advertised no `roots` capability, so it was not asked.",
+                  "properties": {
+                    "outcome": {
+                      "const": "not_declared",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "outcome"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "Answered, but with nothing this server can read as a local path\n(a remote URI, or an empty list).",
+                  "properties": {
+                    "outcome": {
+                      "const": "no_local_root",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "outcome"
+                  ],
+                  "type": "object"
+                }
+              ],
+              "properties": {
+                "declared": {
+                  "description": "Whether the client advertised the `roots` capability at initialize.\n\nReported beside the outcome because this is what decided whether\nthe client was asked at all, and the pair is the whole diagnosis\nwhen a binding looks wrong. Measured against Claude Code 2.1.234:\n`{declared: false, outcome: not_declared}` — it advertises no\n`roots` capability, and asking past that buys nothing: it never\nanswers `roots/list` either (anthropics/claude-code#3315). Roots\ncannot rebind a session that moves there; the working directory\nis all there is.",
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "declared"
+              ],
+              "type": "object"
+            },
+            "RunContext": {
+              "description": "The tree a run measured, as the record states it.",
+              "properties": {
+                "config_root": {
+                  "description": "The directory holding the resolved `panoptest.toml`.",
+                  "type": "string"
+                },
+                "git": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/GitContext"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "root_source": {
+                  "$ref": "#/$defs/RootSource"
+                }
+              },
+              "required": [
+                "config_root",
+                "root_source"
+              ],
+              "type": "object"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "context": {
+              "$ref": "#/$defs/RunContext",
+              "description": "The tree this run measures, captured at bind time — so a wrong\nbinding is visible immediately, not only once a verdict arrives."
+            },
+            "roots": {
+              "$ref": "#/$defs/RootsReport",
+              "description": "How the client's roots figured in that choice. Present even when\nthey were used, so \"the caller's location was consulted\" is an\nobservation rather than an assumption."
+            },
+            "run_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "run_id",
+            "context",
+            "roots"
+          ],
+          "type": "object"
+        }
+      }
+    ]
+  }
+}

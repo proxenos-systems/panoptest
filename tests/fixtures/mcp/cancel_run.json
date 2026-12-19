@@ -1,0 +1,16 @@
+{
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": "{\"result\":\"killed\",\"run_id\":\"<RUN_ID>\"}",
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "structuredContent": {
+      "result": "killed",
+      "run_id": "<RUN_ID>"
+    }
+  }
+}

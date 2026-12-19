@@ -1,0 +1,14 @@
+{
+  "jsonrpc": "2.0",
+  "result": {
+    "capabilities": {
+      "tools": {}
+    },
+    "instructions": "Evidence-grade test orchestration: run registered suites and read verdicts (met | violated | instrument_error) with bounded output.",
+    "protocolVersion": "2025-11-25",
+    "serverInfo": {
+      "name": "panoptest",
+      "version": "<VERSION>"
+    }
+  }
+}

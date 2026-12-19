@@ -1,0 +1,21 @@
+{
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": "{\"items\":[\"t::failed_0\",\"t::failed_1\"],\"next_offset\":2,\"total\":7,\"truncated\":false}",
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "structuredContent": {
+      "items": [
+        "t::failed_0",
+        "t::failed_1"
+      ],
+      "next_offset": 2,
+      "total": 7,
+      "truncated": false
+    }
+  }
+}

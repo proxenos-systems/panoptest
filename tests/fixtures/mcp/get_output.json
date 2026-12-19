@@ -1,0 +1,18 @@
+{
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": "{\"next_offset\":11,\"text\":\"first line\\n\",\"total_bytes\":23,\"truncated\":false}",
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "structuredContent": {
+      "next_offset": 11,
+      "text": "first line\n",
+      "total_bytes": 23,
+      "truncated": false
+    }
+  }
+}
