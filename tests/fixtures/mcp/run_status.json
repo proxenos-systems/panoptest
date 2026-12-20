@@ -1,0 +1,73 @@
+{
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": "{\n  \"context\": {\n    \"config_root\": \"<ROOT>\",\n    \"git\": {\n      \"branch\": \"main\",\n      \"common_dir\": \"<GIT_DIR>\",\n      \"dirty\": false,\n      \"head\": \"<HEAD>\",\n      \"worktree_root\": \"<ROOT>\"\n    },\n    \"root_source\": \"cwd\"\n  },\n  \"duration_secs\": 1.0,\n  \"finished\": \"2026-01-01T00:00:01Z\",\n  \"run_dir\": \".panoptest/runs/20260101-000000Z-1-000001\",\n  \"run_id\": \"20260101-000000Z-1-000001\",\n  \"schema\": 1,\n  \"started\": \"2026-01-01T00:00:00Z\",\n  \"state\": \"finished\",\n  \"target\": {\n    \"argv\": [\n      \"true\"\n    ],\n    \"cwd\": \".\",\n    \"env_names\": [],\n    \"kind\": \"suite\",\n    \"name\": \"seeded\"\n  },\n  \"tool_exit\": 0,\n  \"verdict\": {\n    \"counts\": {},\n    \"evidence\": \"weak\",\n    \"kind\": \"violated\",\n    \"violations\": [\n      \"t::failed_0\",\n      \"t::failed_1\",\n      \"t::failed_2\",\n      \"t::failed_3\",\n      \"t::failed_4\"\n    ],\n    \"violations_total\": 7\n  }\n}",
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "structuredContent": {
+      "binding": {
+        "config_root": "<ROOT>",
+        "matches_record": true,
+        "outcome": "bound",
+        "roots": {
+          "declared": false,
+          "outcome": "not_declared"
+        },
+        "source": "cwd"
+      },
+      "more_violations": {
+        "shown": 5,
+        "tool": "get_violations",
+        "total": 7
+      },
+      "record": {
+        "context": {
+          "config_root": "<ROOT>",
+          "git": {
+            "branch": "main",
+            "common_dir": "<GIT_DIR>",
+            "dirty": false,
+            "head": "<HEAD>",
+            "worktree_root": "<ROOT>"
+          },
+          "root_source": "cwd"
+        },
+        "duration_secs": 1.0,
+        "finished": "2026-01-01T00:00:01Z",
+        "run_dir": ".panoptest/runs/20260101-000000Z-1-000001",
+        "run_id": "20260101-000000Z-1-000001",
+        "schema": 1,
+        "started": "2026-01-01T00:00:00Z",
+        "state": "finished",
+        "target": {
+          "argv": [
+            "true"
+          ],
+          "cwd": ".",
+          "env_names": [],
+          "kind": "suite",
+          "name": "seeded"
+        },
+        "tool_exit": 0,
+        "verdict": {
+          "counts": {},
+          "evidence": "weak",
+          "kind": "violated",
+          "violations": [
+            "t::failed_0",
+            "t::failed_1",
+            "t::failed_2",
+            "t::failed_3",
+            "t::failed_4"
+          ],
+          "violations_total": 7
+        }
+      },
+      "state": "finished"
+    }
+  }
+}

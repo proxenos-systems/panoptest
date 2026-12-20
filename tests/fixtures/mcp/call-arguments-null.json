@@ -1,0 +1,10 @@
+{
+  "error": {
+    "code": -32602,
+    "data": {
+      "detail": "null value not allowed for field `arguments`"
+    },
+    "message": "invalid parameters for tools/call"
+  },
+  "jsonrpc": "2.0"
+}

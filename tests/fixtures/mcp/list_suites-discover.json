@@ -1,0 +1,31 @@
+{
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": "{\"suites\":[{\"description\":null,\"expect\":\"pass\",\"name\":\"ok\",\"params\":[],\"parser\":\"generic\"},{\"description\":\"a described suite\",\"expect\":\"pass\",\"name\":\"slow\",\"params\":[],\"parser\":\"generic\"}]}",
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "resultType": "complete",
+    "structuredContent": {
+      "suites": [
+        {
+          "description": null,
+          "expect": "pass",
+          "name": "ok",
+          "params": [],
+          "parser": "generic"
+        },
+        {
+          "description": "a described suite",
+          "expect": "pass",
+          "name": "slow",
+          "params": [],
+          "parser": "generic"
+        }
+      ]
+    }
+  }
+}

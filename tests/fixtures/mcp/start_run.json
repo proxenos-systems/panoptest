@@ -1,0 +1,30 @@
+{
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": "{\"context\":{\"config_root\":\"<ROOT>\",\"git\":{\"branch\":\"main\",\"common_dir\":\"<GIT_DIR>\",\"dirty\":false,\"head\":\"<HEAD>\",\"worktree_root\":\"<ROOT>\"},\"root_source\":\"cwd\"},\"roots\":{\"declared\":false,\"outcome\":\"not_declared\"},\"run_id\":\"<RUN_ID>\"}",
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "structuredContent": {
+      "context": {
+        "config_root": "<ROOT>",
+        "git": {
+          "branch": "main",
+          "common_dir": "<GIT_DIR>",
+          "dirty": false,
+          "head": "<HEAD>",
+          "worktree_root": "<ROOT>"
+        },
+        "root_source": "cwd"
+      },
+      "roots": {
+        "declared": false,
+        "outcome": "not_declared"
+      },
+      "run_id": "<RUN_ID>"
+    }
+  }
+}

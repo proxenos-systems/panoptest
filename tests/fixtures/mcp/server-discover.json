@@ -1,0 +1,25 @@
+{
+  "jsonrpc": "2.0",
+  "result": {
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "panoptest",
+        "version": "<VERSION>"
+      }
+    },
+    "cacheScope": "private",
+    "capabilities": {
+      "tools": {}
+    },
+    "instructions": "Evidence-grade test orchestration: run registered suites and read verdicts (met | violated | instrument_error) with bounded output.",
+    "resultType": "complete",
+    "supportedVersions": [
+      "2024-11-05",
+      "2025-03-26",
+      "2025-06-18",
+      "2025-11-25",
+      "2026-07-28"
+    ],
+    "ttlMs": 0
+  }
+}

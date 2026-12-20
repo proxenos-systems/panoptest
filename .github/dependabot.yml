@@ -5,7 +5,7 @@ updates:
     schedule:
       interval: weekly
     ignore:
-      # rmcp is pinned exact (`=3.1.2`) on purpose: the SDK moves fast and
+      # rmcp is pinned exact (`=3.16.0`) on purpose: the SDK moves fast and
       # the MCP facade is a frozen surface, so a bump is a deliberate commit
       # with its own review, not a bot PR (see the comment in Cargo.toml).
       - dependency-name: rmcp

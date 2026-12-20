@@ -126,6 +126,41 @@ First-run fixes ahead of the first public release. Records stay
   0.2.17. `Cargo.toml` now requires time 0.3.18 or later and serde_json
   1.0.157 or later, so a build without the lockfile cannot resolve older
   ones. A valid registry parses as before.
+- The MCP server moves to rmcp 3.16.0, past RUSTSEC-2026-0457, -0461 and
+  -0462. All three are in rmcp's OAuth and HTTP code, which panoptest does
+  not build. Tool names, descriptions, input schemas and structured results
+  are unchanged. rmcp now answers some requests differently, including:
+  - `initialize` asking for protocol 2026-07-28 is answered 2025-11-25:
+    that version has no `initialize`, and a client opens it with
+    `server/discover`, which works as before.
+  - Replies in those sessions no longer carry `resultType`, `ttlMs` or
+    `cacheScope`, which belong to 2026-07-28.
+  - The output schemas of `get_output`, `get_violations`, `list_suites`,
+    `list_gates` and `get_metrics` now list as required the nullable
+    fields that panoptest always sends.
+  - `resources/list`, `resources/templates/list`, `prompts/list` and
+    `completion/complete`, which panoptest does not offer, answer "method
+    not found" instead of an empty result.
+  - `tools/call` with `"arguments": null` is refused as invalid
+    parameters. It was read as no arguments; leave the field out or send
+    `{}`.
+  - `tools/list` with a cursor is refused: the list has one page, and
+    panoptest never issues a cursor.
+  - A request line over 16 MiB is refused, and some malformed requests get
+    a different answer. A last line with no newline is dropped unanswered.
+  - `panoptest mcp` exits 0 when a session it opened ends with the client's
+    disconnect, and 1 when the client leaves before any session is open.
+    rmcp 3.16.0 opens no session for `server/discover` alone, or for a
+    request whose protocol version it refuses, so a client that sends only
+    those and disconnects now gets exit 1, not 0. For input outside the
+    protocol's normal use, other exits changed too, in both directions.
+    Measured examples, not a full list: exit 1, not 0, when the only
+    request is a valid `initialize` that has no final newline or is over
+    16 MiB; exit 0, not 1, when a notification or a request without `_meta`
+    comes before an `initialize`. A client that opens a session with whole,
+    well-formed requests of ordinary size in the protocol's order, and
+    reads the replies, got the same exit codes as before in every opening
+    compared.
 - CI (contributors): every action is pinned to a commit.
   - One `ci-gate` job passes only when every other job succeeded. It is the
     job for a branch ruleset to require.

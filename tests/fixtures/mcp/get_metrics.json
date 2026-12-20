@@ -1,0 +1,53 @@
+{
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": "{\"damaged_segments\":0,\"experimental\":true,\"first\":\"2026-01-01T00:00:01Z\",\"gaps\":{\"caught_elsewhere\":0,\"caught_other_scope\":0,\"caught_unchanged\":0,\"closed\":0,\"closed_any_scope\":0,\"closures\":[],\"closures_total\":0,\"found\":0,\"median_secs_to_close\":null,\"not_closed\":0,\"sweeps\":0,\"unverified\":0},\"instrument_errors\":{},\"last\":\"2026-01-01T00:00:01Z\",\"metrics_dir\":\"<METRICS_DIR>\",\"other_repos\":0,\"repo\":\"<GIT_DIR>\",\"runs\":{\"instrument_error\":0,\"met\":1,\"total\":1,\"violated\":0},\"skipped_lines\":0,\"suites\":[{\"instrument_error\":0,\"met\":1,\"suite\":\"ok\",\"total\":1,\"violated\":0}],\"suites_total\":1}",
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "structuredContent": {
+      "damaged_segments": 0,
+      "experimental": true,
+      "first": "2026-01-01T00:00:01Z",
+      "gaps": {
+        "caught_elsewhere": 0,
+        "caught_other_scope": 0,
+        "caught_unchanged": 0,
+        "closed": 0,
+        "closed_any_scope": 0,
+        "closures": [],
+        "closures_total": 0,
+        "found": 0,
+        "median_secs_to_close": null,
+        "not_closed": 0,
+        "sweeps": 0,
+        "unverified": 0
+      },
+      "instrument_errors": {},
+      "last": "2026-01-01T00:00:01Z",
+      "metrics_dir": "<METRICS_DIR>",
+      "other_repos": 0,
+      "repo": "<GIT_DIR>",
+      "runs": {
+        "instrument_error": 0,
+        "met": 1,
+        "total": 1,
+        "violated": 0
+      },
+      "skipped_lines": 0,
+      "suites": [
+        {
+          "instrument_error": 0,
+          "met": 1,
+          "suite": "ok",
+          "total": 1,
+          "violated": 0
+        }
+      ],
+      "suites_total": 1
+    }
+  }
+}
