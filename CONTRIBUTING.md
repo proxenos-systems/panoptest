@@ -128,11 +128,12 @@ the built binary runs them:
 - **Every user-visible change gets a line** under `## [Unreleased]` in
   [CHANGELOG.md](CHANGELOG.md).
 - **Contract surfaces change additively only**: the exit-code meanings, the
-  registry format (`schema = 1`), the verdict and `reason` strings, and the
-  MCP tool names, input schemas, structured results and byte caps are frozen
-  until 1.0. The MCP protocol layer, which comes from a library, is not
-  (README, "Stability"). An addition is named in the CHANGELOG and pinned by
-  a test.
+  registry format (`schema = 1`), the verdict and `reason` strings, the MCP
+  tool names, input schemas, structured results and byte caps, and the
+  refusal codes `root_mismatch` and `branch_mismatch` are frozen until 1.0.
+  The results of `get_metrics`, which are experimental, and the MCP protocol
+  layer, which comes from a library, are not (README, "Stability"). An
+  addition is named in the CHANGELOG and pinned by a test.
 
 ## Parser fixtures
 

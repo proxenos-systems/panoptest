@@ -13,7 +13,7 @@ body:
     id: proposal
     attributes:
       label: What you would like
-      description: The behaviour you have in mind. If it touches a frozen surface (exit-code meanings, the registry format, verdict and reason strings, MCP tool names, inputs and structured results), say how it stays additive.
+      description: The behaviour you have in mind. If it touches a frozen surface (exit-code meanings, the registry format, verdict and reason strings, MCP tool names, inputs, structured results and byte caps, and the refusal codes root_mismatch and branch_mismatch), say how it stays additive.
   - type: textarea
     id: alternatives
     attributes:

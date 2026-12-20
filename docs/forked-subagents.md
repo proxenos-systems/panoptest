@@ -1,6 +1,6 @@
 # panoptest in forked subagents (one worktree each)
 
-Written 2026-08-18 against panoptest 0.4.1; current as of 0.5. Consumer-facing: this is how a
+Written 2026-08-18 against panoptest 0.4.1; current as of 0.6. Consumer-facing: this is how a
 workflow that forks subagents into separate git worktrees gets each of them a
 verdict about *its own* tree.
 
@@ -109,8 +109,9 @@ own call bound, which is the recommended setup and carries no error.
 ## Refusals
 
 Nothing runs and nothing is recorded in any tree when a call is refused, so a
-refusal is always safe to surface rather than work around. The quoted fragments
-are stable contract.
+refusal is always safe to surface rather than work around. Of the quoted
+fragments, `root_mismatch` and `branch_mismatch` are frozen until 1.0 (README,
+"Stability"); the others may be reworded.
 
 | Message contains | Cause | Correct response |
 |---|---|---|

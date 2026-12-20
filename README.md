@@ -475,7 +475,8 @@ only additively, and every addition is named in the
   `reason` strings (new reasons may be added);
 - the MCP tool names, their input schemas (new optional inputs may be
   added), their structured results (new fields may be added), and the
-  8192-byte caps.
+  8192-byte caps;
+- the refusal codes `root_mismatch` and `branch_mismatch`.
 
 Not frozen: the MCP protocol layer, which comes from the library panoptest
 is built on (rmcp). That is the handshake and version negotiation, methods

@@ -45,7 +45,7 @@ clap = { version = "4", features = ["derive"] }
 flate2 = "1"
 regex = "1"
 # The MCP facade (M3). Pinned exact per the kickoff rule — the SDK moves
-# fast and the facade is a frozen surface; a bump is a deliberate commit.
+# fast and the facade's tools are frozen; a bump is a deliberate commit.
 # 3.1.2's default features, named, plus transport-io for stdio: the defaults
 # since then add chrono and skill-digest, which panoptest does not use.
 rmcp = { version = "=3.16.0", default-features = false, features = ["base64", "macros", "server", "transport-io"] }

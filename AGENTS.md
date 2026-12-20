@@ -188,10 +188,12 @@ failure panoptest exists to catch.
 
 What panoptest itself defines is frozen until 1.0 (README, "Stability"):
 the exit-code meanings, the registry format (`schema = 1`), the verdict and
-`reason` strings, and the MCP tool names, input schemas, structured results
-and byte caps. Changes to them are additive only, named in `CHANGELOG.md`
-under `[Unreleased]`, and pinned by a test (e.g.
-`kinds_serialize_to_the_contract_strings` in `src/verdict.rs`).
+`reason` strings, the MCP tool names, input schemas, structured results and
+byte caps, and the refusal codes `root_mismatch` and `branch_mismatch`.
+Changes to them are additive only, named in `CHANGELOG.md` under
+`[Unreleased]`, and pinned by a test (e.g.
+`kinds_serialize_to_the_contract_strings` in `src/verdict.rs`). The results
+of `get_metrics` are experimental and not frozen.
 
 The MCP protocol layer that the rmcp library supplies is not frozen: the
 handshake and version negotiation, methods panoptest does not offer, the
