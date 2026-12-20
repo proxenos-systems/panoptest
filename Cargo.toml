@@ -1,6 +1,6 @@
 [package]
 name = "panoptest"
-version = "0.6.0-dev"
+version = "0.6.0"
 edition = "2024"
 # Raised 1.85 → 1.88 at M3: the rmcp 3.1.2 floor. Deliberate; changelog'd.
 rust-version = "1.88"
@@ -9,10 +9,10 @@ repository = "https://github.com/proxenos-systems/panoptest"
 license = "MIT OR Apache-2.0"
 keywords = ["testing", "mcp", "mutation-testing", "agents", "nextest"]
 categories = ["development-tools::testing"]
-# Allowed, not done: this flag only lets `cargo publish` run. Publishing to
-# crates.io stays a deliberate, separate go/no-go by the maintainer (a
-# published version can be yanked but never deleted or replaced), and
-# nothing in this repository or its CI publishes.
+# This flag only lets `cargo publish` run. Publishing a release to crates.io
+# is a deliberate step the maintainer takes by hand (a published version can
+# be yanked but never deleted or replaced); nothing in this repository or its
+# CI publishes.
 publish = true
 # What the .crate ships: the source, the docs crates.io renders or links,
 # the licences and the lockfile `cargo install --locked` builds from. No
@@ -45,7 +45,7 @@ clap = { version = "4", features = ["derive"] }
 flate2 = "1"
 regex = "1"
 # The MCP facade (M3). Pinned exact per the kickoff rule — the SDK moves
-# fast and the facade is a frozen surface; a bump is a deliberate commit.
+# fast and the facade's tools are frozen; a bump is a deliberate commit.
 # 3.1.2's default features, named, plus transport-io for stdio: the defaults
 # since then add chrono and skill-digest, which panoptest does not use.
 rmcp = { version = "=3.16.0", default-features = false, features = ["base64", "macros", "server", "transport-io"] }

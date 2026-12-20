@@ -12,7 +12,7 @@
 > *Quis custodiet ipsos custodes?* Your tests watch your code; panoptest
 > watches the tests.
 
-**Status: v0.5.0, early.** The core engine and MCP facade are
+**Status: v0.6.0, early.** The core engine and MCP facade are
 self-hosting; the contract surfaces are frozen (see
 [Stability](#stability)), the rest may still move. Named gates make
 mutation testing part of the same required verification contract as
@@ -95,10 +95,13 @@ cargo-mutants`). A suite whose cargo subcommand is not installed reads
 `instrument_error` with reason `tool_missing`, not a failed build.
 
 ```console
-cargo install --locked --git https://github.com/proxenos-systems/panoptest
+cargo install --locked panoptest
 cd your-rust-repo
 panoptest init --mcp      # panoptest.toml, the .gitignore entry, and .mcp.json
 ```
+
+(To build the same release from the repository instead:
+`cargo install --locked --git https://github.com/proxenos-systems/panoptest --tag v0.6.0`.)
 
 Uncomment the example suites in `panoptest.toml`, then:
 
@@ -110,7 +113,8 @@ panoptest output <run-id> --stream stderr --tail 40
 ```
 
 The exit code is the verdict ([Exit codes](#exit-codes-frozen)); `--json`
-prints the whole record.
+prints the whole record. `output` reads one suite's run: after a `check`,
+take the id from the gate's `member` lines, not the gate's own.
 
 ## Registry and gates
 
@@ -323,11 +327,12 @@ roots, then its own working directory.
 
 **Worktrees.** A server process keeps its launch directory for life, so a
 session that moves into a git worktree mid-flight leaves the server serving
-the original checkout. MCP defines `roots` for exactly this, but Claude Code
-does not implement it — it advertises no `roots` capability and never
-answers `roots/list`
-([anthropics/claude-code#3315](https://github.com/anthropics/claude-code/issues/3315),
-closed as not planned).
+the original checkout. MCP defines `roots` for exactly this, and panoptest
+asks for them when a session opens with `initialize` and the client declares
+them. It does not ask a client that opens with `server/discover`, as
+Claude Code 2.1.353 does, even when that client declares roots. The server
+then uses the directory it was launched in, and its replies report the
+client's roots as `declared: false`: read that as "not asked".
 
 So say it in the call instead. `start_run` and `start_gate` take an optional
 `root`, and it *binds*: the run resolves the registry of the tree you name,
@@ -459,16 +464,31 @@ about 0.2 s.
 
 ## Stability
 
-Until 1.0, these surfaces are frozen — they change only additively, and
-every addition is named in the [changelog](CHANGELOG.md):
+Until 1.0, the surfaces panoptest itself defines are frozen — they change
+only additively, and every addition is named in the
+[changelog](CHANGELOG.md):
 
-- the exit codes above;
+- the meanings of the [exit codes](#exit-codes-frozen);
 - the registry format, `schema = 1`, including the declared parser's
   `PANOPTEST_COUNTS_FILE` variable and its two-key counts file;
 - the verdict vocabulary: `met` / `violated` / `instrument_error`, and the
   `reason` strings (new reasons may be added);
-- the MCP tool names, their parameters and their response shapes, and the
-  8192-byte caps.
+- the MCP tool names, their input schemas (new optional inputs may be
+  added), their structured results (new fields may be added), and the
+  8192-byte caps;
+- the refusal codes `root_mismatch` and `branch_mismatch`.
+
+Not frozen: the MCP protocol layer, which comes from the library panoptest
+is built on (rmcp). That is the handshake and version negotiation, methods
+panoptest does not offer, the limit on message size, the way a tool's output
+schema is written, and the answers and exit codes for input outside the
+protocol. `panoptest mcp` gives no verdict: its exit code says only whether
+the server started and its session ended cleanly. A library update can
+change any of these, and the changelog names the changes we know of.
+
+A release may also correct how panoptest reads a tool's output, so that the
+same output gets a different verdict or reason. The changelog flags each
+such correction as a behaviour change.
 
 The `[metrics]` keys `enabled` and `dir` are part of `schema = 1` and
 frozen with it. Experimental, outside the freeze until the changelog says

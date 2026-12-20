@@ -1,6 +1,6 @@
 # panoptest in forked subagents (one worktree each)
 
-Written 2026-08-18 against panoptest 0.4.1; current as of 0.5. Consumer-facing: this is how a
+Written 2026-08-18 against panoptest 0.4.1; current as of 0.6. Consumer-facing: this is how a
 workflow that forks subagents into separate git worktrees gets each of them a
 verdict about *its own* tree.
 
@@ -14,9 +14,9 @@ need no root at all.
 
 An MCP server process is started once per session and keeps the directory it
 was launched in for its whole life. MCP defines `roots` so a client can tell a
-server where the session actually is, but Claude Code does not implement it
-([anthropics/claude-code#3315](https://github.com/anthropics/claude-code/issues/3315),
-closed as *not planned*). The server cannot discover that a subagent moved.
+server where the session actually is, but panoptest does not ask for them in a
+session that opens with `server/discover`, as Claude Code 2.1.353 does. The
+server cannot discover that a subagent moved.
 
 So without `root`, a subagent in `agent/feature-a` gets a real run with real
 output and a confident verdict — about the parent checkout. Green means someone
@@ -109,8 +109,9 @@ own call bound, which is the recommended setup and carries no error.
 ## Refusals
 
 Nothing runs and nothing is recorded in any tree when a call is refused, so a
-refusal is always safe to surface rather than work around. The quoted fragments
-are stable contract.
+refusal is always safe to surface rather than work around. Of the quoted
+fragments, `root_mismatch` and `branch_mismatch` are frozen until 1.0 (README,
+"Stability"); the others may be reworded.
 
 | Message contains | Cause | Correct response |
 |---|---|---|
