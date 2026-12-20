@@ -546,7 +546,7 @@ fn mcp_surface_matches_the_snapshot() {
         client.request("server/discover", json!({"_meta": meta.clone()})),
     ));
     // The tools are the ones in `tools-list`, so the file leaves them out.
-    let mut listed = client.request("tools/list", json!({"_meta": meta}));
+    let mut listed = client.request("tools/list", json!({"_meta": meta.clone()}));
     let (_, handshake) = frames.iter().find(|(n, _)| *n == "tools-list").unwrap();
     let result = listed["result"].as_object_mut().unwrap();
     let same_tools = result.get("tools") == Some(&handshake["result"]["tools"]);
@@ -554,6 +554,13 @@ fn mcp_surface_matches_the_snapshot() {
         result.remove("tools");
     }
     frames.push(("tools-list-discover", listed));
+    frames.push((
+        "list_suites-discover",
+        client.request(
+            "tools/call",
+            json!({"name": "list_suites", "arguments": {}, "_meta": meta}),
+        ),
+    ));
 
     // Longest first: the repository's git directory is inside the root.
     let mut known = vec![
@@ -656,6 +663,25 @@ fn mcp_a_disconnect_after_discover_is_clean() {
     assert_eq!(refused["error"]["code"], -32602, "{refused}");
     assert_eq!(client.close(), Some(1));
     assert_eq!(connect().close(), Some(1));
+}
+
+/// The reply to `initialize` opens the session. A client that leaves then,
+/// without sending `notifications/initialized`, has disconnected cleanly.
+#[test]
+fn mcp_a_disconnect_right_after_initialize_is_clean() {
+    let scratch = Scratch::new("mcp-initialize-exit");
+    write_registry(scratch.path(), "");
+    let mut client = McpClient::connect(scratch.path(), Vec::new(), &[], &[]);
+    let reply = client.request(
+        "initialize",
+        json!({
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": {"name": "panoptest-tests", "version": "0"}
+        }),
+    );
+    assert_eq!(reply["result"]["protocolVersion"], "2025-11-25", "{reply}");
+    assert_eq!(client.close(), Some(0));
 }
 
 /// MCP specifies `structuredContent` as a JSON *object*. A tool that answers

@@ -128,8 +128,8 @@ First-run fixes ahead of the first public release. Records stay
   ones. A valid registry parses as before.
 - The MCP server moves to rmcp 3.16.0, past RUSTSEC-2026-0457, -0461 and
   -0462. All three are in rmcp's OAuth and HTTP code, which panoptest does
-  not build. Tool names, descriptions, inputs and structured results are
-  unchanged. rmcp now answers some requests differently, including:
+  not build. Tool names, descriptions, input schemas and structured results
+  are unchanged. rmcp now answers some requests differently, including:
   - `initialize` asking for protocol 2026-07-28 is answered 2025-11-25:
     that version has no `initialize`, and a client opens it with
     `server/discover`, which works as before.

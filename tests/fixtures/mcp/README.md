@@ -19,9 +19,10 @@ cargo nextest run --locked --test mcp -E 'test(=mcp_surface_matches_the_snapshot
 The move to rmcp 3.16.0 changed four files, recaptured 2026-12-19 the same
 way: `initialize-2026-07-28.json`, `list_suites-2026-07-28.json`,
 `resources-list.json` and `tools-list.json`. `CHANGELOG.md` names each
-change. Four more were first captured then, on 3.16.0:
+change. Five more were first captured then, on 3.16.0:
 `tools-list-cursor.json`, `call-arguments-null.json`,
-`call-without-name.json` and `tools-list-discover.json`.
+`call-without-name.json`, `tools-list-discover.json` and
+`list_suites-discover.json`.
 
 - `initialize-2025-11-25.json`, `initialize-2026-07-28.json` — the
   handshake, named for the protocol version the client asks for.
@@ -34,6 +35,8 @@ change. Four more were first captured then, on 3.16.0:
   them.
 - `tools-list-discover.json` — `tools/list` after `server/discover`, without
   its `tools`: the test checks they equal those in `tools-list.json`.
+- `list_suites-discover.json` — `list_suites` called in that session.
+  Compared once with the reply from rmcp 3.1.2, and equal.
 - One reply from each tool, in a file of its name, to a client on
   2025-11-25. `list_suites-2026-07-28.json` is the same call after asking
   `initialize` for 2026-07-28.
