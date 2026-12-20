@@ -1,11 +1,13 @@
 # MCP surface snapshot — capture provenance
 
 What an MCP client sees, one file per reply, compared by
-`mcp_surface_matches_the_snapshot` in `tests/mcp.rs`. The MCP tool shapes
-are frozen until 1.0 (the repository README, "Stability"), and the MCP
-library writes much of each reply, so a library bump must leave these files
-as they are. A difference is a contract change: decide on it first, then
-name it in the changelog.
+`mcp_surface_matches_the_snapshot` in `tests/mcp.rs`. Each reply mixes two
+things (the repository README, "Stability"). Tool names, input schemas and
+structured results are panoptest's own and frozen until 1.0: a difference
+there is a contract change, to be decided on first. The handshake, the
+refusals and the way output schemas are written come from the MCP library
+and are not frozen: a library bump may change them. Read every difference,
+and name it in the changelog.
 
 Captured 2026-12-19 on macOS 27.2.1 (Darwin 27.2.0) from panoptest
 0.6.0-dev on **rmcp 3.1.2**, built with rustc 1.95.0, by running this with no

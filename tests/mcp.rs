@@ -387,13 +387,13 @@ fn normalise(value: &mut Value, known: &[(String, &str)]) {
 
 /// What a client sees, compared with files captured from the server
 /// (`tests/fixtures/mcp`): the handshakes, the whole `tools/list`, and one
-/// reply from each tool. The tool shapes are frozen (README, "Stability"),
-/// and much of each frame is written by the MCP library rather than by this
-/// crate, so a library bump is the change this is here to catch.
+/// reply from each tool. Tool names, input schemas and structured results are
+/// frozen (README, "Stability"); the rest of each frame is written by the MCP
+/// library and is not, so a library bump is the change this is here to catch.
 ///
-/// A difference is a contract change to decide on, not a file to refresh:
-/// nothing here rewrites the snapshot. The README beside the files lists
-/// what is normalised.
+/// A difference is something to decide on, not a file to refresh: nothing
+/// here rewrites the snapshot. The README beside the files says which
+/// differences are contract changes, and lists what is normalised.
 #[test]
 fn mcp_surface_matches_the_snapshot() {
     use panoptest::metrics::{Entry, append};

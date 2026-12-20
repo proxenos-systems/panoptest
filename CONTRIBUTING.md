@@ -127,10 +127,12 @@ the built binary runs them:
   (nextest's `Summary`, panoptest's `MET`).
 - **Every user-visible change gets a line** under `## [Unreleased]` in
   [CHANGELOG.md](CHANGELOG.md).
-- **Contract surfaces change additively only**: the exit codes, the
+- **Contract surfaces change additively only**: the exit-code meanings, the
   registry format (`schema = 1`), the verdict and `reason` strings, and the
-  MCP tool shapes are frozen until 1.0 (README, "Stability"). An addition
-  is named in the CHANGELOG and pinned by a test.
+  MCP tool names, input schemas, structured results and byte caps are frozen
+  until 1.0. The MCP protocol layer, which comes from a library, is not
+  (README, "Stability"). An addition is named in the CHANGELOG and pinned by
+  a test.
 
 ## Parser fixtures
 

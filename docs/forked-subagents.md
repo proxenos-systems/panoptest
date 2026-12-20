@@ -14,9 +14,9 @@ need no root at all.
 
 An MCP server process is started once per session and keeps the directory it
 was launched in for its whole life. MCP defines `roots` so a client can tell a
-server where the session actually is, but Claude Code does not implement it
-([anthropics/claude-code#3315](https://github.com/anthropics/claude-code/issues/3315),
-closed as *not planned*). The server cannot discover that a subagent moved.
+server where the session actually is, but panoptest does not ask for them in a
+session that opens with `server/discover`, as Claude Code 2.1.353 does. The
+server cannot discover that a subagent moved.
 
 So without `root`, a subagent in `agent/feature-a` gets a real run with real
 output and a confident verdict — about the parent checkout. Green means someone
