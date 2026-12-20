@@ -54,6 +54,7 @@
 //! after a few, locking them away precisely when the agent most needs to
 //! read the error). See `ResolutionError`.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -65,10 +66,10 @@ use rmcp::{
     ErrorData, Json, Peer, RoleServer, ServerHandler, ServiceExt,
     handler::server::{router::tool::ToolRouter, tool::IntoCallToolResult, wrapper::Parameters},
     model::{
-        CallToolResponse, CallToolResult, ContentBlock, DiscoverResult, Implementation,
+        CallToolResponse, CallToolResult, ContentBlock, Implementation, ProtocolVersion,
         ServerCapabilities, ServerConfig,
     },
-    service::{RequestContext, ServerInitializeError},
+    service::ServerInitializeError,
     tool, tool_handler, tool_router,
     transport::stdio,
 };
@@ -633,10 +634,11 @@ pub struct PanoptestMcp {
     /// therefore re-read every call — caching that is the bug this module
     /// exists to prevent.
     roots_refusal: Mutex<Option<RootsOutcome>>,
-    /// Set once `server/discover` is answered. rmcp answers it before any
-    /// session exists, so a client that asks and leaves ends in
+    /// Set when rmcp weighs the protocol version of a well-formed request.
+    /// It answers `server/discover`, and refuses a version it does not know,
+    /// before any session exists, so a client that then leaves ends in
     /// `ConnectionClosed`; [`serve`] reads this to call that clean.
-    discovered: Arc<AtomicBool>,
+    asked: Arc<AtomicBool>,
 }
 
 impl Default for PanoptestMcp {
@@ -1113,7 +1115,7 @@ impl PanoptestMcp {
             tool_router: Self::tool_router(),
             children: Mutex::new(HashMap::new()),
             roots_refusal: Mutex::new(None),
-            discovered: Arc::default(),
+            asked: Arc::default(),
             pinned_root,
         }
     }
@@ -1456,15 +1458,9 @@ impl ServerHandler for PanoptestMcp {
     }
 
     /// The trait's own answer, noted for [`serve`].
-    async fn discover(
-        &self,
-        _context: RequestContext<RoleServer>,
-    ) -> Result<DiscoverResult, ErrorData> {
-        self.discovered.store(true, Ordering::Relaxed);
-        Ok(DiscoverResult::from_server_info(
-            self.supported_protocol_versions().into_owned(),
-            self.get_info(),
-        ))
+    fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
+        self.asked.store(true, Ordering::Relaxed);
+        Cow::Borrowed(ProtocolVersion::KNOWN_VERSIONS)
     }
 }
 
@@ -1478,12 +1474,10 @@ pub fn serve(pinned_root: Option<PathBuf>) -> Result<(), String> {
         .map_err(|e| format!("cannot build the async runtime: {e}"))?;
     rt.block_on(async {
         let server = PanoptestMcp::new(pinned_root);
-        let discovered = Arc::clone(&server.discovered);
+        let asked = Arc::clone(&server.asked);
         let running = match server.serve(stdio()).await {
             Ok(running) => running,
-            Err(ServerInitializeError::ConnectionClosed(_))
-                if discovered.load(Ordering::Relaxed) =>
-            {
+            Err(ServerInitializeError::ConnectionClosed(_)) if asked.load(Ordering::Relaxed) => {
                 return Ok(());
             }
             Err(e) => return Err(format!("mcp serve failed: {e}")),

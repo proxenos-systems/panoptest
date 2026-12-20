@@ -545,11 +545,14 @@ fn mcp_surface_matches_the_snapshot() {
         "server-discover",
         client.request("server/discover", json!({"_meta": meta.clone()})),
     ));
-    // The tools are the ones in `tools-list`, so only the rest is kept.
+    // The tools are the ones in `tools-list`, so the file leaves them out.
     let mut listed = client.request("tools/list", json!({"_meta": meta}));
-    let tools = listed["result"].as_object_mut().unwrap().remove("tools");
     let (_, handshake) = frames.iter().find(|(n, _)| *n == "tools-list").unwrap();
-    let same_tools = tools.as_ref() == Some(&handshake["result"]["tools"]);
+    let result = listed["result"].as_object_mut().unwrap();
+    let same_tools = result.get("tools") == Some(&handshake["result"]["tools"]);
+    if same_tools {
+        result.remove("tools");
+    }
     frames.push(("tools-list-discover", listed));
 
     // Longest first: the repository's git directory is inside the root.
@@ -611,27 +614,47 @@ fn mcp_surface_matches_the_snapshot() {
     );
 }
 
-/// A client may ask `server/discover` and leave: a clean disconnect, so exit
-/// 0. The library ends that session with an error, since none was opened.
-/// With nothing asked at all the exit stays 1.
+/// A client may ask one question and leave before any session is opened: a
+/// clean disconnect, so exit 0, also when the answer is that the server does
+/// not know its protocol version. rmcp reports this as an error, since no
+/// session was opened. With nothing asked, or a request refused for having no
+/// `_meta`, the exit stays 1.
 #[test]
 fn mcp_a_disconnect_after_discover_is_clean() {
     let scratch = Scratch::new("mcp-discover-exit");
     write_registry(scratch.path(), "");
     let connect = || McpClient::connect(scratch.path(), Vec::new(), &[], &[]);
+    let ask = |method: &str, version: &str| {
+        let mut client = connect();
+        let reply = client.request(
+            method,
+            json!({"_meta": {
+                "io.modelcontextprotocol/protocolVersion": version,
+                "io.modelcontextprotocol/clientInfo": {"name": "panoptest-tests", "version": "0"},
+                "io.modelcontextprotocol/clientCapabilities": {},
+            }}),
+        );
+        (reply, client.close())
+    };
+
+    let (known, after_known) = ask("server/discover", "2026-07-28");
+    assert!(known["result"]["supportedVersions"].is_array(), "{known}");
+    // rmcp refuses these two in different places.
+    let (discover, after_discover) = ask("server/discover", "2099-01-01");
+    let (list, after_list) = ask("tools/list", "2099-01-01");
+    for refused in [&discover, &list] {
+        assert_eq!(refused["error"]["code"], -32022, "{refused}");
+    }
+    assert_eq!(
+        [after_known, after_discover, after_list],
+        [Some(0); 3],
+        "after server/discover, and after server/discover and tools/list with an unknown version"
+    );
 
     let mut client = connect();
-    let reply = client.request(
-        "server/discover",
-        json!({"_meta": {
-            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-            "io.modelcontextprotocol/clientInfo": {"name": "panoptest-tests", "version": "0"},
-            "io.modelcontextprotocol/clientCapabilities": {},
-        }}),
-    );
-    assert!(reply["result"]["supportedVersions"].is_array(), "{reply}");
-    assert_eq!(client.close(), Some(0));
-
+    let refused = client.request("tools/list", json!({}));
+    assert_eq!(refused["error"]["code"], -32602, "{refused}");
+    assert_eq!(client.close(), Some(1));
     assert_eq!(connect().close(), Some(1));
 }
 
