@@ -54,22 +54,19 @@
 //! after a few, locking them away precisely when the agent most needs to
 //! read the error). See `ResolutionError`.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use rmcp::{
     ErrorData, Json, Peer, RoleServer, ServerHandler, ServiceExt,
     handler::server::{router::tool::ToolRouter, tool::IntoCallToolResult, wrapper::Parameters},
     model::{
-        CallToolResponse, CallToolResult, ContentBlock, Implementation, ProtocolVersion,
-        ServerCapabilities, ServerConfig,
+        CallToolResponse, CallToolResult, ContentBlock, Implementation, ServerCapabilities,
+        ServerConfig,
     },
-    service::ServerInitializeError,
     tool, tool_handler, tool_router,
     transport::stdio,
 };
@@ -634,11 +631,6 @@ pub struct PanoptestMcp {
     /// therefore re-read every call — caching that is the bug this module
     /// exists to prevent.
     roots_refusal: Mutex<Option<RootsOutcome>>,
-    /// Set when rmcp weighs the protocol version of a well-formed request.
-    /// It answers `server/discover`, and refuses a version it does not know,
-    /// before any session exists, so a client that then leaves ends in
-    /// `ConnectionClosed`; [`serve`] reads this to call that clean.
-    asked: Arc<AtomicBool>,
 }
 
 impl Default for PanoptestMcp {
@@ -1115,7 +1107,6 @@ impl PanoptestMcp {
             tool_router: Self::tool_router(),
             children: Mutex::new(HashMap::new()),
             roots_refusal: Mutex::new(None),
-            asked: Arc::default(),
             pinned_root,
         }
     }
@@ -1456,32 +1447,23 @@ impl ServerHandler for PanoptestMcp {
                  verdicts (met | violated | instrument_error) with bounded output.",
             )
     }
-
-    /// The trait's own answer, noted for [`serve`].
-    fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
-        self.asked.store(true, Ordering::Relaxed);
-        Cow::Borrowed(ProtocolVersion::KNOWN_VERSIONS)
-    }
 }
 
 /// Serve stdio MCP until the client disconnects — the synchronous entry the
-/// CLI dispatches to. A clean disconnect returns Ok (exit 0); transport or
-/// runtime errors ride the CLI's usage-error path (exit 1).
+/// CLI dispatches to. A session that ends with the client's disconnect returns
+/// Ok (exit 0). A client that leaves before any session is open is rmcp's
+/// error, and rides the CLI's usage-error path (exit 1) with transport and
+/// runtime errors.
 pub fn serve(pinned_root: Option<PathBuf>) -> Result<(), String> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .map_err(|e| format!("cannot build the async runtime: {e}"))?;
     rt.block_on(async {
-        let server = PanoptestMcp::new(pinned_root);
-        let asked = Arc::clone(&server.asked);
-        let running = match server.serve(stdio()).await {
-            Ok(running) => running,
-            Err(ServerInitializeError::ConnectionClosed(_)) if asked.load(Ordering::Relaxed) => {
-                return Ok(());
-            }
-            Err(e) => return Err(format!("mcp serve failed: {e}")),
-        };
+        let running = PanoptestMcp::new(pinned_root)
+            .serve(stdio())
+            .await
+            .map_err(|e| format!("mcp serve failed: {e}"))?;
         running
             .waiting()
             .await

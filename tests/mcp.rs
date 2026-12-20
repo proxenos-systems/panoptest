@@ -621,54 +621,6 @@ fn mcp_surface_matches_the_snapshot() {
     );
 }
 
-/// A client may ask one question and leave before any session is opened: a
-/// clean disconnect, so exit 0, also when the answer is that the server does
-/// not know its protocol version. rmcp reports this as an error, since no
-/// session was opened. With nothing asked, with only a `ping`, or with a
-/// request refused for having no `_meta`, the exit stays 1.
-#[test]
-fn mcp_a_disconnect_after_discover_is_clean() {
-    let scratch = Scratch::new("mcp-discover-exit");
-    write_registry(scratch.path(), "");
-    let connect = || McpClient::connect(scratch.path(), Vec::new(), &[], &[]);
-    let ask = |method: &str, version: &str| {
-        let mut client = connect();
-        let reply = client.request(
-            method,
-            json!({"_meta": {
-                "io.modelcontextprotocol/protocolVersion": version,
-                "io.modelcontextprotocol/clientInfo": {"name": "panoptest-tests", "version": "0"},
-                "io.modelcontextprotocol/clientCapabilities": {},
-            }}),
-        );
-        (reply, client.close())
-    };
-
-    let (known, after_known) = ask("server/discover", "2026-07-28");
-    assert!(known["result"]["supportedVersions"].is_array(), "{known}");
-    // rmcp refuses these two in different places.
-    let (discover, after_discover) = ask("server/discover", "2099-01-01");
-    let (list, after_list) = ask("tools/list", "2099-01-01");
-    for refused in [&discover, &list] {
-        assert_eq!(refused["error"]["code"], -32022, "{refused}");
-    }
-    assert_eq!(
-        [after_known, after_discover, after_list],
-        [Some(0); 3],
-        "after server/discover, and after server/discover and tools/list with an unknown version"
-    );
-
-    let mut client = connect();
-    let refused = client.request("tools/list", json!({}));
-    assert_eq!(refused["error"]["code"], -32602, "{refused}");
-    assert_eq!(client.close(), Some(1));
-    let mut client = connect();
-    let pong = client.request("ping", json!({}));
-    assert!(pong["result"].is_object(), "{pong}");
-    assert_eq!(client.close(), Some(1));
-    assert_eq!(connect().close(), Some(1));
-}
-
 /// The reply to `initialize` opens the session. A client that leaves then,
 /// without sending `notifications/initialized`, has disconnected cleanly.
 #[test]

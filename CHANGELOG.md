@@ -148,17 +148,19 @@ First-run fixes ahead of the first public release. Records stay
     panoptest never issues a cursor.
   - A request line over 16 MiB is refused, and some malformed requests get
     a different answer. A last line with no newline is dropped unanswered.
-  - Before a session is open, `panoptest mcp` can exit with a different
-    code for input outside the protocol's normal use. These are measured
-    examples, not a full list. It exits 1, not 0, when the only request is
-    a valid `initialize` that has no final newline or is over 16 MiB, when
-    a stray response follows `server/discover`, and when the client closes
-    its reading end after `server/discover` and then sends a `ping`. It
-    exits 0, not 1, when a notification or a request without `_meta` comes
-    before a request that rmcp serves, or refuses for its protocol version.
-    A client that sends whole, well-formed requests of ordinary size in the
-    protocol's order, and reads the replies, got the same exit codes as
-    before in every opening compared.
+  - `panoptest mcp` exits 0 when a session it opened ends with the client's
+    disconnect, and 1 when the client leaves before any session is open.
+    rmcp 3.16.0 opens no session for `server/discover` alone, or for a
+    request whose protocol version it refuses, so a client that sends only
+    those and disconnects now gets exit 1, not 0. For input outside the
+    protocol's normal use, other exits changed too, in both directions.
+    Measured examples, not a full list: exit 1, not 0, when the only
+    request is a valid `initialize` that has no final newline or is over
+    16 MiB; exit 0, not 1, when a notification or a request without `_meta`
+    comes before an `initialize`. A client that opens a session with whole,
+    well-formed requests of ordinary size in the protocol's order, and
+    reads the replies, got the same exit codes as before in every opening
+    compared.
 - CI (contributors): every action is pinned to a commit.
   - One `ci-gate` job passes only when every other job succeeded. It is the
     job for a branch ruleset to require.
