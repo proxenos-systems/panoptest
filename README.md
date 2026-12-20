@@ -12,7 +12,7 @@
 > *Quis custodiet ipsos custodes?* Your tests watch your code; panoptest
 > watches the tests.
 
-**Status: v0.5.0, early.** The core engine and MCP facade are
+**Status: v0.6.0, early.** The core engine and MCP facade are
 self-hosting; the contract surfaces are frozen (see
 [Stability](#stability)), the rest may still move. Named gates make
 mutation testing part of the same required verification contract as
@@ -95,10 +95,13 @@ cargo-mutants`). A suite whose cargo subcommand is not installed reads
 `instrument_error` with reason `tool_missing`, not a failed build.
 
 ```console
-cargo install --locked --git https://github.com/proxenos-systems/panoptest
+cargo install --locked panoptest
 cd your-rust-repo
 panoptest init --mcp      # panoptest.toml, the .gitignore entry, and .mcp.json
 ```
+
+(To build the same release from the repository instead:
+`cargo install --locked --git https://github.com/proxenos-systems/panoptest --tag v0.6.0`.)
 
 Uncomment the example suites in `panoptest.toml`, then:
 
@@ -110,7 +113,8 @@ panoptest output <run-id> --stream stderr --tail 40
 ```
 
 The exit code is the verdict ([Exit codes](#exit-codes-frozen)); `--json`
-prints the whole record.
+prints the whole record. `output` reads one suite's run: after a `check`,
+take the id from the gate's `member` lines, not the gate's own.
 
 ## Registry and gates
 

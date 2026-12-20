@@ -6,11 +6,13 @@ All notable changes to panoptest are documented here. The format follows
 
 ## [Unreleased]
 
-First-run fixes ahead of the first public release. Records stay
-`schema = 1`, and every addition is additive.
+## [0.6.0] — 2026-12-20
 
-- Builds of this unreleased line report `0.6.0-dev`, so they can't be
-  mistaken for 0.5.0, which refuses a registry that uses `[metrics]`.
+The first release on crates.io: first-run fixes, an opt-in metrics ledger,
+and a parser for suites that report their own counts. Records stay
+`schema = 1`, and the surfaces panoptest itself defines change only
+additively. An MCP library update also changes some answers of the protocol
+layer, which is not one of those surfaces; they are listed below.
 
 - **Metrics (experimental, off by default).** With `[metrics] enabled =
   true` — which `panoptest init` now writes — or `PANOPTEST_METRICS=on`,
@@ -117,12 +119,12 @@ First-run fixes ahead of the first public release. Records stay
   `docs/design/findings/`. The repository gains CONTRIBUTING.md,
   SECURITY.md, a code of conduct, issue and pull-request templates, and a
   Related work section in the README.
-- The crate is ready for crates.io (`publish = true`); publishing it is a
-  separate step. The package carries `src/`, the README, this changelog,
-  the licences and `Cargo.lock`, and nothing from `tests/`, `docs/`,
-  `scripts/` or `.github/`, so `cargo test` needs a checkout of the
-  repository, not the unpacked crate. CI checks the file list against
-  `.github/package-list.txt` and runs `cargo publish --dry-run`.
+- The crate is published on crates.io. The package carries `src/`, the
+  README, this changelog, the licences and `Cargo.lock`, and nothing from
+  `tests/`, `docs/`, `scripts/` or `.github/`, so `cargo test` needs a
+  checkout of the repository, not the unpacked crate. CI checks the file
+  list against `.github/package-list.txt` and runs
+  `cargo publish --dry-run`.
 - The Rust library API is documented as internal and unstable (crate docs,
   as the README's Stability section already said): the crate is published
   for its binary, and the library may change in any 0.x release.
@@ -169,93 +171,19 @@ First-run fixes ahead of the first public release. Records stay
     well-formed requests of ordinary size in the protocol's order, and
     reads the replies, got the same exit codes as before in every opening
     compared.
-- CI (contributors): every action is pinned to a commit.
-  - One `ci-gate` job passes only when every other job succeeded. It is the
-    job for a branch ruleset to require.
-  - New jobs build every target on Rust 1.88 (the `rust-version`) and run
-    cargo-deny on licenses, bans and sources (`deny.toml`). Advisories run
-    nightly and never block a PR.
-  - Each OS runs `check verify`, as CONTRIBUTING.md lists. The Windows leg
-    makes sure `python3` resolves by that name. nextest never retries a
-    test.
-  - `scripts/review-probe.py` checks the Claude review's posture on every
-    PR.
-  - The `package` job has a 30-minute timeout, as every other job has one.
-- Claude review (contributors):
-  - claude-code-action moves to 1.0.298, which bundles Claude Code
-    2.1.345.
-  - The review's tool posture is now a managed policy that the job writes
-    to `/etc/claude-code` before the action runs. No workspace file,
-    action input or command-line flag can widen it. It keeps the
-    session out of auto mode, which the action asks for from 1.0.296. It
-    also turns off every hook, MCP server and connector, and leaves the
-    session only the built-in tools it needs. It pins the API endpoint
-    and the subprocess credential scrub, so project settings cannot move
-    either. `claude_args` carries only the model, so the instructions it
-    appended to the system prompt are now part of the review's prompt.
-    Caveat: settings delivered from the server to the token's
-    organization are also managed, rank above this file, and by default
-    would supply most keys in its place (env and a few others are still
-    read from every managed source). None are set.
-  - The review's OAuth token is an environment secret, not a repository
-    secret. The review's session takes it from the `review` environment,
-    which only `main` can deploy to, so a run from any other ref gets no
-    token. CI's layer-3 sessions take it from `review-probe`: an admin
-    approves each run, after reading the workflow diff. The session stops
-    at once if the token is empty, as it is when the secret is missing.
-  - The session refuses a model input that is not a model alias or ID,
-    whichever workflow calls it.
-  - The review is withheld unless the session's record shows it ran in
-    default permission mode: at least one init message, and every one
-    saying `default`. The status comment says why, and quotes nothing
-    from the record.
-  - The review now deletes every REVIEW.md a pull request supplies, as it
-    does with CLAUDE.md and AGENTS.md, since the review skill follows
-    them. The docs do not say whether the skill reads REVIEW.md from the
-    working tree or from the reviewed commit; the deletion covers the
-    working tree.
-  - Fetching main's AGENTS.md now fails the review if the fetch fails or
-    the file is not a regular file.
-  - The prompt says the working-tree AGENTS.md is main's copy, so a
-    section a PR adds is no longer reported as missing.
-  - A pull request from a fork gets no Claude review. The request's parse
-    job refuses one with a reply, so no review job starts and nothing of
-    the fork's is checked out; no real fork's pull request has tested the
-    refusal yet. The status comment names why any other run did not
-    complete.
-  - The session runs in its own reusable workflow, which takes the calling
-    job's token. CI runs it on every pull request that changes the
-    review's posture, over a careless configuration planted in the
-    runner's user settings, and checks the session's record: default
-    mode, only the review's tools, no MCP server, nothing planted ran, and
-    each call refused (as the record's permission denials show) or
-    allowed as expected. The record is uploaded with the names of slash
-    commands, skills, plugins and agents replaced by their counts. Such a
-    pull request from a fork or from Dependabot gets no token and fails:
-    it is carry-only, and a maintainer carries the change in a branch of
-    this repository.
-  - `scripts/review-probe.py` pins `claude-review.yml` and
-    `claude-review-session.yml` whole, by sha256, so an edit to either
-    updates the pin in the same PR. It pins the claude-code-action files
-    whose reading the review relies on the same way, by the sha256 of
-    their bytes at the action's pin: a tripwire, not a reading, so a pin
-    bump that changes one fails until a person re-reads it. The modules
-    those files import are not hashed. It also lints every workflow line by
-    line, with no YAML parser: each `secrets` or `github.token` reference
-    in a one-line expression, each plain mention of `pull_request_target`
-    or `workflow_run`, and each plain `write` permission. Only the
-    review's jobs and CI's layer-3 calls may name a secret, each only its
-    own, and only the session job names an environment, with the one line
-    the probe holds. It is a lint against careless edits, not a guarantee:
-    a workflow in a shape it does not expect, deliberately or not, can
-    pass it. The boundary is that `review` deploys only from `main`, so
-    what merges is the gate and a maintainer reads every workflow diff
-    before merging; that each
-    `review-probe` run waits for the repository admin's approval, given
-    after reading the workflow diff; and that a fork's run gets no secret.
-    The probe also fails when the repository tracks a `.claude/`,
-    `.mcp.json` or `.claude.json`, at any depth: CI's session never sees
-    the project scope.
+- CI (contributors): every action is pinned to a commit, and one `ci-gate`
+  job passes only when every other job succeeded. New jobs build every
+  target on Rust 1.88 (the `rust-version`) and run cargo-deny on licenses,
+  bans and sources (`deny.toml`); advisories run nightly and never block a
+  PR. Each OS runs `check verify`, and nextest never retries a test.
+- Claude review (contributors): a repository admin's `/review` comment on a
+  pull request runs Claude Code under a managed policy that no workspace
+  file, action input or command-line flag can widen. Its token is an
+  environment secret: only `main` can use it for a review, and an admin
+  approves each CI session that tests the policy. A pull request from a fork
+  gets no review. `scripts/review-probe.py` checks the policy and the
+  workflows on every PR. The limits are stated in the comments of
+  `.github/workflows/claude-review.yml` and `claude-review-session.yml`.
 
 ## [0.5.0] — 2026-10-04
 
@@ -552,7 +480,8 @@ is additive.
 0.4.2 have no tags yet; once they do, add their links and narrow 0.5.0's
 to v0.4.2...v0.5.0. -->
 
-[Unreleased]: https://github.com/proxenos-systems/panoptest/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/proxenos-systems/panoptest/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/proxenos-systems/panoptest/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/proxenos-systems/panoptest/compare/v0.2.1...v0.5.0
 [0.2.1]: https://github.com/proxenos-systems/panoptest/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/proxenos-systems/panoptest/compare/v0.1.0...v0.2.0
