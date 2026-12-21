@@ -6,6 +6,13 @@ All notable changes to panoptest are documented here. The format follows
 
 ## [Unreleased]
 
+- The README's front page is shorter: "What it does" says what each
+  feature is, and its detail moves into the sections below (new Verdicts
+  and Parsers sections under Registry and gates). The Metrics section now
+  says plainly that a registry records nothing unless it enables metrics
+  (or `PANOPTEST_METRICS=on` is set), and that the one `panoptest init`
+  writes does. No behaviour changes.
+
 ## [0.6.0] — 2026-12-20
 
 The first release on crates.io: first-run fixes, an opt-in metrics ledger,
