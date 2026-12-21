@@ -40,51 +40,26 @@ panoptest treats a test run as an **instrument reading**, not a text stream.
 
 - **Registered suites** — a `panoptest.toml` in your repo names each suite: an
   argv array (no shell, ever), a parser, and an expectation.
-- **Named verification gates** — `[gate.name] suites = [...]` composes suites
-  in order. `panoptest check <gate>` runs them sequentially and stops on the
-  first violation or instrument error. Mutation suites are ordinary gate
-  members, not a separate best-effort workflow.
-- **Expectation contracts with three-valued verdicts** — every run resolves to
-  `Met`, `Violated`, or `InstrumentError`, with structural evidence attached
-  (tests selected/run/failed; mutants generated/caught/missed). "Zero tests
-  selected", "zero mutants generated", and "baseline already failing" are
-  instrument errors — never a pass. `expect = "fail"` is a first-class
-  contract for splice/discriminate workflows: the run must select ≥ 1 test
-  **and** observe ≥ 1 failure.
+- **Named verification gates** — `panoptest check <gate>` runs a gate's
+  suites in order and stops at the first violation or instrument error.
+  Mutation suites are ordinary gate members, not a separate best-effort
+  workflow.
+- **Three-valued verdicts** — every run resolves to `met`, `violated` or
+  `instrument_error`. A run that measured nothing, such as one that selected
+  zero tests, is an instrument error, never a pass ([Verdicts](#verdicts)).
 - **Bounded output** — a green run prints a handful of lines; full logs and
-  artifacts land in a pruned local run store (`.panoptest/runs/`) for
-  explicit, streaming retrieval (`panoptest output <run> --grep … --tail …`).
-  Complete violations live in an immutable JSONL sidecar; status reads carry
-  only a five-item/2 KiB preview.
+  artifacts land in a local run store, read back in bounded excerpts
+  ([What a run stores](#what-a-run-stores)).
 - **MCP-native** — `panoptest mcp` serves the same core over the Model
-  Context Protocol: suite and gate discovery/start, state-aware
-  `run_status`, hard-capped `get_output`, paginated `get_violations`,
-  `cancel_run`, and (experimental) `get_metrics`. Long runs never block a
-  turn.
-- **Metrics (experimental, opt-in)** — with `[metrics] enabled = true`
-  (which `panoptest init` writes), every run is tallied in a ledger shared
-  by all of a repository's worktrees, so `panoptest metrics` can say what
-  panoptest has caught: instrument errors that would have read green, and
-  missed mutants later caught after the code changed. See
-  [Metrics](#metrics-experimental).
-- **Parsers** — cargo-nextest, cargo-mutants, a generic exit-code parser
-  (which honestly marks its verdicts as weak evidence), and a declared
-  parser for a script that writes its own test counts (see
-  [A suite that judges its own result](#a-suite-that-judges-its-own-result)).
-  Recognized nextest
-  commands receive a per-run JUnit/store configuration, so concurrent runs
-  cannot consume each other's reports. A suite that does not build, or whose
-  test binaries cannot be listed, reads `build_failed` or `list_failed`
-  (nextest exit 101 / 104), not `unparseable_output`, which is kept for output
-  panoptest genuinely could not read, and one whose cargo subcommand
-  (cargo-nextest, cargo-mutants) is not installed reads `tool_missing` —
-  cargo exits 101 for that too. Cargo-mutants exit 3 is an instrument
-  error (`mutant_timeout`), never an all-caught success; its record still
-  lists the missed mutants and, marked `timeout: `, the timed-out ones, for
-  `get_violations` to page. Under nextest's default fail-fast profile the
-  counts cover only the tests that ran; the record then carries `not_run`, the
-  selected tests nextest cancelled. Pass `--no-fail-fast` (or configure the
-  profile) when you want a census of the suite.
+  Context Protocol. Long runs never block a turn
+  ([MCP setup](#mcp-setup-claude-code)).
+- **Metrics (experimental)** — off unless the registry or
+  `PANOPTEST_METRICS=on` turns it on (the registry `panoptest init` writes
+  does); it tallies what panoptest has caught
+  ([Metrics](#metrics-experimental)).
+- **Parsers** — cargo-nextest and cargo-mutants, a generic exit-code parser
+  that marks its verdicts as weak evidence, and a declared parser for a
+  script that writes its own test counts ([Parsers](#parsers)).
 
 ## Quickstart
 
@@ -118,6 +93,9 @@ take the id from the gate's `member` lines, not the gate's own.
 
 ## Registry and gates
 
+Each suite is a `[suite.name]` table; `[gate.name] suites = [...]` composes
+suites in order.
+
 ```toml
 schema = 1
 
@@ -140,6 +118,39 @@ Run the whole contract with:
 ```console
 panoptest check integrity --param file=src/verdict.rs
 ```
+
+### Verdicts
+
+Every run resolves to `met`, `violated` or `instrument_error`, with
+structural evidence attached (tests selected/run/failed; mutants
+generated/caught/missed). "Zero tests selected" (`zero_selected`), "zero
+mutants generated" (`zero_mutants`), and "baseline already failing"
+(`baseline_failed`) are instrument errors — never a pass.
+`expect = "fail"` is a first-class contract for splice/discriminate
+workflows: the run must select ≥ 1 test **and** observe ≥ 1 failure.
+
+### Parsers
+
+`parser = "nextest"` and `parser = "mutants"` read cargo-nextest and
+cargo-mutants; `parser = "generic"` sees only the exit code and honestly
+marks its verdicts as weak evidence; `parser = "declared"` takes the test
+counts a script writes itself (see
+[A suite that judges its own result](#a-suite-that-judges-its-own-result)).
+
+Recognized nextest commands receive a per-run JUnit/store configuration, so
+concurrent runs cannot consume each other's reports. A suite that does not
+build, or whose test binaries cannot be listed, reads `build_failed` or
+`list_failed` (nextest exit 101 / 104), not `unparseable_output`, which is
+kept for output panoptest genuinely could not read, and one whose cargo
+subcommand (cargo-nextest, cargo-mutants) is not installed reads
+`tool_missing` — cargo exits 101 for that too. Cargo-mutants exit 3 is an
+instrument error (`mutant_timeout`), never an all-caught success; its
+record still lists the missed mutants and, marked `timeout: `, the
+timed-out ones, for `get_violations` to page. Under nextest's default
+fail-fast profile the counts cover only the tests that ran; the record then
+carries `not_run`, the selected tests nextest cancelled. Pass
+`--no-fail-fast` (or configure the profile) when you want a census of the
+suite.
 
 ### Bounding what a run writes
 
@@ -278,9 +289,10 @@ from a clone, `cargo install --locked --path .`). Then register it in a
 Smoke test: start `claude` in that repo, approve the `panoptest` server
 when prompted, and check `/mcp` shows the nine tools. Then, from the
 session: `list_suites`/`list_gates` inspect the registry;
-`start_run`/`start_gate` return a run id immediately; `run_status` polls
-the complete state-aware record; `get_output` retrieves a bounded excerpt,
-and `get_violations` pages the full violation list. MCP output/violation
+`start_run`/`start_gate` return a run id immediately, and `cancel_run`
+cancels a run this server started; `run_status` polls the complete
+state-aware record; `get_output` retrieves a bounded excerpt, and
+`get_violations` pages the full violation list. MCP output/violation
 retrieval honors its documented 8192-byte hard caps, and neither cap
 limits what you can reach: a `get_output` read that stops short returns
 `next_offset`, which you pass back as `offset` to read the next page, so a
@@ -312,8 +324,8 @@ and a `path` relative to `artifacts/`:
 
 | Path | What |
 |---|---|
-| `meta.json` | the record `run_status` returns (violations as a preview) |
-| `violations.jsonl` | the full violation list `get_violations` pages |
+| `meta.json` | the record `run_status` returns (violations as a preview: at most five, and 2 KiB) |
+| `violations.jsonl` | the complete, immutable violation list `get_violations` pages |
 | `stdout.log`, `stderr.log` | the tool's output, verbatim |
 | `heartbeat` | refreshed every 30 s while the run's supervisor lives; an unfinished run whose heartbeat is over two minutes old, by the store filesystem's clock, reads `interrupted` |
 | `prune-candidate` | left by the automatic prune (at each run start) on first finding a heartbeat stale; the run is deleted only if a later prune finds the heartbeat unchanged |
@@ -365,13 +377,15 @@ bind to the parent checkout.
 
 With metrics on, every finished suite run is tallied in a metrics ledger,
 so you can ask whether panoptest has been helping, and how: `panoptest
-metrics`, or the `get_metrics` MCP tool. **Metrics are off by default**:
-`panoptest init` writes `[metrics] enabled = true` into the registry it
-creates, and an existing registry opts in with that line (or a person with
-`PANOPTEST_METRICS=on`). A registry that uses the `[metrics]` table does
-not load in panoptest 0.5 or earlier — upgrade every machine that runs the
-registry before adding it, or start with the environment variable, which
-older versions ignore. It reports:
+metrics`, or the `get_metrics` MCP tool. **A registry records nothing
+unless it enables metrics** (or `PANOPTEST_METRICS=on` is set), and the
+`panoptest.toml` that `panoptest init` writes does: it holds `[metrics]
+enabled = true`. An existing registry opts in with that line. To record
+nothing, set `enabled = false`. `PANOPTEST_METRICS=on` or `off` overrides
+the registry either way, for whoever sets it. A registry that uses the
+`[metrics]` table does not load in panoptest 0.5 or earlier — upgrade
+every machine that runs the registry before adding it, or start with the
+environment variable, which older versions ignore. It reports:
 
 - **runs by verdict**, per suite;
 - **instrument errors by reason** — `zero_selected` and `zero_mutants` are
