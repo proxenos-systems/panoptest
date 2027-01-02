@@ -135,6 +135,22 @@ the built binary runs them:
   layer, which comes from a library, are not (README, "Stability"). An
   addition is named in the CHANGELOG and pinned by a test.
 
+### Approval
+
+Every pull request into `main` needs the approval of the maintainer, who is
+the code owner of the whole repository ([.github/CODEOWNERS](.github/CODEOWNERS)).
+This includes the pull requests that AI agents open from the account
+[@tayne-bot](https://github.com/tayne-bot). The agents review and test a
+change before the maintainer sees it. Their review does not replace the
+approval. Only the maintainer can merge without one, for example an urgent
+fix.
+
+A push that changes the diff cancels the approval. So can a change of the
+base branch.
+
+A pull request may build on another open pull request only if it needs that
+change. Merge the lower one first.
+
 ## Parser fixtures
 
 The fixtures under `tests/fixtures/` are byte-exact, **real captures** of
