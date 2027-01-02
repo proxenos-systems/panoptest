@@ -12,6 +12,7 @@ All notable changes to panoptest are documented here. The format follows
   says plainly that a registry records nothing unless it enables metrics
   (or `PANOPTEST_METRICS=on` is set), and that the one `panoptest init`
   writes does. No behaviour changes.
+- Dependency updates in `Cargo.lock`: anyhow 1.0.105, clap 4.6.10, flate2 1.1.11, roxmltree 0.21.3 and tokio 1.54.2.
 
 ## [0.6.0] — 2026-12-20
 
