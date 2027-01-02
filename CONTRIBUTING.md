@@ -143,7 +143,7 @@ This includes the pull requests that AI agents open from the account
 [@tayne-bot](https://github.com/tayne-bot). The agents review and test a
 change before the maintainer sees it. Their review does not replace the
 approval. Only the maintainer can merge without one, for example an urgent
-fix.
+fix or a pull request of their own.
 
 A push that changes the diff cancels the approval. So can a change of the
 base branch.
